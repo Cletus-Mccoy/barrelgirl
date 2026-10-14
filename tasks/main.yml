@@ -15,7 +15,7 @@
       {%- if _targets | length == 0 -%}
       {%- set _roles = [] -%}
       {%- for _role, _spec in (model_config.model_roles | default({})) | dictsort -%}
-      {%- if (_spec.kind | default('chat')) == 'chat' -%}{%- set _ = _roles.append(_role) -%}{%- endif -%}
+      {%- if (_spec.kind | default('embedding' if _role == 'embedding' else 'chat')) == 'chat' -%}{%- set _ = _roles.append(_role) -%}{%- endif -%}
       {%- endfor -%}
       {%- set _targets = [{'name': 'gateway', 'url': llm_bench_gateway_url,
                            'key_var': llm_bench_gateway_key_var, 'models': _roles}] -%}

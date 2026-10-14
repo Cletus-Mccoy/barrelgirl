@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Rendered by service-llm-bench. One-shot GuideLLM sweep per target and model.
-# Usage: run-bench.sh [label]    (label is added to the results directory name)
+# Usage: [ONLY=<regex on model name>] run-bench.sh [label]
+#   label is added to the results directory name; ONLY limits the models run.
 set -euo pipefail
 
 BASE="{{ service_composite_dir }}"
@@ -13,6 +14,7 @@ trap 'rm -rf "${SCN}"' EXIT
 run_one() {
   local target_name="$1" url="$2" key_file="$3" model="$4"
   local safe_model="${model//\//_}"
+  if [[ -n "${ONLY:-}" && ! "${model}" =~ ${ONLY} ]]; then return 0; fi
   echo "==> ${target_name} / ${model}"
   # The API key goes into a throwaway 0600 scenario file, never onto a command
   # line (docker args are world-readable in ps).
