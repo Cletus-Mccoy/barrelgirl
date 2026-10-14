@@ -1,0 +1,67 @@
+---
+# Renders the one-shot benchmark runner. Nothing is started here: run
+# `{{ service_composite_dir }}/run-bench.sh [label]` on the host when you want
+# a measurement.
+
+- name: Load the central model declaration (gateway model names)
+  ansible.builtin.include_vars:
+    name: model_config
+    file: "{{ (deploy_vars_dir | default(playbook_dir + '/vars')) }}/model_config.yml"
+
+- name: Resolve the benchmark targets
+  ansible.builtin.set_fact:
+    llm_bench_resolved_targets: >-
+      {%- set _targets = service_config.targets | default(llm_bench_targets) -%}
+      {%- if _targets | length == 0 -%}
+      {%- set _roles = [] -%}
+      {%- for _role, _spec in (model_config.model_roles | default({})) | dictsort -%}
+      {%- if (_spec.kind | default('chat')) == 'chat' -%}{%- set _ = _roles.append(_role) -%}{%- endif -%}
+      {%- endfor -%}
+      {%- set _targets = [{'name': 'gateway', 'url': llm_bench_gateway_url,
+                           'key_var': llm_bench_gateway_key_var, 'models': _roles}] -%}
+      {%- endif -%}
+      {{ _targets }}
+
+- name: Ensure the runner directories exist
+  ansible.builtin.file:
+    path: "{{ service_composite_dir }}/{{ item }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0750'
+  loop:
+    - "{{ llm_bench_results_subdir }}"
+    - env
+    - hf-cache
+  become: true
+
+- name: Write one API-key file per target (0600)
+  ansible.builtin.copy:
+    content: "{{ lookup('vars', item.key_var, default='') }}\n"
+    dest: "{{ service_composite_dir }}/env/{{ item.name }}.key"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0600'
+  loop: "{{ llm_bench_resolved_targets }}"
+  loop_control:
+    label: "{{ item.name }}"
+  become: true
+  no_log: true
+
+- name: Install the summariser
+  ansible.builtin.copy:
+    src: summarize.py
+    dest: "{{ service_composite_dir }}/summarize.py"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0755'
+  become: true
+
+- name: Render the runner script
+  ansible.builtin.template:
+    src: run-bench.sh.j2
+    dest: "{{ service_composite_dir }}/run-bench.sh"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0750'
+  become: true

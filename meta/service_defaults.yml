@@ -1,0 +1,3 @@
+---
+# No container, no endpoint: the role only renders the runner. Declared so the
+# service catalogue knows the role is intentionally health-check free.

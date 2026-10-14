@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Rendered by service-llm-bench. One-shot GuideLLM sweep per target and model.
+# Usage: run-bench.sh [label]    (label is added to the results directory name)
+set -euo pipefail
+
+BASE="{{ service_composite_dir }}"
+OUT="${BASE}/{{ llm_bench_results_subdir }}/$(date +%Y%m%d-%H%M%S)${1:+-$1}"
+mkdir -p "${OUT}" "${BASE}/hf-cache"
+umask 077
+SCN="$(mktemp -d)"
+trap 'rm -rf "${SCN}"' EXIT
+
+run_one() {
+  local target_name="$1" url="$2" key_file="$3" model="$4"
+  local safe_model="${model//\//_}"
+  echo "==> ${target_name} / ${model}"
+  # The API key goes into a throwaway 0600 scenario file, never onto a command
+  # line (docker args are world-readable in ps).
+  python3 - "${url}" "${model}" "${key_file}" "${SCN}/scenario.json" <<'PY'
+import json, sys
+url, model, key_file, out = sys.argv[1:5]
+key = open(key_file).read().strip()
+backend = {"kind": "openai_http", "target": url, "model": model}
+if key:
+    backend["api_key"] = key
+tok = {"kind": "hf_auto", "model": "{{ llm_bench_tokenizer }}"}
+json.dump({"spec": {"backend": backend, "tokenizer": tok}}, open(out, "w"))
+PY
+  docker run --rm --network host \
+    -v "${OUT}:/results" \
+    -v "${BASE}/hf-cache:/root/.cache/huggingface" \
+    -v "${SCN}/scenario.json:/scenario.json:ro" \
+    "{{ llm_bench_image }}" run \
+      --config /scenario.json \
+      --profile "kind=concurrent,streams={{ llm_bench_concurrency[0] }}" \
+      --override profile.streams "{{ llm_bench_concurrency | join(',') }}" \
+      --data "kind=synthetic_text,prompt_tokens={{ llm_bench_prompt_tokens }},output_tokens={{ llm_bench_output_tokens }}" \
+      --constraint "kind=max_duration,seconds={{ llm_bench_seconds_per_level }}" \
+      --output "kind=json,path=/results/${target_name}__${safe_model}.json" \
+      --disable-console-interactive || echo "FAILED: ${target_name} / ${model}" >&2
+}
+
+{% for _t in llm_bench_resolved_targets %}
+{% for _m in _t.models %}
+run_one "{{ _t.name }}" "{{ _t.url }}" "${BASE}/env/{{ _t.name }}.key" "{{ _m }}"
+{% endfor %}
+{% endfor %}
+
+python3 "${BASE}/summarize.py" "${OUT}"
+echo "results: ${OUT}"

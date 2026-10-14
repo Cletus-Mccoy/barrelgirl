@@ -1,0 +1,46 @@
+# service-llm-bench
+
+Engine-neutral LLM benchmark, run as a **one-shot job** with
+[GuideLLM](https://github.com/vllm-project/guidellm). Nothing stays running.
+
+Every engine (vLLM, Ollama, ...) sits behind the LiteLLM gateway, so one
+OpenAI-API client with one fixed prompt set compares them all. The role renders
+a runner and a summariser on the host; you run it when you want a measurement.
+
+## Use
+
+```bash
+{{ service_composite_dir }}/run-bench.sh [label]
+```
+
+Results land in `results/<timestamp>[-label]/`: one JSON per target and model,
+plus `summary.md` and `summary.csv` (TTFT, inter-token latency, request latency
+p50/p95, per-stream tok/s, total output tok/s, per concurrency level).
+
+## Targets
+
+Default: one target `gateway` (the LiteLLM URL) benchmarking every chat role in
+`model_config.yml`. Add a target for the same model straight from its backend
+to measure gateway overhead:
+
+```yaml
+service_config:
+  targets:
+    - { name: gateway, url: "http://100.x.y.z:4040", key_var: litellm_master_key, models: [chat] }
+    - { name: nemo42,  url: "http://nemo42:8000",    key_var: nemo42_vllm_api_key, models: ["<served model id>"] }
+```
+
+## Notes
+
+- Prompts are synthetic and use one fixed tokenizer (`llm_bench_tokenizer`) so
+  they are identical for every engine; token counts in results come from each
+  server's own usage report.
+- Benchmark through a dedicated LiteLLM virtual key (no cache, no fallbacks, no
+  rate limit) so the gateway does not distort results. The role works with the
+  master key until one exists.
+- The API key is written into a throwaway 0600 scenario file per run, never
+  onto a command line, and GuideLLM masks it in the report.
+- GuideLLM is pinned by digest. Its CLI changed in 0.7 (`guidellm run`,
+  `kind=...` arguments); re-check `run-bench.sh` when bumping.
+- GuideLLM needs the tokenizer from HuggingFace on first run; it is cached in
+  `hf-cache/`.

@@ -1,0 +1,44 @@
+---
+# service-llm-bench: engine-neutral LLM benchmark, run as a one-shot job.
+#
+# Nothing stays running. The role renders a runner script and a summariser
+# onto the host; `run-bench.sh` starts GuideLLM in a throwaway container
+# against OpenAI-compatible endpoints (the LiteLLM gateway by default) and
+# writes one JSON per run plus a comparison table. Because every engine sits
+# behind the gateway, the same sweep compares vLLM, Ollama and whatever comes
+# next without engine-specific tooling.
+
+# GuideLLM image, pinned by digest (tag v0.7.4, multi-arch). The CLI syntax
+# (`guidellm run`, kind=... arguments) changed in 0.7; bump deliberately and
+# re-check run-bench.sh.
+llm_bench_image: "ghcr.io/vllm-project/guidellm@sha256:97f528d4ac8f692ee2e945bb3ff74c37638766825f5d155d59fcef58efeb823e"
+
+# Gateway endpoint the default target points at. The role runs on the gateway
+# host, so the host's own tailnet address reaches it.
+llm_bench_gateway_url: "http://{{ tailscale_ip | default('127.0.0.1') }}:4040"
+
+# Vault variable holding the gateway key the runner authenticates with. Prefer
+# a dedicated LiteLLM virtual key (no rate limit, no fallbacks, no cache) over
+# the master key.
+llm_bench_gateway_key_var: "litellm_master_key"
+
+# Targets to benchmark: a list of {name, url, key_var, models}. Empty means one
+# target "gateway" with every chat role in the central model declaration.
+# Add a second target with the backend URL and the engine's own model id to
+# measure the gateway's overhead for the same model.
+llm_bench_targets: []
+
+# Fixed tokenizer for the synthetic prompts. Using one tokenizer for every
+# target keeps the prompts identical across engines; token counts for the
+# results come from each server's own usage report.
+llm_bench_tokenizer: "gpt2"
+
+# Sweep: concurrent streams, synthetic prompt/output token lengths, and the
+# time box per concurrency level.
+llm_bench_concurrency: [1, 2, 4, 8]
+llm_bench_prompt_tokens: 512
+llm_bench_output_tokens: 256
+llm_bench_seconds_per_level: 60
+
+# Where results are written, relative to the service directory.
+llm_bench_results_subdir: results
