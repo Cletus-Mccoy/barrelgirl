@@ -28,15 +28,19 @@
 
 - name: Ensure the runner directories exist
   ansible.builtin.file:
-    path: "{{ service_composite_dir }}/{{ item }}"
+    path: "{{ service_composite_dir }}/{{ item.path }}"
     state: directory
     owner: "{{ ansible_user }}"
     group: "{{ ansible_user }}"
-    mode: '0750'
+    mode: "{{ item.mode }}"
   loop:
-    - "{{ llm_bench_results_subdir }}"
-    - env
-    - hf-cache
+    # Results are served read-only by nginx (an unprivileged user), so the
+    # results directory must be world-readable; the key files must not be.
+    - { path: "{{ llm_bench_results_subdir }}", mode: '0755' }
+    - { path: env, mode: '0750' }
+    - { path: hf-cache, mode: '0750' }
+  loop_control:
+    label: "{{ item.path }}"
   become: true
 
 - name: Write one API-key file per target (0600)
