@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Rendered by service-llm-bench. Timer entry point: skip when the engine is busy.
+set -euo pipefail
+BUSY_URL="{{ service_config.busy_url | default(llm_bench_busy_url) }}"
+if [[ -n "${BUSY_URL}" ]]; then
+  metrics="$(curl -fsS --max-time 10 "${BUSY_URL}" || true)"
+  if [[ -z "${metrics}" ]]; then
+    echo "engine metrics unreachable, skipping this run" >&2
+    exit 0
+  fi
+  # vLLM exposes vllm:num_requests_running and vllm:num_requests_waiting.
+  busy="$(awk '/^vllm:num_requests_(running|waiting)[{ ]/ {s += $NF} END {print s + 0}' <<<"${metrics}")"
+  if [[ "${busy}" != "0" ]]; then
+    echo "engine busy (${busy} requests in flight), skipping this run" >&2
+    exit 0
+  fi
+fi
+exec "{{ service_composite_dir }}/run-bench.sh" scheduled

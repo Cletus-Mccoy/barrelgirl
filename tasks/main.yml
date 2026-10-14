@@ -1,7 +1,7 @@
 ---
-# Renders the one-shot benchmark runner. Nothing is started here: run
-# `{{ service_composite_dir }}/run-bench.sh [label]` on the host when you want
-# a measurement.
+# Renders the one-shot benchmark runner, a weekly timer and the history page
+# (nginx over the results directory). The benchmark itself runs only from the
+# timer or by hand: `{{ service_composite_dir }}/run-bench.sh [label]`.
 
 - name: Load the central model declaration (gateway model names)
   ansible.builtin.include_vars:
@@ -14,8 +14,12 @@
       {%- set _targets = service_config.targets | default(llm_bench_targets) -%}
       {%- if _targets | length == 0 -%}
       {%- set _roles = [] -%}
+      {%- set _seen = [] -%}
       {%- for _role, _spec in (model_config.model_roles | default({})) | dictsort -%}
-      {%- if (_spec.kind | default('embedding' if _role == 'embedding' else 'chat')) == 'chat' -%}{%- set _ = _roles.append(_role) -%}{%- endif -%}
+      {%- set _kind = _spec.kind | default('embedding' if _role == 'embedding' else 'chat') -%}
+      {%- if _kind == 'chat' and (_spec.primary | default('')) not in _seen -%}
+      {%- set _ = _roles.append(_role) -%}{%- set _ = _seen.append(_spec.primary | default('')) -%}
+      {%- endif -%}
       {%- endfor -%}
       {%- set _targets = [{'name': 'gateway', 'url': llm_bench_gateway_url,
                            'key_var': llm_bench_gateway_key_var, 'models': _roles}] -%}
@@ -37,7 +41,7 @@
 
 - name: Write one API-key file per target (0600)
   ansible.builtin.copy:
-    content: "{{ lookup('vars', item.key_var, default='') }}\n"
+    content: "{{ (lookup('vars', item.key_var, default='') if (item.key_var | default('')) | length else '') }}\n"
     dest: "{{ service_composite_dir }}/env/{{ item.name }}.key"
     owner: "{{ ansible_user }}"
     group: "{{ ansible_user }}"
@@ -48,20 +52,79 @@
   become: true
   no_log: true
 
-- name: Install the summariser
+- name: Install the summariser and the history renderer
   ansible.builtin.copy:
-    src: summarize.py
-    dest: "{{ service_composite_dir }}/summarize.py"
+    src: "{{ item }}"
+    dest: "{{ service_composite_dir }}/{{ item }}"
     owner: "{{ ansible_user }}"
     group: "{{ ansible_user }}"
     mode: '0755'
+  loop:
+    - summarize.py
+    - history.py
   become: true
 
-- name: Render the runner script
+- name: Render the runner and the scheduled-run wrapper
   ansible.builtin.template:
-    src: run-bench.sh.j2
-    dest: "{{ service_composite_dir }}/run-bench.sh"
+    src: "{{ item }}.j2"
+    dest: "{{ service_composite_dir }}/{{ item }}"
     owner: "{{ ansible_user }}"
     group: "{{ ansible_user }}"
     mode: '0750'
+  loop:
+    - run-bench.sh
+    - scheduled-run.sh
   become: true
+
+- name: Seed a placeholder history page (replaced by the first run)
+  ansible.builtin.copy:
+    content: "<!doctype html><title>llm-bench</title><p>No benchmark runs yet. Run run-bench.sh on the host.</p>\n"
+    dest: "{{ service_composite_dir }}/{{ llm_bench_results_subdir }}/index.html"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0644'
+    force: false
+  become: true
+
+- name: Rebuild the history page from existing runs
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ service_composite_dir }}/history.py"
+      - "{{ service_composite_dir }}/{{ llm_bench_results_subdir }}"
+  become: true
+  changed_when: true
+
+- name: Deploy the history page server using shared task file
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/docker/deploy-docker-container.yml"
+
+- name: Install the benchmark systemd service and timer
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - llm-bench.service
+    - llm-bench.timer
+  become: true
+  when: (service_config.schedule | default(llm_bench_schedule)) | length > 0
+
+- name: Enable the benchmark timer
+  ansible.builtin.systemd:
+    name: llm-bench.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+  become: true
+  when: (service_config.schedule | default(llm_bench_schedule)) | length > 0
+
+- name: Disable the benchmark timer when no schedule is set
+  ansible.builtin.systemd:
+    name: llm-bench.timer
+    enabled: false
+    state: stopped
+  become: true
+  failed_when: false
+  when: (service_config.schedule | default(llm_bench_schedule)) | length == 0

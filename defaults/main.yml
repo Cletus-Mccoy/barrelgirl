@@ -23,7 +23,9 @@ llm_bench_gateway_url: "http://{{ tailscale_ip | default('127.0.0.1') }}:4040"
 llm_bench_gateway_key_var: "litellm_master_key"
 
 # Targets to benchmark: a list of {name, url, key_var, models}. Empty means one
-# target "gateway" with every chat role in the central model declaration.
+# target "gateway" with the chat roles of the central model declaration, one per
+# distinct primary model (roles that share a model, e.g. chat and code, run
+# once). key_var may be empty for an endpoint with no key.
 # Add a second target with the backend URL and the engine's own model id to
 # measure the gateway's overhead for the same model.
 llm_bench_targets: []
@@ -37,8 +39,20 @@ llm_bench_tokenizer: "gpt2"
 # time box per concurrency level.
 llm_bench_concurrency: [1, 2, 4, 8]
 llm_bench_prompt_tokens: 512
-llm_bench_output_tokens: 256
-llm_bench_seconds_per_level: 60
+llm_bench_output_tokens: 128
+llm_bench_seconds_per_level: 150
 
-# Where results are written, relative to the service directory.
+# Where results are written, relative to the service directory. The history
+# page is served from this directory, so the run directories sit beside it.
 llm_bench_results_subdir: results
+
+# nginx serving the results directory and the generated history page.
+llm_bench_nginx_image: "nginx:1.30.2-alpine"
+
+# Scheduled run (systemd timer). Empty llm_bench_schedule disables the timer.
+llm_bench_schedule: "Sun *-*-* 03:30:00"
+
+# The scheduled run is skipped while this vLLM /metrics URL reports running or
+# waiting requests, so a benchmark never competes with real work. Empty means
+# no check.
+llm_bench_busy_url: ""

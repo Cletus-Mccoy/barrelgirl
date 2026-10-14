@@ -7,6 +7,14 @@ Every engine (vLLM, Ollama, ...) sits behind the LiteLLM gateway, so one
 OpenAI-API client with one fixed prompt set compares them all. The role renders
 a runner and a summariser on the host; you run it when you want a measurement.
 
+## History page and schedule
+
+A weekly systemd timer runs the sweep (skipped while the engine reports running or waiting
+requests, `service_config.busy_url`), and an nginx container serves the results directory with
+a generated history page: latest run, a trend per target and model (peak tok/s, TTFT p95),
+and a run list. `history.json` holds the same data for other tools. Set
+`service_config.schedule` (systemd calendar) to change the cadence, empty to disable.
+
 ## Use
 
 ```bash
@@ -19,8 +27,8 @@ p50/p95, per-stream tok/s, total output tok/s, per concurrency level).
 
 ## Targets
 
-Default: one target `gateway` (the LiteLLM URL) benchmarking every chat role in
-`model_config.yml`. Add a target for the same model straight from its backend
+Default: one target `gateway` (the LiteLLM URL) benchmarking the chat roles in
+`model_config.yml`, once per distinct primary model (roles sharing a model run once). Add a target for the same model straight from its backend
 to measure gateway overhead:
 
 ```yaml
