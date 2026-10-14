@@ -28,9 +28,12 @@ if key:
 tok = {"kind": "hf_auto", "model": "{{ llm_bench_tokenizer }}"}
 json.dump({"spec": {"backend": backend, "tokenizer": tok}}, open(out, "w"))
 PY
+  # Run as the invoking user: the scenario file is 0600 and the image's own
+  # user cannot read it; results and the tokenizer cache stay owned by us too.
   docker run --rm --network host \
+    --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HOME=/hf \
     -v "${OUT}:/results" \
-    -v "${BASE}/hf-cache:/root/.cache/huggingface" \
+    -v "${BASE}/hf-cache:/hf" \
     -v "${SCN}/scenario.json:/scenario.json:ro" \
     "{{ llm_bench_image }}" run \
       --config /scenario.json \
