@@ -26,6 +26,18 @@
       {%- endif -%}
       {{ _targets }}
 
+- name: Resolve the real model behind each gateway role name
+  ansible.builtin.set_fact:
+    llm_bench_model_names: >-
+      {%- set _names = {} -%}
+      {%- for _role, _spec in (model_config.model_roles | default({})) | dictsort -%}
+      {%- set _alias = (model_config.model_aliases | default({}))[_spec.primary | default('')] | default({}) -%}
+      {%- for _backend in ['vllm', 'ollama'] if _alias[_backend] is defined and _role not in _names -%}
+      {%- set _ = _names.update({_role: _alias[_backend] ~ ' (' ~ _backend ~ ')'}) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ _names }}
+
 - name: Ensure the runner directories exist
   ansible.builtin.file:
     path: "{{ service_composite_dir }}/{{ item.path }}"

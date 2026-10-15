@@ -26,7 +26,8 @@ for t in targets:
         pass
     t.pop("key_var", None)
 json.dump({"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "label": label,
-           "image": "{{ llm_bench_image }}", "targets": targets}, open(out, "w"), indent=1)
+           "image": "{{ llm_bench_image }}", "targets": targets,
+           "model_names": {{ llm_bench_model_names | to_json }}}, open(out, "w"), indent=1)
 PY
 
 run_one() {

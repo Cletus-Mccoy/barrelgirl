@@ -4,7 +4,7 @@
 Usage: history.py <results-dir>
 Reads <results-dir>/<YYYYmmdd-HHMMSS[-label]>/<target>__<model>.json (GuideLLM
 reports, plus an optional meta.json per run) and writes index.html and
-history.json next to the run directories. No JavaScript, no external assets.
+history.json next to the run directories. One small inline script (row filter), no external assets.
 """
 import html
 import json
@@ -44,6 +44,20 @@ def load_runs(root):
         stamp = f"{m.group(1)[:4]}-{m.group(1)[4:6]}-{m.group(1)[6:]} {m.group(2)[:2]}:{m.group(2)[2:4]}"
         runs.append({"dir": d.name, "when": stamp, "label": m.group(3) or "", "meta": meta, "rows": rows})
     return runs
+
+
+def name_map(runs):
+    """Role alias -> real model name; the newest run that knows a name wins."""
+    names = {}
+    for run in runs:
+        names.update(run["meta"].get("model_names", {}) or {})
+    return names
+
+
+def label(model, names):
+    """Gateway alias with its real model name next to it; other ids as is."""
+    real = names.get(model)
+    return f"{model} \u2192 {real}" if real and real != model else model
 
 
 def num(v):
@@ -98,6 +112,21 @@ def series(runs):
     return data
 
 
+FILTER_JS = """<script>
+(function () {
+  var box = document.getElementById('filter');
+  if (!box) return;
+  function apply() {
+    var q = box.value.trim().toLowerCase();
+    document.querySelectorAll('tbody tr').forEach(function (tr) {
+      tr.style.display = !q || tr.textContent.toLowerCase().indexOf(q) !== -1 ? '' : 'none';
+    });
+  }
+  box.addEventListener('input', apply);
+})();
+</script>"""
+
+
 def render(runs):
     esc = html.escape
     parts = ["""<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -110,6 +139,7 @@ main{max-width:1100px;margin:0 auto}h1{font-size:1.4rem}h2{font-size:1.1rem;marg
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
 th,td{text-align:right;padding:.3rem .6rem;border-bottom:1px solid var(--line)}
 th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
+input{width:100%;max-width:28rem;padding:.4rem .6rem;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);font:inherit}
 .mut{color:var(--mut)}.spark{color:var(--acc)}.wrap{overflow-x:auto}
 </style></head><body><main><h1>LLM benchmarks</h1>"""]
     if not runs:
@@ -119,10 +149,13 @@ th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
     parts.append(f'<p class="mut">{len(runs)} runs; latest {esc(latest["when"])}'
                  f'{" (" + esc(latest["label"]) + ")" if latest["label"] else ""}. '
                  'Same synthetic prompts for every target; token counts come from each server.</p>')
+    names = name_map(runs)
+    parts.append('<p><input id="filter" type="search" placeholder="Filter by target, alias or model name" '
+                 'aria-label="Filter rows" autofocus></p>')
     parts.append("<h2>Latest run</h2><div class=wrap>")
     head = ["target", "model", "streams", "ok", "err", "TTFT p50 ms", "TTFT p95 ms", "ITL p50 ms",
             "latency p50 s", "tok/s per stream", "tok/s total"]
-    rows = [[esc(str(r["target"])), esc(str(r["model"])), r["streams"], r["ok"], r["err"], r["ttft_p50_ms"],
+    rows = [[esc(str(r["target"])), esc(label(str(r["model"]), names)), r["streams"], r["ok"], r["err"], r["ttft_p50_ms"],
              r["ttft_p95_ms"], r["itl_p50_ms"], r["latency_p50_s"], r["stream_tok_s"], r["total_out_tok_s"]]
             for r in sorted(latest["rows"], key=lambda r: (r["target"], r["model"], num(r["streams"]) or 0))]
     parts.append(table(head, rows) + "</div>")
@@ -130,7 +163,7 @@ th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
     trend_rows = []
     for (target, model), pts in sorted(series(runs).items()):
         last = pts[-1]
-        trend_rows.append([esc(target), esc(model), len(pts), esc(str(last["version"])),
+        trend_rows.append([esc(target), esc(label(model, names)), len(pts), esc(str(last["version"])),
                            last["single_tok_s"] if last["single_tok_s"] is not None else "",
                            last["max_tok_s"] if last["max_tok_s"] is not None else "",
                            last["ttft_p95"] if last["ttft_p95"] is not None else "",
@@ -141,7 +174,8 @@ th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
     parts.append("<h2>Runs</h2><div class=wrap>")
     run_rows = [[esc(r["when"]), esc(r["label"]), len(r["rows"]),
                  f'<a href="{esc(r["dir"])}/summary.md">summary</a>'] for r in reversed(runs)]
-    parts.append(table(["when", "label", "rows", "files"], run_rows) + "</div></main></body></html>")
+    parts.append(table(["when", "label", "rows", "files"], run_rows) + "</div>")
+    parts.append(FILTER_JS + "</main></body></html>")
     return "".join(parts)
 
 
