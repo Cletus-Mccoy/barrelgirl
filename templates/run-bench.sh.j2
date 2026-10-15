@@ -41,7 +41,10 @@ run_one() {
 import json, sys
 url, model, key_file, out = sys.argv[1:5]
 key = open(key_file).read().strip()
-backend = {"kind": "openai_http", "target": url, "model": model}
+# GuideLLM validates the backend with GET /health, which Ollama does not serve
+# (404). /v1/models answers on vLLM, LiteLLM and Ollama alike.
+backend = {"kind": "openai_http", "target": url, "model": model,
+           "api_routes": {"/health": "v1/models"}}
 if key:
     backend["api_key"] = key
 tok = {"kind": "hf_auto", "model": "{{ llm_bench_tokenizer }}"}
