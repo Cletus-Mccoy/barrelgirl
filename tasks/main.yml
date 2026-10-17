@@ -78,6 +78,7 @@
   loop:
     - summarize.py
     - history.py
+    - capture_vllm.py
   become: true
 
 - name: Render the runner and the scheduled-run wrapper

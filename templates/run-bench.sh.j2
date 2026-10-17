@@ -7,6 +7,7 @@ set -euo pipefail
 BASE="{{ service_composite_dir }}"
 OUT="${BASE}/{{ llm_bench_results_subdir }}/$(date +%Y%m%d-%H%M%S)${1:+-$1}"
 mkdir -p "${OUT}" "${BASE}/hf-cache"
+RUN_START="$(date +%s)"
 umask 077
 SCN="$(mktemp -d)"
 trap 'rm -rf "${SCN}"' EXIT
@@ -53,6 +54,7 @@ run_one() {
   local safe_model="${model//\//_}"
   if [[ -n "${ONLY:-}" && ! "${model}" =~ ${ONLY} ]]; then return 0; fi
   echo "==> ${target_name} / ${model}"
+  local _w_start; _w_start="$(date +%s)"
   # The API key goes into a throwaway 0600 scenario file, never onto a command
   # line (docker args are world-readable in ps).
   python3 - "${url}" "${model}" "${key_file}" "${SCN}/scenario.json" <<'PY'
@@ -83,6 +85,9 @@ PY
       --constraint "kind=max_duration,seconds={{ llm_bench_seconds_per_level }}" \
       --output "kind=json,path=/results/${target_name}__${safe_model}.json" \
       --disable-console-interactive || echo "FAILED: ${target_name} / ${model}" >&2
+  # When this model ran, so its vLLM graphs can be cut out of the run window.
+  printf '{"target": "%s", "model": "%s", "start": %s, "end": %s}\n' \
+    "${target_name}" "${model}" "${_w_start}" "$(date +%s)" >> "${OUT}/windows.jsonl"
 }
 
 {% for _t in llm_bench_resolved_targets %}
@@ -98,6 +103,12 @@ run_one "{{ _t.name }}" "{{ _t.url }}" "${BASE}/env/{{ _t.name }}.key" "{{ _m }}
 {% endif %}
 {% endfor %}
 
+{% set _prom = service_config.prometheus_url | default(llm_bench_prometheus_url) %}
+{% if _prom | length > 0 %}
+# Keep the vLLM load graphs of this run beyond Prometheus retention (best effort).
+python3 "${BASE}/capture_vllm.py" "${OUT}" "${RUN_START}" "$(date +%s)" "{{ _prom }}" \
+  || echo "WARN: vLLM graph capture failed" >&2
+{% endif %}
 python3 "${BASE}/summarize.py" "${OUT}"
 python3 "${BASE}/history.py" "${BASE}/{{ llm_bench_results_subdir }}"
 # nginx serves the results read-only as an unprivileged user.

@@ -8,8 +8,11 @@ history.json next to the run directories. One small inline script (row filter), 
 """
 import html
 import json
+import os
 import re
+import sqlite3
 import sys
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -179,9 +182,122 @@ input{width:100%;max-width:28rem;padding:.4rem .6rem;border:1px solid var(--line
     return "".join(parts)
 
 
+# row key -> (metric name, help). Values are the latest run per target/model/streams.
+PROM_METRICS = [
+    ("ttft_p50_ms", "llm_bench_ttft_p50_ms", "Time to first token p50 (ms)"),
+    ("ttft_p95_ms", "llm_bench_ttft_p95_ms", "Time to first token p95 (ms)"),
+    ("itl_p50_ms", "llm_bench_itl_p50_ms", "Inter-token latency p50 (ms)"),
+    ("itl_p95_ms", "llm_bench_itl_p95_ms", "Inter-token latency p95 (ms)"),
+    ("latency_p50_s", "llm_bench_request_latency_p50_seconds", "Request latency p50 (s)"),
+    ("latency_p95_s", "llm_bench_request_latency_p95_seconds", "Request latency p95 (s)"),
+    ("stream_tok_s", "llm_bench_stream_tokens_per_second", "Decode speed per stream (tok/s)"),
+    ("total_out_tok_s", "llm_bench_output_tokens_per_second", "Total output throughput (tok/s)"),
+    ("ok", "llm_bench_requests_successful", "Successful requests in the run"),
+    ("err", "llm_bench_requests_errored", "Errored requests in the run"),
+]
+
+
+def prom_escape(value):
+    return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
+
+
+def prometheus_text(runs):
+    """Latest run per (target, model, streams) in Prometheus text format, so the
+    inference-metrics Prometheus can scrape it. Prometheus keeps the history from
+    its first scrape on; older runs stay on the history page."""
+    latest = {}
+    stamp = {}
+    for run in runs:  # ascending, so a later run replaces an earlier one
+        when = datetime.strptime(run["dir"][:15], "%Y%m%d-%H%M%S").timestamp()
+        for row in run["rows"]:
+            key = (row["target"], row["model"], row["streams"])
+            latest[key] = row
+            stamp[key] = when
+    names = name_map(runs)
+    out = []
+    for field, metric, helptext in PROM_METRICS:
+        out += [f"# HELP {metric} {helptext}", f"# TYPE {metric} gauge"]
+        for key in sorted(latest, key=str):
+            value = latest[key].get(field, "")
+            if value == "" or value is None:
+                continue
+            target, model, streams = key
+            out.append(
+                f'{metric}{{target="{prom_escape(target)}",model="{prom_escape(model)}",'
+                f'served_model="{prom_escape(names.get(model, model))}",streams="{streams}"}} {value}')
+    out += ["# HELP llm_bench_last_run_timestamp_seconds When the latest run for this series finished",
+            "# TYPE llm_bench_last_run_timestamp_seconds gauge"]
+    for key in sorted(latest, key=str):
+        target, model, streams = key
+        out.append(f'llm_bench_last_run_timestamp_seconds{{target="{prom_escape(target)}",'
+                   f'model="{prom_escape(model)}",streams="{streams}"}} {stamp[key]:.0f}')
+    return "\n".join(out) + "\n"
+
+
+SCHEMA = """
+CREATE TABLE runs (run TEXT PRIMARY KEY, started_epoch INTEGER, label TEXT, image TEXT);
+CREATE TABLE results (run TEXT, started_epoch INTEGER, target TEXT, model TEXT, served_model TEXT,
+  streams INTEGER, ok INTEGER, err INTEGER, ttft_p50_ms REAL, ttft_p95_ms REAL, itl_p50_ms REAL,
+  itl_p95_ms REAL, latency_p50_s REAL, latency_p95_s REAL, stream_tok_s REAL, total_out_tok_s REAL);
+CREATE TABLE windows (run TEXT, target TEXT, model TEXT, start_epoch INTEGER, end_epoch INTEGER);
+CREATE TABLE vllm_samples (run TEXT, metric TEXT, instance TEXT, ts INTEGER, value REAL);
+CREATE INDEX results_time ON results (started_epoch);
+CREATE INDEX vllm_run ON vllm_samples (run, metric);
+"""
+NUM = ["ok", "err", "ttft_p50_ms", "ttft_p95_ms", "itl_p50_ms", "itl_p95_ms",
+       "latency_p50_s", "latency_p95_s", "stream_tok_s", "total_out_tok_s"]
+
+
+def as_num(value):
+    return None if value in ("", None) else value
+
+
+def write_sqlite(root, runs):
+    """Rebuild bench.sqlite from the run directories (they stay the source of truth),
+    then swap it in atomically so Grafana never opens a half-written file."""
+    tmp = root / "bench.sqlite.tmp"
+    tmp.unlink(missing_ok=True)
+    db = sqlite3.connect(tmp)
+    db.executescript(SCHEMA)
+    names = name_map(runs)
+    for run in runs:
+        epoch = int(datetime.strptime(run["dir"][:15], "%Y%m%d-%H%M%S").timestamp())
+        db.execute("INSERT INTO runs VALUES (?,?,?,?)",
+                   (run["dir"], epoch, run["label"], run["meta"].get("image", "")))
+        for r in run["rows"]:
+            db.execute("INSERT INTO results VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (run["dir"], epoch, r["target"], r["model"], names.get(r["model"], r["model"]),
+                        as_num(r["streams"]), *[as_num(r[k]) for k in NUM]))
+        d = root / run["dir"]
+        win = d / "windows.jsonl"
+        if win.exists():
+            for line in win.read_text().splitlines():
+                try:
+                    w = json.loads(line)
+                    db.execute("INSERT INTO windows VALUES (?,?,?,?,?)",
+                               (run["dir"], w["target"], w["model"], w["start"], w["end"]))
+                except (ValueError, KeyError):
+                    continue
+        vm = d / "vllm-metrics.json"
+        if vm.exists():
+            try:
+                series = json.loads(vm.read_text())["series"]
+            except (ValueError, KeyError):
+                series = []
+            db.executemany("INSERT INTO vllm_samples VALUES (?,?,?,?,?)",
+                           [(run["dir"], s["metric"], s["instance"], int(t), v)
+                            for s in series for t, v in s["values"]])
+    db.commit()
+    db.close()
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, root / "bench.sqlite")
+
+
 def main():
     root = Path(sys.argv[1])
     runs = load_runs(root)
+    write_sqlite(root, runs)
+    (root / "metrics.txt").write_text(prometheus_text(runs))
     (root / "index.html").write_text(render(runs))
     (root / "history.json").write_text(json.dumps(
         [{"run": r["dir"], "when": r["when"], "label": r["label"], "meta": r["meta"], "rows": r["rows"]}

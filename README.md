@@ -12,7 +12,7 @@ a runner and a summariser on the host; you run it when you want a measurement.
 A weekly systemd timer runs the sweep (skipped while the engine reports running or waiting
 requests, `service_config.busy_url`), and an nginx container serves the results directory with
 a generated history page: latest run, a trend per target and model (peak tok/s, TTFT p95),
-and a run list. `history.json` holds the same data for other tools. Set
+and a run list. `history.json` holds the same data for other tools, and `bench.sqlite` holds every run (results, per-model time windows and, with `service_config.prometheus_url`, the vLLM load series captured right after each run), and `metrics.txt` holds the latest run per target, model and concurrency level as Prometheus text for the inference-metrics dashboard. Set
 `service_config.schedule` (systemd calendar) to change the cadence, empty to disable.
 
 ## Use
