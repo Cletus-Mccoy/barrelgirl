@@ -38,6 +38,13 @@ service_config:
     - { name: nemo42,  url: "http://nemo42:8000",    key_var: nemo42_vllm_api_key, models: ["<served model id>"] }
 ```
 
+`models` is a list of ids, or the string `auto`: the runner then asks the
+endpoint (`GET /v1/models`) which model it serves and benchmarks that, so
+swapping the model on an engine needs no inventory edit and no redeploy. The
+resolved id is recorded in the results, and run history is unaffected either way.
+Use `auto` on direct engine targets; the gateway lists every alias it routes,
+so keep explicit role names there.
+
 ## Notes
 
 - Prompts are synthetic and use one fixed tokenizer (`llm_bench_tokenizer`) so
