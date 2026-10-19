@@ -21,7 +21,7 @@ and a run list. `history.json` holds the same data for other tools, and `bench.s
 {{ service_composite_dir }}/run-bench.sh [label]
 ```
 
-Results land in `results/<timestamp>[-label]/`: one JSON per target and model,
+Results land in `results/<timestamp>[-label]/` (the timestamp is in `project_time_zone`; the history page shows the same zone, and each run's exact start time with its UTC offset is in `meta.json`): one JSON per target and model,
 plus `summary.md` and `summary.csv` (TTFT, inter-token latency, request latency
 p50/p95, per-stream tok/s, total output tok/s, per concurrency level).
 

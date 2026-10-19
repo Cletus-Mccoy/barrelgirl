@@ -15,11 +15,30 @@ import sqlite3
 import sys
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from summarize import rows_for  # noqa: E402
 
 RUN_RE = re.compile(r"^(\d{8})-(\d{6})(?:-(.+))?$")
+
+
+def project_tz():
+    try:
+        return ZoneInfo(os.environ.get("BENCH_TZ") or "UTC")
+    except ZoneInfoNotFoundError:
+        return ZoneInfo("UTC")
+
+
+def run_epoch(dirname, meta):
+    """When the run started. meta.json carries the exact time with its UTC offset, so runs named
+    before the host moved to the project time zone stay correct; the directory name (project time
+    zone) is the fallback."""
+    try:
+        return int(datetime.strptime(meta["started"], "%Y-%m-%dT%H:%M:%S%z").timestamp())
+    except (KeyError, ValueError, TypeError):
+        naive = datetime.strptime(dirname[:15], "%Y%m%d-%H%M%S")
+        return int(naive.replace(tzinfo=project_tz()).timestamp())
 
 
 def load_runs(root):
@@ -51,8 +70,9 @@ def load_runs(root):
                 continue
         if not rows and not agents:
             continue
-        stamp = f"{m.group(1)[:4]}-{m.group(1)[4:6]}-{m.group(1)[6:]} {m.group(2)[:2]}:{m.group(2)[2:4]}"
-        runs.append({"dir": d.name, "when": stamp, "label": m.group(3) or "", "meta": meta, "rows": rows,
+        epoch = run_epoch(d.name, meta)
+        stamp = datetime.fromtimestamp(epoch, project_tz()).strftime("%Y-%m-%d %H:%M")
+        runs.append({"dir": d.name, "when": stamp, "epoch": epoch, "label": m.group(3) or "", "meta": meta, "rows": rows,
                      "agents": agents})
     return runs
 
@@ -322,7 +342,7 @@ def prometheus_text(runs):
     latest = {}
     stamp = {}
     for run in runs:  # ascending, so a later run replaces an earlier one
-        when = datetime.strptime(run["dir"][:15], "%Y%m%d-%H%M%S").timestamp()
+        when = run["epoch"]
         for row in run["rows"]:
             key = (row["target"], row["model"], row["streams"])
             latest[key] = row
@@ -382,7 +402,7 @@ def write_sqlite(root, runs):
     db.executescript(SCHEMA)
     names = name_map(runs)
     for run in runs:
-        epoch = int(datetime.strptime(run["dir"][:15], "%Y%m%d-%H%M%S").timestamp())
+        epoch = run["epoch"]
         db.execute("INSERT INTO runs VALUES (?,?,?,?)",
                    (run["dir"], epoch, run["label"], run["meta"].get("image", "")))
         for r in run["rows"]:

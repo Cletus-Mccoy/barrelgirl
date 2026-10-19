@@ -125,6 +125,9 @@
   become: true
 
 - name: Rebuild the history page from existing runs
+  environment:
+    TZ: "{{ project_time_zone | default('UTC') }}"
+    BENCH_TZ: "{{ project_time_zone | default('UTC') }}"
   ansible.builtin.command:
     argv:
       - python3

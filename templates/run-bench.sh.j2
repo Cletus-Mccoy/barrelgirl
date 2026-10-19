@@ -3,6 +3,8 @@
 # Usage: [ONLY=<regex on model name>] run-bench.sh [label]
 #   label is added to the results directory name; ONLY limits the models run.
 set -euo pipefail
+export TZ="{{ project_time_zone | default('UTC') }}"
+export BENCH_TZ="${TZ}"
 
 BASE="{{ service_composite_dir }}"
 OUT="${BASE}/{{ llm_bench_results_subdir }}/$(date +%Y%m%d-%H%M%S)${1:+-$1}"

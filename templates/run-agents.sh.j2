@@ -6,6 +6,8 @@
 #        [GUARD=none|stock|escalating] [THINKING=default|on|off] [TEMPERATURE=x] [TOP_P=x]
 #        [TOP_K=n] [PRESENCE=x] [MAX_TOKENS=n] run-agents.sh [label]
 set -euo pipefail
+export TZ="{{ project_time_zone | default('UTC') }}"
+export BENCH_TZ="${TZ}"
 
 BASE="{{ service_composite_dir }}"
 OUT="${BASE}/{{ llm_bench_results_subdir }}/$(date +%Y%m%d-%H%M%S)-agents${1:+-$1}"
