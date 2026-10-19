@@ -54,7 +54,7 @@ and the history page a Settings section that lists what changed between the two 
 
 - Engine: `/version` and `/metrics` of `engine_url` (default: `busy_url` without `/metrics`). That gives
   the cache config (prefix caching, KV memory, block size, Mamba cache mode), uptime, whether speculative
-  decoding is on, and the prefix-cache and acceptance counters. With `engine_key_target` set to a target
+  decoding is on, and the prefix-cache and acceptance counters. With `engine_target` set to a target
   whose key unlocks the engine, `max_model_len` and the model id too.
 - Gateway: `/model/info` of the gateway target: the role to model map with every per-role parameter. Keys,
   tokens and secrets are dropped by name.

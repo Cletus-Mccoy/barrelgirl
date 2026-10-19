@@ -43,7 +43,7 @@ run_one() {
   echo "==> ${target_name} / ${model}"
   local args=(--url "${url}" --model "${model}" --target "${target_name}" --out "${OUT}" --key-file "${key_file}"
               --engine-url "{{ llm_bench_engine_url_resolved | trim }}")
-{% set _ek = service_config.engine_key_target | default(llm_bench_engine_key_target) %}
+{% set _ek = service_config.engine_target | default(llm_bench_engine_target) %}
 {% if _ek %}
   args+=(--engine-key-file "${BASE}/env/{{ _ek }}.key")
 {% endif %}
