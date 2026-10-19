@@ -30,6 +30,9 @@ json.dump({"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "label": label,
            "image": "{{ llm_bench_image }}", "targets": targets,
            "model_names": {{ llm_bench_model_names | to_json }}}, open(out, "w"), indent=1)
 PY
+# Engine, gateway and agent settings of this run (best effort).
+python3 "${BASE}/capture_settings.py" "${OUT}" "${BASE}/settings-config.json" \
+  || echo "WARN: settings capture failed" >&2
 
 # models: auto on a target asks the engine which model it is serving
 # (GET /v1/models), so swapping the loaded model needs no inventory edit or

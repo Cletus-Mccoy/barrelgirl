@@ -3,8 +3,9 @@
 
 Usage: history.py <results-dir>
 Reads <results-dir>/<YYYYmmdd-HHMMSS[-label]>/<target>__<model>.json (GuideLLM
-reports, plus an optional meta.json per run) and writes index.html and
-history.json next to the run directories. One small inline script (row filter), no external assets.
+reports), <target>__<model>.agents.json (agent_episodes.py runs) and an optional meta.json
+per run (with the captured settings), and writes index.html and history.json next to the
+run directories. One small inline script (row filter), no external assets.
 """
 import html
 import json
@@ -34,18 +35,25 @@ def load_runs(root):
                 meta = json.loads(meta_file.read_text())
             except ValueError:
                 pass
-        rows = []
+        rows, agents = [], []
         for f in sorted(d.glob("*.json")):
             if f.name == "meta.json":
+                continue
+            if f.name.endswith(".agents.json"):
+                try:
+                    agents.append(json.loads(f.read_text()))
+                except (ValueError, OSError):
+                    pass
                 continue
             try:
                 rows.extend(rows_for(f))
             except (ValueError, OSError):
                 continue
-        if not rows:
+        if not rows and not agents:
             continue
         stamp = f"{m.group(1)[:4]}-{m.group(1)[4:6]}-{m.group(1)[6:]} {m.group(2)[:2]}:{m.group(2)[2:4]}"
-        runs.append({"dir": d.name, "when": stamp, "label": m.group(3) or "", "meta": meta, "rows": rows})
+        runs.append({"dir": d.name, "when": stamp, "label": m.group(3) or "", "meta": meta, "rows": rows,
+                     "agents": agents})
     return runs
 
 
@@ -94,6 +102,63 @@ def table(headers, rows):
     return "".join(out)
 
 
+VOLATILE = {"captured", "taken", "uptime_s", "prefix_cache_queries", "prefix_cache_hits", "spec_drafts",
+            "spec_draft_tokens", "spec_accepted_tokens", "prompt_tokens", "generation_tokens",
+            "prefix_hit_rate", "spec_accept_rate"}
+
+
+def flatten(obj, prefix=""):
+    """Nested settings -> {"engine.cache_config_info.block_size": "800", ...}; lists as JSON."""
+    out = {}
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            out.update(flatten(v, f"{prefix}.{k}" if prefix else str(k)))
+    elif isinstance(obj, list):
+        out[prefix] = json.dumps(obj)
+    else:
+        out[prefix] = str(obj)
+    return out
+
+
+def stable_settings(run):
+    flat = flatten(run["meta"].get("settings", {}))
+    return {k: v for k, v in flat.items() if k.rsplit(".", 1)[-1] not in VOLATILE}
+
+
+def settings_changes(runs):
+    """Keys whose value differs between the two newest runs that captured settings."""
+    have = [r for r in runs if r["meta"].get("settings")]
+    if len(have) < 2:
+        return [], None, None
+    old, new = stable_settings(have[-2]), stable_settings(have[-1])
+    changes = [(k, old.get(k, "(unset)"), new.get(k, "(unset)")) for k in sorted(set(old) | set(new))
+               if old.get(k) != new.get(k)]
+    return changes, have[-2], have[-1]
+
+
+def agent_rollup(run):
+    """One row per (target, model, setup, episode) plus an 'all' row, from the agent runs of a run."""
+    rows = []
+    for rep in run.get("agents", []):
+        params = rep.get("params", {})
+        setup = (params.get("guard", ""), params.get("thinking", ""))
+        groups = {}
+        for r in rep.get("runs", []):
+            groups.setdefault((r["protocol"], r["episode"]), []).append(r)
+            groups.setdefault((r["protocol"], "ALL"), []).append(r)
+        for (protocol, episode), rs in sorted(groups.items()):
+            n = len(rs)
+            rows.append({
+                "target": rep.get("target", ""), "model": rep.get("model", ""), "protocol": protocol,
+                "guard": setup[0], "thinking": setup[1], "episode": episode, "n": n,
+                "pass_pct": round(100 * sum(1 for r in rs if r["passed"]) / n),
+                "loop_pct": round(100 * sum(1 for r in rs if r["looped"]) / n),
+                "steps": round(sum(r["steps"] for r in rs) / n, 1),
+                "fmt_err": sum(r["format_errors"] for r in rs),
+                "tokens": round(sum(r["completion_tokens"] for r in rs) / n)})
+    return rows
+
+
 def series(runs):
     """(target, model) -> list of per-run summaries, oldest first."""
     data = {}
@@ -130,6 +195,51 @@ FILTER_JS = """<script>
 </script>"""
 
 
+def render_agents(runs, names):
+    """Latest agent-episode run per target, model and setup: pass and loop rates per episode."""
+    latest = {}
+    for run in runs:
+        for row in agent_rollup(run):
+            latest[(row["target"], row["model"], row["guard"], row["thinking"], row["protocol"], row["episode"])] = (
+                run["when"], row)
+    if not latest:
+        return ""
+    esc = html.escape
+    order = sorted(latest, key=lambda k: (k[0], k[1], k[2], k[3], k[4], k[5] == "ALL", k[5]))
+    rows = []
+    for k in order:
+        when, r = latest[k]
+        rows.append([esc(r["target"]), esc(label(r["model"], names)), esc(r["protocol"]), esc(r["guard"]),
+                     esc(r["thinking"]), esc(r["episode"]), r["n"], r["pass_pct"], r["loop_pct"], r["steps"],
+                     r["fmt_err"], r["tokens"], esc(when)])
+    return ("<h2>Agent episodes</h2><p class=mut>Scripted tool-use tasks (empty results, a repeating error, a busy "
+            "terminal, an impossible task). pass: solved, or reported the blocker when that was the right answer. "
+            "loop: the same call three times or four identical results in a row. guard: none, or an emulated "
+            "repeat guard.</p><div class=wrap>"
+            + table(["target", "model", "protocol", "guard", "thinking", "episode", "runs", "pass %", "loop %",
+                     "mean steps", "format errors", "mean out tok", "when"], rows) + "</div>")
+
+
+def render_settings(runs):
+    have = [r for r in runs if r["meta"].get("settings")]
+    if not have:
+        return ""
+    esc = html.escape
+    changes, old, new = settings_changes(runs)
+    out = ["<h2>Settings</h2>"]
+    if old is not None:
+        out.append(f'<p class=mut>Changed between {esc(old["when"])} and {esc(new["when"])} '
+                   f'({len(changes)} keys; counters and rates are left out).</p>')
+        out.append("<div class=wrap>" + table(["setting", "before", "after"],
+                   [[esc(k), esc(a), esc(b)] for k, a, b in changes]) + "</div>" if changes
+                   else "<p>No setting changed.</p>")
+    flat = flatten(have[-1]["meta"]["settings"])
+    out.append(f'<details><summary>All settings captured for {esc(have[-1]["when"])}</summary><div class=wrap>'
+               + table(["setting", "value"], [[esc(k), esc(v)] for k, v in sorted(flat.items())])
+               + "</div></details>")
+    return "".join(out)
+
+
 def render(runs):
     esc = html.escape
     parts = ["""<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -148,9 +258,10 @@ input{width:100%;max-width:28rem;padding:.4rem .6rem;border:1px solid var(--line
     if not runs:
         parts.append("<p>No benchmark runs yet.</p></main></body></html>")
         return "".join(parts)
-    latest = runs[-1]
-    parts.append(f'<p class="mut">{len(runs)} runs; latest {esc(latest["when"])}'
-                 f'{" (" + esc(latest["label"]) + ")" if latest["label"] else ""}. '
+    bench = [r for r in runs if r["rows"]]
+    latest = (bench or runs)[-1]
+    parts.append(f'<p class="mut">{len(runs)} runs; latest {esc(runs[-1]["when"])}'
+                 f'{" (" + esc(runs[-1]["label"]) + ")" if runs[-1]["label"] else ""}. '
                  'Same synthetic prompts for every target; token counts come from each server.</p>')
     names = name_map(runs)
     parts.append('<p><input id="filter" type="search" placeholder="Filter by target, alias or model name" '
@@ -174,10 +285,13 @@ input{width:100%;max-width:28rem;padding:.4rem .6rem;border:1px solid var(--line
                            f'<span class=spark>{sparkline([p["ttft_p95"] for p in pts])}</span>'])
     parts.append(table(["target", "model", "runs", "version", "1-stream tok/s", "peak total tok/s",
                         "TTFT p95 ms", "peak tok/s trend", "TTFT p95 trend"], trend_rows) + "</div>")
+    parts.append(render_agents(runs, names))
+    parts.append(render_settings(runs))
     parts.append("<h2>Runs</h2><div class=wrap>")
-    run_rows = [[esc(r["when"]), esc(r["label"]), len(r["rows"]),
+    run_rows = [[esc(r["when"]), esc(r["label"]), len(r["rows"]), sum(len(a.get("runs", [])) for a in r.get("agents", [])),
+                 "yes" if r["meta"].get("settings") else "",
                  f'<a href="{esc(r["dir"])}/summary.md">summary</a>'] for r in reversed(runs)]
-    parts.append(table(["when", "label", "rows", "files"], run_rows) + "</div>")
+    parts.append(table(["when", "label", "rows", "agent runs", "settings", "files"], run_rows) + "</div>")
     parts.append(FILTER_JS + "</main></body></html>")
     return "".join(parts)
 
@@ -241,7 +355,14 @@ CREATE TABLE results (run TEXT, started_epoch INTEGER, target TEXT, model TEXT, 
   itl_p95_ms REAL, latency_p50_s REAL, latency_p95_s REAL, stream_tok_s REAL, total_out_tok_s REAL);
 CREATE TABLE windows (run TEXT, target TEXT, model TEXT, start_epoch INTEGER, end_epoch INTEGER);
 CREATE TABLE vllm_samples (run TEXT, metric TEXT, instance TEXT, ts INTEGER, value REAL);
+CREATE TABLE run_settings (run TEXT, key TEXT, value TEXT);
+CREATE TABLE agent_results (run TEXT, started_epoch INTEGER, target TEXT, model TEXT, protocol TEXT,
+  guard TEXT, thinking TEXT, episode TEXT, repeat INTEGER, outcome TEXT, passed INTEGER, looped INTEGER,
+  steps INTEGER, max_same_call INTEGER, stuck_streak INTEGER, format_errors INTEGER,
+  prompt_tokens INTEGER, completion_tokens INTEGER, seconds REAL);
 CREATE INDEX results_time ON results (started_epoch);
+CREATE INDEX settings_run ON run_settings (run);
+CREATE INDEX agent_run ON agent_results (run);
 CREATE INDEX vllm_run ON vllm_samples (run, metric);
 """
 NUM = ["ok", "err", "ttft_p50_ms", "ttft_p95_ms", "itl_p50_ms", "itl_p95_ms",
@@ -268,6 +389,17 @@ def write_sqlite(root, runs):
             db.execute("INSERT INTO results VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (run["dir"], epoch, r["target"], r["model"], names.get(r["model"], r["model"]),
                         as_num(r["streams"]), *[as_num(r[k]) for k in NUM]))
+        db.executemany("INSERT INTO run_settings VALUES (?,?,?)",
+                       [(run["dir"], k, v) for k, v in sorted(flatten(run["meta"].get("settings", {})).items())])
+        for rep in run.get("agents", []):
+            params = rep.get("params", {})
+            for r in rep.get("runs", []):
+                db.execute("INSERT INTO agent_results VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           (run["dir"], epoch, rep.get("target", ""), rep.get("model", ""), r["protocol"],
+                            params.get("guard", ""), params.get("thinking", ""), r["episode"], r["repeat"],
+                            r["outcome"], int(r["passed"]), int(r["looped"]), r["steps"], r["max_same_call"],
+                            r["stuck_streak"], r["format_errors"], r["prompt_tokens"],
+                            r["completion_tokens"], r["seconds"]))
         d = root / run["dir"]
         win = d / "windows.jsonl"
         if win.exists():

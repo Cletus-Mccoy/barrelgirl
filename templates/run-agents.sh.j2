@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Rendered by service-llm-bench. Scripted agent episodes per target and model: does the model
+# loop, stall or give up properly when tools misbehave. One stream at a time, so run it while
+# the engine is otherwise idle.
+# Usage: [ONLY=<regex on model name>] [PROTOCOL=native|json|both] [REPEATS=n] [EPISODES=a,b]
+#        [GUARD=none|stock|escalating] [THINKING=default|on|off] [TEMPERATURE=x] [TOP_P=x]
+#        [TOP_K=n] [PRESENCE=x] [MAX_TOKENS=n] run-agents.sh [label]
+set -euo pipefail
+
+BASE="{{ service_composite_dir }}"
+OUT="${BASE}/{{ llm_bench_results_subdir }}/$(date +%Y%m%d-%H%M%S)-agents${1:+-$1}"
+mkdir -p "${OUT}"
+umask 077
+
+python3 - "${OUT}/meta.json" "${1:-}" <<'PY'
+import json, sys, time
+out, label = sys.argv[1:3]
+targets = [{"name": t["name"], "url": t["url"]} for t in {{ llm_bench_resolved_targets | to_json }}]
+json.dump({"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "label": label, "kind": "agents",
+           "targets": targets, "model_names": {{ llm_bench_model_names | to_json }}}, open(out, "w"), indent=1)
+PY
+python3 "${BASE}/capture_settings.py" "${OUT}" "${BASE}/settings-config.json" \
+  || echo "WARN: settings capture failed" >&2
+
+discover_models() {
+  local url="$1" key_file="$2"
+  python3 - "${url}" "${key_file}" <<'PY2'
+import json, sys, urllib.request
+url, key_file = sys.argv[1:3]
+key = open(key_file).read().strip()
+req = urllib.request.Request(url.rstrip("/") + "/v1/models")
+if key:
+    req.add_header("Authorization", "Bearer " + key)
+with urllib.request.urlopen(req, timeout=10) as r:
+    for m in json.load(r).get("data", []):
+        print(m["id"])
+PY2
+}
+
+run_one() {
+  local target_name="$1" url="$2" key_file="$3" model="$4"
+  if [[ -n "${ONLY:-}" && ! "${model}" =~ ${ONLY} ]]; then return 0; fi
+  echo "==> ${target_name} / ${model}"
+  local args=(--url "${url}" --model "${model}" --target "${target_name}" --out "${OUT}" --key-file "${key_file}"
+              --engine-url "{{ llm_bench_engine_url_resolved | trim }}")
+{% set _ek = service_config.engine_key_target | default(llm_bench_engine_key_target) %}
+{% if _ek %}
+  args+=(--engine-key-file "${BASE}/env/{{ _ek }}.key")
+{% endif %}
+  [[ -n "${PROTOCOL:-}" ]] && args+=(--protocol "${PROTOCOL}")
+  [[ -n "${REPEATS:-}" ]] && args+=(--repeats "${REPEATS}")
+  [[ -n "${EPISODES:-}" ]] && args+=(--episodes "${EPISODES}")
+  [[ -n "${GUARD:-}" ]] && args+=(--guard "${GUARD}")
+  [[ -n "${THINKING:-}" ]] && args+=(--thinking "${THINKING}")
+  [[ -n "${TEMPERATURE:-}" ]] && args+=(--temperature "${TEMPERATURE}")
+  [[ -n "${TOP_P:-}" ]] && args+=(--top-p "${TOP_P}")
+  [[ -n "${TOP_K:-}" ]] && args+=(--top-k "${TOP_K}")
+  [[ -n "${PRESENCE:-}" ]] && args+=(--presence-penalty "${PRESENCE}")
+  [[ -n "${MAX_TOKENS:-}" ]] && args+=(--max-tokens "${MAX_TOKENS}")
+  python3 "${BASE}/agent_episodes.py" "${args[@]}" || echo "FAILED: ${target_name} / ${model}" >&2
+}
+
+{% set _wanted_targets = service_config.agent_targets | default(llm_bench_agent_targets) %}
+{% set _wanted_models = service_config.agent_models | default(llm_bench_agent_models) %}
+{% for _t in llm_bench_resolved_targets if _t.name in _wanted_targets %}
+{% if _t.models == 'auto' %}
+mapfile -t _found < <(discover_models "{{ _t.url }}" "${BASE}/env/{{ _t.name }}.key" || echo "FAILED: model discovery on {{ _t.name }}" >&2)
+for _m in "${_found[@]}"; do
+  run_one "{{ _t.name }}" "{{ _t.url }}" "${BASE}/env/{{ _t.name }}.key" "${_m}"
+done
+{% else %}
+{% for _m in _t.models if _m in _wanted_models %}
+run_one "{{ _t.name }}" "{{ _t.url }}" "${BASE}/env/{{ _t.name }}.key" "{{ _m }}"
+{% endfor %}
+{% endif %}
+{% endfor %}
+
+python3 "${BASE}/history.py" "${BASE}/{{ llm_bench_results_subdir }}"
+chmod -R a+rX "${BASE}/{{ llm_bench_results_subdir }}"
+echo "results: ${OUT}"

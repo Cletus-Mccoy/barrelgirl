@@ -45,6 +45,48 @@ resolved id is recorded in the results, and run history is unaffected either way
 Use `auto` on direct engine targets; the gateway lists every alias it routes,
 so keep explicit role names there.
 
+## Settings capture (card #800)
+
+Every run stores the settings it ran under, so results can be analysed and compared by setting:
+`meta.json` gets a `settings` block, `bench.sqlite` a `run_settings` table (one row per flattened key)
+and the history page a Settings section that lists what changed between the two newest runs
+(counters and rates are left out). Sources, all best effort:
+
+- Engine: `/version` and `/metrics` of `engine_url` (default: `busy_url` without `/metrics`). That gives
+  the cache config (prefix caching, KV memory, block size, Mamba cache mode), uptime, whether speculative
+  decoding is on, and the prefix-cache and acceptance counters. With `engine_key_target` set to a target
+  whose key unlocks the engine, `max_model_len` and the model id too.
+- Gateway: `/model/info` of the gateway target: the role to model map with every per-role parameter. Keys,
+  tokens and secrets are dropped by name.
+- Agents on this host (`agent_dirs`, defaults under the services directory): Agent Zero preset (context,
+  kwargs, user plugins), OpenClaw (tool search, context windows, compaction, MCP url, disabled skills),
+  Hermes (tool search, context and sampling lines).
+
+Not captured: the exact vLLM launch arguments that `/metrics` does not expose (`max_num_seqs`, the
+tool-call parser) and the git SHAs of the deploy; compare against the inventory commit by date.
+
+## Agent episodes (card #799)
+
+```bash
+{{ service_composite_dir }}/run-agents.sh [label]
+PROTOCOL=json REPEATS=5 GUARD=escalating THINKING=off ./run-agents.sh no-thinking
+```
+
+Scripted tool-use tasks against a simulated shell: a control task, a search that returns nothing, an error
+that repeats until fixed, a terminal that stays busy until reset, and a task that cannot succeed. Each runs
+in the two agent styles: native tool calling (Hermes, OpenClaw) and one JSON object per reply (Agent Zero).
+Per run it records the outcome (solved, reported the blocker, gave up, fabricated, looped, exhausted),
+steps, the largest repeat count of one call, the longest streak of identical results, format errors and
+tokens; a run counts as a loop at three identical calls or four identical results in a row. `GUARD` emulates
+an agent's repeat guard (`stock` is Agent Zero's one fixed line, `escalating` the loop_breaker wording), so
+wording can be compared; `THINKING`, `TEMPERATURE`, `TOP_P`, `TOP_K`, `PRESENCE` override what the gateway
+role sends and are stored with the run. The runs go to the same history page and to `agent_results` in
+`bench.sqlite`; transcripts are under `transcripts/` in the run directory. The shell is a simulation (compound commands, pipes, redirects, grep, find, ls, cat and a few more; other tools report
+command not found), so a model that goes looking for exotic tools spends turns there. One stream at a time, so run it
+with the engine otherwise idle. Because output is not deterministic, use `REPEATS` of 5 or more for a
+comparison. To compare cold and warm state, run the same set right after an engine restart and again later;
+the engine counters before and after each model are in the `.agents.json` file.
+
 ## Notes
 
 - Prompts are synthetic and use one fixed tokenizer (`llm_bench_tokenizer`) so

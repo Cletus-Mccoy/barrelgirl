@@ -38,6 +38,15 @@
       {%- endfor -%}
       {{ _names }}
 
+- name: Resolve the engine and agent settings sources
+  ansible.builtin.set_fact:
+    llm_bench_engine_url_resolved: >-
+      {{ service_config.engine_url | default(llm_bench_engine_url) | default('', true)
+         or ((service_config.busy_url | default(llm_bench_busy_url)) | regex_replace('/metrics/?$', '')) }}
+    llm_bench_gateway_target: >-
+      {{ (llm_bench_resolved_targets | selectattr('name', 'equalto', 'gateway') | list | first)
+         | default(llm_bench_resolved_targets | first | default({'name': 'gateway', 'url': llm_bench_gateway_url}), true) }}
+
 - name: Ensure the runner directories exist
   ansible.builtin.file:
     path: "{{ service_composite_dir }}/{{ item.path }}"
@@ -79,6 +88,17 @@
     - summarize.py
     - history.py
     - capture_vllm.py
+    - capture_settings.py
+    - agent_episodes.py
+  become: true
+
+- name: Render the settings sources (paths and URLs only, no secrets)
+  ansible.builtin.template:
+    src: settings-config.json.j2
+    dest: "{{ service_composite_dir }}/settings-config.json"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0644'
   become: true
 
 - name: Render the runner and the scheduled-run wrapper
@@ -90,6 +110,7 @@
     mode: '0750'
   loop:
     - run-bench.sh
+    - run-agents.sh
     - scheduled-run.sh
   become: true
 

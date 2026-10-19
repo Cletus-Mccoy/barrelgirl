@@ -60,3 +60,20 @@ llm_bench_busy_url: ""
 # Prometheus (inference-metrics) to snapshot the vLLM load graphs from after each run.
 # Empty disables the capture.
 llm_bench_prometheus_url: ""
+
+# Settings captured with every run (meta.json, bench.sqlite run_settings, the history page).
+# Engine: its own /metrics and /version (engine_url, default the busy_url without /metrics);
+# engine_key_target names a target whose key file also unlocks /v1/models (max_model_len).
+# Gateway: /model/info of the gateway target. Agents: the config files of the agents on this host
+# (agent-zero, openclaw, hermes); a missing directory is recorded as unreadable.
+llm_bench_engine_url: ""
+llm_bench_engine_key_target: ""
+llm_bench_agent_dirs:
+  agent-zero: "{{ service_composite_dir | dirname }}/agent-zero"
+  openclaw: "{{ service_composite_dir | dirname }}/openclaw"
+  hermes: "{{ service_composite_dir | dirname }}/hermes"
+
+# run-agents.sh (scripted agent episodes): which targets and which of their models. A target
+# with models: auto runs whatever the engine serves.
+llm_bench_agent_targets: [gateway]
+llm_bench_agent_models: [chat]
