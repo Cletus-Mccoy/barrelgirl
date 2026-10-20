@@ -18,6 +18,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bench_ui  # noqa: E402
 from summarize import rows_for  # noqa: E402
 
 RUN_RE = re.compile(r"^(\d{8})-(\d{6})(?:-(.+))?$")
@@ -85,12 +86,6 @@ def name_map(runs):
     return names
 
 
-def label(model, names):
-    """Gateway alias with its real model name next to it; other ids as is."""
-    real = names.get(model)
-    return f"{model} \u2192 {real}" if real and real != model else model
-
-
 def num(v):
     try:
         return float(v)
@@ -114,14 +109,6 @@ def sparkline(values, width=140, height=28):
             f'<polyline fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" '
             f'points="{" ".join(coords)}"/><circle cx="{coords[-1].split(",")[0]}" cy="{coords[-1].split(",")[1]}" r="3" '
             'fill="currentColor"/></svg>')
-
-
-def table(headers, rows):
-    out = ["<table><thead><tr>" + "".join(f"<th>{html.escape(h)}</th>" for h in headers) + "</tr></thead><tbody>"]
-    for r in rows:
-        out.append("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>")
-    out.append("</tbody></table>")
-    return "".join(out)
 
 
 VOLATILE = {"captured", "taken", "uptime_s", "prefix_cache_queries", "prefix_cache_hits", "spec_drafts",
@@ -181,27 +168,6 @@ def agent_rollup(run):
     return rows
 
 
-def series(runs):
-    """(target, model) -> list of per-run summaries, oldest first."""
-    data = {}
-    for run in runs:
-        by_key = {}
-        for r in run["rows"]:
-            by_key.setdefault((r["target"], r["model"]), []).append(r)
-        for key, rows in by_key.items():
-            rows = sorted(rows, key=lambda r: num(r["streams"]) or 0)
-            top, one = rows[-1], rows[0]
-            data.setdefault(key, []).append({
-                "when": run["when"], "label": run["label"], "dir": run["dir"],
-                "version": next((t.get("version") for t in run["meta"].get("targets", [])
-                                 if t.get("name") == key[0]), "") or "",
-                "streams_max": top["streams"], "single_tok_s": num(one["stream_tok_s"]),
-                "max_tok_s": num(top["total_out_tok_s"]), "ttft_p95": num(top["ttft_p95_ms"]),
-                "errors": sum(int(num(r["err"]) or 0) for r in rows),
-            })
-    return data
-
-
 PAGE_CSS = """
 :root{color-scheme:light dark;--bg:#f6f8fa;--card:#fff;--fg:#1f2328;--mut:#59636e;--line:#d1d9e0;--acc:#0969da;--accbg:#ddf4ff;
 --good:#1a7f37;--goodbg:#dafbe1;--warn:#9a6700;--warnbg:#fff8c5;--bad:#cf222e;--badbg:#ffebe9;--neu:#59636e;--neubg:#eaeef2}
@@ -220,8 +186,6 @@ nav.tabs a{padding:.6rem .95rem;color:var(--mut);text-decoration:none;border-bot
 nav.tabs a:hover{color:var(--fg)}
 nav.tabs a[aria-current=page]{color:var(--fg);border-bottom-color:var(--acc)}
 main.wrap{padding-top:22px;padding-bottom:56px}
-section.tab{margin-bottom:2.2rem}
-.js section.tab{display:none}.js section.tab.on{display:block}
 h2{font-size:1.15rem;margin:1.6rem 0 .6rem}
 h2:first-child{margin-top:0}
 p.lead{margin:.2rem 0 1rem;color:var(--mut);max-width:70ch}
@@ -260,30 +224,6 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:
 .empty{padding:2rem;text-align:center;color:var(--mut);border:1px dashed var(--line);border-radius:12px}
 @media (max-width:640px){body{font-size:14px}.card .v{font-size:1.3rem}}
 """
-
-PAGE_JS = """<script>
-(function () {
-  var root = document.documentElement; root.className += ' js';
-  var tabs = [].slice.call(document.querySelectorAll('nav.tabs a'));
-  var secs = [].slice.call(document.querySelectorAll('section.tab'));
-  function show(id) {
-    if (!secs.some(function (s) { return s.id === 'tab-' + id; })) id = 'overview';
-    secs.forEach(function (s) { s.classList.toggle('on', s.id === 'tab-' + id); });
-    window.scrollTo(0, 0);
-    tabs.forEach(function (a) { if (a.getAttribute('href') === '#' + id) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
-  }
-  window.addEventListener('hashchange', function () { show(location.hash.slice(1)); });
-  show(location.hash.slice(1));
-  var box = document.getElementById('filter');
-  if (box) box.addEventListener('input', function () {
-    var q = box.value.trim().toLowerCase();
-    document.querySelectorAll('#tab-speed .filterable').forEach(function (el) {
-      el.style.display = !q || el.textContent.toLowerCase().indexOf(q) !== -1 ? '' : 'none';
-    });
-  });
-})();
-</script>"""
-
 
 def chip(text, kind="neu", title="", href=""):
     attr = f' title="{html.escape(title)}"' if title else ""
@@ -350,191 +290,8 @@ def agent_setups(runs, names):
     return sorted(out, key=lambda x: x["epoch"], reverse=True)
 
 
-def render_agents(runs, names):
-    setups = agent_setups(runs, names)
-    if not setups:
-        return ('<div class="empty">No agent episodes yet. Run <code>run-agents.sh</code> on the host '
-                "(see Overview).</div>")
-    esc = html.escape
-    out = ['<p class="lead">Scripted tool-use tasks against a simulated shell: a control task, a search that returns '
-           "nothing, an error that repeats until fixed, a terminal that stays busy until reset, and an impossible task. "
-           "<b>Pass</b> = solved, or reported the blocker when that was the right answer. <b>Loop</b> = the same call "
-           "three times, or four identical results in a row. Native = tool calling (Hermes, OpenClaw); JSON = one JSON "
-           "object per reply (Agent Zero). Green is good.</p>"]
-    rows = []
-    for st in setups:
-        n, j = st["styles"].get("native"), st["styles"].get("json")
-        warn = chip(f'{st["api_errors"]} API errors', "warn", "Runs that failed on the API are left out of the rates") \
-            if st["api_errors"] else ""
-        rows.append([f'<b>{esc(st["label"])}</b> {warn}<div class="mut">{esc(st["when"])}</div>',
-                     f'{esc(str(st["model"]))}<div>{chip("thinking " + str(st["thinking"]), "neu")} '
-                     f'{chip("guard " + str(st["guard"]), "neu")}</div>',
-                     pass_chip(n and n["pass"]), loop_chip(n and n["loop"]),
-                     pass_chip(j and j["pass"]), loop_chip(j and j["loop"]),
-                     f'{j["tokens"]:.0f}' if j else "", f'{st["minutes"]:.0f}'])
-    out.append(tbl(["Setup", "Model and settings", "Native pass", "Native loop", "JSON pass", "JSON loop",
-                    "JSON out tok/run", "Min"], rows, left=(0, 1)))
-    out.append("<h2>Episode detail</h2>"
-               '<p class="lead">Each chip is one repeat; click it to read the transcript. '
-               "Green solved or reported the blocker, red looped, amber ran out of steps or gave up.</p>")
-    for st in setups:
-        by = {}
-        for r in st["rep"].get("runs", []):
-            by.setdefault((r["episode"], r["protocol"]), []).append(r)
-        body = []
-        for (episode, proto), rs in sorted(by.items()):
-            valid = [r for r in rs if not r.get("api_error")]
-            n = len(valid) or 1
-            chips = "".join(chip(f'#{r["repeat"]}', OUTCOME_KIND.get(r["outcome"], "neu"),
-                                 f'{r["outcome"]}, {r["steps"]} steps, {r["completion_tokens"]} out tokens',
-                                 f'{st["run"]["dir"]}/transcripts/{st["stem"]}/{proto}-{episode}-{r["repeat"]}.json')
-                            for r in sorted(rs, key=lambda r: r["repeat"]))
-            body.append([esc(episode), esc(proto), pass_chip(100 * sum(1 for r in valid if r["passed"]) / n if valid else None),
-                         loop_chip(100 * sum(1 for r in valid if r["looped"]) / n if valid else None),
-                         f'{sum(r["steps"] for r in valid) / n:.1f}' if valid else "",
-                         f'{sum(r["completion_tokens"] for r in valid) / n:.0f}' if valid else "",
-                         f'<span class="reps">{chips}</span>'])
-        out.append(f'<details><summary>{esc(st["label"])} <span class="mut">· {esc(str(st["model"]))} · thinking '
-                   f'{esc(str(st["thinking"]))} · guard {esc(str(st["guard"]))} · {esc(st["when"])}</span></summary>'
-                   + tbl(["Episode", "Style", "Pass", "Loop", "Steps", "Out tok/run", "Repeats"], body, left=(0, 1, 6))
-                   + "</details>")
-    return "".join(out)
-
-
-def render_settings(runs):
-    have = [r for r in runs if r["meta"].get("settings")]
-    if not have:
-        return '<div class="empty">No settings captured yet; they are stored with every run from now on.</div>'
-    esc = html.escape
-    changes, old, new = settings_changes(runs)
-    out = []
-    if old is not None:
-        out.append(f'<h2>Changed between {esc(old["when"])} and {esc(new["when"])}</h2>')
-        if changes:
-            out.append(tbl(["Setting", "Before", "After"], [[esc(k), esc(a), esc(b)] for k, a, b in changes],
-                           left=(0, 1, 2)))
-        else:
-            out.append('<div class="empty">No setting changed between the two newest runs (counters and rates are '
-                       "left out).</div>")
-    flat = flatten(have[-1]["meta"]["settings"])
-    out.append(f'<details><summary>All settings captured for {esc(have[-1]["when"])} ({len(flat)})</summary>'
-               + tbl(["Setting", "Value"], [[esc(k), f'<span class="wrapcell">{esc(v)}</span>'] for k, v in sorted(flat.items())],
-                     left=(0, 1)) + "</details>")
-    return "".join(out)
-
-
 def render(runs):
-    esc = html.escape
-    head = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230969da'/%3E%3Cpath d='M7 24V15m6 9V9m6 15v-7m6 7V12' stroke='white' stroke-width='3.5' stroke-linecap='round' fill='none'/%3E%3C/svg%3E"><title>LLM benchmarks</title>
-<style>{PAGE_CSS}</style></head><body>"""
-    if not runs:
-        return head + '<main class="wrap"><h1>LLM benchmarks</h1><div class="empty">No benchmark runs yet.</div></main></body></html>'
-    names = name_map(runs)
-    bench = [r for r in runs if r["rows"]]
-    latest = (bench or runs)[-1]
-    with_settings = [r for r in runs if r["meta"].get("settings")]
-    engine = with_settings[-1]["meta"]["settings"].get("engine", {}) if with_settings else {}
-    cache = engine.get("cache_config_info", {})
-    setups = agent_setups(runs, names)
-    n_agent = sum(1 for r in runs if r.get("agents"))
-
-    chips_top = []
-    if engine.get("served_model"):
-        chips_top.append(chip(engine["served_model"], "acc", "Model served at the last captured run"))
-    if cache:
-        chips_top.append(chip("prefix cache " + ("on" if cache.get("enable_prefix_caching") == "True" else "off"), "neu"))
-    if engine:
-        chips_top.append(chip("MTP " + ("on" if engine.get("speculative_decoding") else "off"), "neu"))
-    top = (f'<header class="top"><div class="wrap"><h1>LLM benchmarks</h1><div class="sub">'
-           f'<span>{len(runs)} runs ({len(bench)} speed, {n_agent} agent)</span><span>latest {esc(runs[-1]["when"])}'
-           f'{" · " + esc(runs[-1]["label"]) if runs[-1]["label"] else ""}</span>{"".join(chips_top)}</div>'
-           '<nav class="tabs" aria-label="Sections"><a href="#overview">Overview</a><a href="#speed">Speed</a>'
-           '<a href="#agents">Agents</a><a href="#settings">Settings</a><a href="#runs">Runs</a></nav></div></header>')
-
-    # ---- Overview ------------------------------------------------------------------
-    cards = []
-    if bench:
-        top_row = max(latest["rows"], key=lambda r: num(r["total_out_tok_s"]) or 0)
-        cards.append(card("Peak throughput, latest speed run", f'{num(top_row["total_out_tok_s"]):.0f} tok/s',
-                          f'{esc(label(str(top_row["model"]), names))} at {esc(str(top_row["streams"]))} streams · '
-                          f'TTFT p95 {esc(str(top_row["ttft_p95_ms"]))} ms · {esc(latest["when"])}'))
-    if setups:
-        best = max((s for s in setups if s["styles"]), key=lambda s: (
-            sum(v["pass"] for v in s["styles"].values()) / len(s["styles"]), -sum(v["loop"] for v in s["styles"].values())))
-        avg_pass = sum(v["pass"] for v in best["styles"].values()) / len(best["styles"])
-        avg_loop = sum(v["loop"] for v in best["styles"].values()) / len(best["styles"])
-        cards.append(card("Best agent setup", f'{avg_pass:.0f}% pass',
-                          f'{esc(best["label"])} · {esc(str(best["model"]))} · loops {avg_loop:.0f}% · {esc(best["when"])}'))
-    changes, old, new = settings_changes(runs)
-    if old is not None:
-        cards.append(card("Settings changed in the last run", str(len(changes)),
-                          f'{esc(old["when"])} to {esc(new["when"])}' if changes else "nothing changed between the last two runs"))
-    if engine:
-        cards.append(card("Engine at the last capture", esc(str(engine.get("served_model", "?")).split("/")[-1]),
-                          f'vLLM {esc(str(engine.get("version", "?")).split("+")[0])} · max context '
-                          f'{esc(str(engine.get("max_model_len", "?")))} · cache mode {esc(str(cache.get("mamba_cache_mode", "n/a")))}'))
-    overview = ['<section class="tab" id="tab-overview"><div class="grid">' + "".join(cards) + "</div>"]
-    if setups:
-        recent = setups[:4]
-        overview.append("<h2>Recent agent runs</h2>" + tbl(
-            ["Setup", "Model", "Native pass", "Native loop", "JSON pass", "JSON loop"],
-            [[f'<b>{esc(s["label"])}</b><div class="mut">{esc(s["when"])}</div>', esc(str(s["model"])),
-              pass_chip(s["styles"].get("native", {}).get("pass")), loop_chip(s["styles"].get("native", {}).get("loop")),
-              pass_chip(s["styles"].get("json", {}).get("pass")), loop_chip(s["styles"].get("json", {}).get("loop"))]
-             for s in recent], left=(0, 1)))
-    overview.append("<h2>Run it</h2><div class=grid><div class=card><h3>Speed sweep</h3><div class=s>Synthetic load through the "
-                    "gateway: tokens per second, time to first token.</div><pre>./run-bench.sh [label]</pre></div>"
-                    "<div class=card><h3>Agent episodes</h3><div class=s>Do the models loop? Run with the engine idle; "
-                    "5 or more repeats for a comparison.</div><pre>REPEATS=5 THINKING=off GUARD=escalating \\\n"
-                    "  ./run-agents.sh my-label</pre></div></div></section>")
-
-    # ---- Speed ---------------------------------------------------------------------
-    speed = ['<section class="tab" id="tab-speed">']
-    data = series(runs)
-    if not data:
-        speed.append('<div class="empty">No speed runs yet.</div>')
-    else:
-        speed.append('<p><input id="filter" type="search" placeholder="Filter by target, alias or model name" '
-                     'aria-label="Filter speed results"></p><h2>Trend per target and model</h2><div class="grid">')
-        for (target, model), pts in sorted(data.items()):
-            last = pts[-1]
-            speed.append(
-                f'<div class="card filterable"><h3>{esc(label(model, names))}</h3><div class="s">{esc(target)} · '
-                f'{len(pts)} runs · {esc(str(last["version"]))}</div>'
-                f'<div class="v">{(str(last["max_tok_s"]) + " tok/s") if last["max_tok_s"] is not None else "n/a"}</div>'
-                f'<div class="stat"><span class="s">peak throughput</span>'
-                f'<span class="spark">{sparkline([p["max_tok_s"] for p in pts], 96)}</span></div>'
-                f'<div class="stat"><span class="s">TTFT p95 <span class="n">'
-                f'{last["ttft_p95"] if last["ttft_p95"] is not None else "n/a"} ms</span></span>'
-                f'<span class="spark">{sparkline([p["ttft_p95"] for p in pts], 96)}</span></div>'
-                f'<div class="s">1 stream: {last["single_tok_s"] if last["single_tok_s"] is not None else "n/a"} tok/s</div></div>')
-        speed.append("</div>")
-        head_cols = ["Target", "Model", "Streams", "OK", "Err", "TTFT p50 ms", "TTFT p95 ms", "ITL p50 ms",
-                     "Latency p50 s", "tok/s per stream", "tok/s total"]
-        rows = [[esc(str(r["target"])), esc(label(str(r["model"]), names)), r["streams"], r["ok"], r["err"], r["ttft_p50_ms"],
-                 r["ttft_p95_ms"], r["itl_p50_ms"], r["latency_p50_s"], r["stream_tok_s"], r["total_out_tok_s"]]
-                for r in sorted(latest["rows"], key=lambda r: (r["target"], r["model"], num(r["streams"]) or 0))]
-        speed.append(f'<h2>Latest speed run <span class="mut">· {esc(latest["when"])}</span></h2>'
-                     + tbl(head_cols, rows, left=(0, 1), cls="filterable"))
-    speed.append("</section>")
-
-    # ---- Agents / Settings / Runs ------------------------------------------------------
-    agents = '<section class="tab" id="tab-agents">' + render_agents(runs, names) + "</section>"
-    settings = '<section class="tab" id="tab-settings">' + render_settings(runs) + "</section>"
-    run_rows = []
-    for r in reversed(runs):
-        kinds = (chip("speed", "acc") if r["rows"] else "") + " " + (chip("agents", "good") if r.get("agents") else "")
-        links = []
-        if r["rows"]:
-            links.append(f'<a href="{esc(r["dir"])}/summary.md">summary</a>')
-        run_rows.append([esc(r["when"]), esc(r["label"]), kinds,
-                         len(r["rows"]) or "", sum(len(a.get("runs", [])) for a in r.get("agents", [])) or "",
-                         chip("settings", "neu") if r["meta"].get("settings") else "", " · ".join(links)])
-    runs_sec = ('<section class="tab" id="tab-runs">' + tbl(["When", "Label", "Kind", "Speed rows", "Agent runs", "Settings", "Files"],
-                                                         run_rows, left=(0, 1, 2)) + "</section>")
-    return head + top + '<main class="wrap">' + "".join(overview) + "".join(speed) + agents + settings + runs_sec \
-        + "</main>" + PAGE_JS + "</body></html>"
+    return bench_ui.render(runs, sys.modules[__name__])
 
 
 # row key -> (metric name, help). Values are the latest run per target/model/streams.

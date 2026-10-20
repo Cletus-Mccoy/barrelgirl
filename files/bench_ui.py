@@ -1,0 +1,582 @@
+"""Model-centric single-page UI for the LLM bench history (rendered by history.py).
+
+Views, all inside one page and routed by the URL hash, so every click stays in the same tab:
+  #/            dashboard of models: latest and best result per model
+  #/m/<slug>    one model: its paths (gateway, direct), speed over time, agent setups, runs
+  #/r/<dir>     one run: everything it measured, episodes, settings, files
+  #/runs        every run     #/settings  what changed     #/help  how to read and run
+  #/t/<path>    an agent transcript, fetched and shown in the page
+  #/f/<path>    a run file (summary.md, ...), fetched and shown in the page
+
+A model is identified per run, never by the alias alone: a gateway alias such as "chat" can point at a
+different model next week, so each run resolves it through that run's own alias map (meta.json), then the
+served model of the engine, and only then falls back to the newest alias map (marked as inferred).
+"""
+import html
+import re
+from collections import OrderedDict
+
+esc = html.escape
+
+CSS_EXTRA = """
+header.top .brand{display:flex;align-items:baseline;gap:.8rem;flex-wrap:wrap}
+header.top .brand a{color:inherit;text-decoration:none}
+nav.crumbs{margin:0 0 1rem;color:var(--mut);font-size:.9rem;display:flex;flex-wrap:wrap;gap:.35rem;align-items:center}
+nav.crumbs a{color:var(--acc);text-decoration:none}nav.crumbs a:hover{text-decoration:underline}
+nav.crumbs .sep{opacity:.6}
+.view{display:none}.view.on{display:block}
+.lb td,.lb th{padding:.6rem .6rem}.lb th{white-space:normal}.lb td.l{min-width:15rem}
+.lb th,.lb td{text-align:center}.lb th.l,.lb td.l{text-align:left}.lb thead th{position:static}
+.lb thead tr.grp th{text-align:center;color:var(--fg);font-size:.78rem;border-bottom:1px solid var(--line);padding-bottom:.3rem}
+.lb .gs{border-left:1px solid var(--line)}.lb td.mut{font-size:.85rem}
+.lb td.l a.mname{font-weight:650;font-size:1rem;color:var(--fg);text-decoration:none}.lb td.l a.mname:hover{color:var(--acc)}
+.lb td.l .org{color:var(--mut);font-size:.8rem}.lb td.l .meta{color:var(--mut);font-size:.8rem}
+.lb .big{font-weight:650}.lb .sm{display:block;font-size:.75rem;color:var(--mut)}
+.strip{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:1rem 0}
+.strip .card h3{font-size:.78rem;color:var(--mut);text-transform:uppercase;letter-spacing:.05em;font-weight:500;margin:0 0 .5rem}
+.nums{display:flex;gap:1.6rem;flex-wrap:wrap}.nums div{min-width:5.5rem}.nums b{display:block;font-size:1.5rem;line-height:1.2}
+.nums span{font-size:.78rem;color:var(--mut)}.strip .s{margin-top:.5rem}
+.paths{display:flex;gap:.3rem;flex-wrap:wrap;margin:.35rem 0}
+.agentline{margin-top:.7rem;padding-top:.6rem;border-top:1px solid var(--line);font-size:.85rem;display:flex;gap:.4rem;flex-wrap:wrap;align-items:center}
+.note{font-size:.85rem;color:var(--mut);max-width:80ch}
+tr.link{cursor:pointer}
+.msg{border:1px solid var(--line);border-radius:10px;margin:.5rem 0;background:var(--card)}
+.msg>.r{padding:.25rem .75rem;font-size:.75rem;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);border-bottom:1px solid var(--line)}
+.msg pre{border:0;margin:0;white-space:pre-wrap;word-break:break-word;background:transparent}
+.msg.assistant{border-left:3px solid var(--acc)}.msg.tool{border-left:3px solid var(--warn)}.msg.system{opacity:.85}
+.kv{display:flex;flex-wrap:wrap;gap:.4rem;margin:.5rem 0 1rem}
+@media (max-width:640px){.strip{grid-template-columns:1fr}}
+"""
+
+JS = """<script>
+(function () {
+  var root = document.documentElement; root.className += ' js';
+  var views = {};
+  [].forEach.call(document.querySelectorAll('.view'), function (v) { views[v.id] = v; });
+  var navs = [].slice.call(document.querySelectorAll('nav.tabs a'));
+  var dyn = document.getElementById('v-dyn');
+
+  function setView(id, nav) {
+    Object.keys(views).forEach(function (k) { views[k].classList.toggle('on', k === id); });
+    navs.forEach(function (a) { if (a.getAttribute('data-nav') === nav) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+    window.scrollTo(0, 0);
+  }
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function crumbs(parts) {
+    var n = el('nav', 'crumbs'); n.setAttribute('aria-label', 'Breadcrumb');
+    parts.forEach(function (p, i) {
+      if (i) n.appendChild(el('span', 'sep', '\\u203a'));
+      if (p[1]) { var a = el('a', null, p[0]); a.href = p[1]; n.appendChild(a); } else n.appendChild(el('span', null, p[0]));
+    });
+    return n;
+  }
+  function safePath(p) { return /^[A-Za-z0-9._\\/-]+$/.test(p) && p.indexOf('..') === -1; }
+  function runOf(p) { return p.split('/')[0]; }
+
+  function showFile(path, kind) {
+    dyn.textContent = '';
+    var run = runOf(path);
+    dyn.appendChild(crumbs([['Runs', '#/runs'], [run, '#/r/' + run], [kind === 't' ? 'Transcript' : path.split('/').pop(), null]]));
+    var st = el('p', 'mut', 'Loading\\u2026'); dyn.appendChild(st);
+    setView('v-dyn', 'runs');
+    fetch(path, { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return kind === 't' ? r.json() : r.text();
+    }).then(function (data) {
+      st.remove();
+      if (kind === 'f') { dyn.appendChild(el('h2', null, path.split('/').pop())); dyn.appendChild(el('pre', null, data)); return; }
+      var res = data.result || {};
+      dyn.appendChild(el('h2', null, (res.episode || 'episode') + ' \\u00b7 ' + (res.protocol || '') + ' #' + (res.repeat || '')));
+      var kv = el('div', 'kv');
+      [['outcome', res.outcome], ['steps', res.steps], ['max same call', res.max_same_call], ['stuck streak', res.stuck_streak],
+       ['format errors', res.format_errors], ['out tokens', res.completion_tokens], ['seconds', res.seconds]].forEach(function (p) {
+        if (p[1] !== undefined && p[1] !== null && p[1] !== '') kv.appendChild(el('span', 'chip neu', p[0] + ': ' + p[1]));
+      });
+      dyn.appendChild(kv);
+      (data.messages || []).forEach(function (m) {
+        var box = el('div', 'msg ' + (m.role || ''));
+        box.appendChild(el('div', 'r', m.role || '?'));
+        var body = typeof m.content === 'string' ? m.content : JSON.stringify(m.content, null, 1);
+        var extra = {}; Object.keys(m).forEach(function (k) { if (k !== 'role' && k !== 'content') extra[k] = m[k]; });
+        if (Object.keys(extra).length) body += (body ? '\\n\\n' : '') + JSON.stringify(extra, null, 1);
+        box.appendChild(el('pre', null, body.replace(/^\\s+/, '')));
+        dyn.appendChild(box);
+      });
+      if (data.final) { dyn.appendChild(el('h2', null, 'Final')); dyn.appendChild(el('pre', null, JSON.stringify(data.final, null, 1))); }
+    }).catch(function (e) {
+      st.textContent = 'Could not load ' + path + ' (' + e.message + ').';
+    });
+  }
+
+  function route() {
+    var h = location.hash.replace(/^#\\/?/, '');
+    var seg = h.split('/'), kind = seg[0], rest = seg.slice(1).join('/');
+    var id = null, nav = 'models';
+    if (kind === '' ) id = 'v-home';
+    else if (kind === 'm') { id = 'v-m-' + rest; nav = 'models'; }
+    else if (kind === 'r') { id = 'v-r-' + rest; nav = 'runs'; }
+    else if (kind === 'runs') { id = 'v-runs'; nav = 'runs'; }
+    else if (kind === 'settings') { id = 'v-settings'; nav = 'settings'; }
+    else if (kind === 'help') { id = 'v-help'; nav = 'help'; }
+    else if (kind === 't' || kind === 'f') {
+      if (safePath(rest)) { showFile(rest, kind); return; }
+    }
+    if (!id || !views[id]) { id = 'v-home'; nav = 'models'; if (kind) { history.replaceState(null, '', '#/'); } }
+    setView(id, nav);
+  }
+  window.addEventListener('hashchange', route);
+  route();
+
+  var box = document.getElementById('filter');
+  if (box) box.addEventListener('input', function () {
+    var q = box.value.trim().toLowerCase();
+    [].forEach.call(document.querySelectorAll('#v-home .filterable'), function (e) {
+      e.style.display = !q || e.textContent.toLowerCase().indexOf(q) !== -1 ? '' : 'none';
+    });
+  });
+  document.addEventListener('click', function (e) {
+    var tr = e.target.closest && e.target.closest('tr.link');
+    if (tr && !e.target.closest('a')) { location.hash = tr.getAttribute('data-href'); }
+  });
+})();
+</script>"""
+
+
+# ---- model identity -----------------------------------------------------------------------------
+
+def clean_name(name):
+    """Drop the engine suffix of an alias map entry: 'Inferact/Qwen (vllm)' -> 'Inferact/Qwen'."""
+    return re.sub(r"\s*\([^)]*\)\s*$", "", str(name or "")).strip()
+
+
+def slug(name):
+    return re.sub(r"[^a-z0-9.]+", "-", str(name).lower().replace("/", "_")).strip("-") or "unknown"
+
+
+def concrete(name):
+    name = clean_name(name)
+    return "" if name in ("", "auto") else name
+
+
+def nearest_alias(runs, run, alias):
+    """Concrete model an alias pointed at in the run closest in time that has an alias map (for runs without one)."""
+    best = None
+    for other in runs:
+        name = concrete((other["meta"].get("model_names") or {}).get(alias, ""))
+        if name and (best is None or abs(other["epoch"] - run["epoch"]) < abs(best[0] - run["epoch"])):
+            best = (other["epoch"], name)
+    return best[1] if best else ""
+
+
+def resolve_model(run, runs, alias, engine_model=""):
+    """(real model name, inferred) for one model id of one run.
+
+    Order: the model the engine reported at run time, the run's own alias map (an 'auto' entry then means
+    the engine's served model), and for a run without a map the nearest-in-time map, marked inferred.
+    A model id that is no alias is a real model id (a run straight at an engine).
+    """
+    if engine_model:
+        return engine_model, False
+    names = run["meta"].get("model_names") or {}
+    if alias in names:
+        real = concrete(names[alias])
+        if real:
+            return real, False
+        served = run["meta"].get("settings", {}).get("engine", {}).get("served_model", "")
+        return (served or f"{alias} (gateway alias)"), not served
+    if names:
+        return clean_name(alias), False
+    near = nearest_alias(runs, run, alias)
+    return (near, True) if near else (clean_name(alias), False)
+
+
+class Model:
+    def __init__(self, key):
+        self.key = key
+        self.display = None
+        self.points = []   # one per (run, target): speed summary
+        self.setups = []   # agent setups
+        self.runs = OrderedDict()
+
+    def note_name(self, name):
+        if "/" not in name and re.match(r"^[A-Za-z0-9.-]+_[^_]", name):  # a directory-safe id: org_model
+            name = name.replace("_", "/", 1)
+        if self.display is None or ("/" in name and "/" not in self.display):
+            self.display = name
+
+    @property
+    def title(self):
+        return self.display.rsplit("/", 1)[-1] if self.display else self.key
+
+    @property
+    def org(self):
+        return self.display.rsplit("/", 1)[0] if self.display and "/" in self.display else ""
+
+    @property
+    def targets(self):
+        return sorted({p["target"] for p in self.points} | {s["target"] for s in self.setups})
+
+
+def build_models(runs, h):
+    models = {}
+
+    def get(real):
+        m = models.setdefault(slug(real), Model(slug(real)))
+        m.note_name(real)
+        return m
+
+    for run in runs:
+        groups = {}
+        for r in run["rows"]:
+            groups.setdefault((r["target"], r["model"]), []).append(r)
+        for (target, alias), rows in groups.items():
+            real, inferred = resolve_model(run, runs, alias)
+            rows = sorted(rows, key=lambda r: h.num(r["streams"]) or 0)
+            low = rows[0]
+            peak = max(rows, key=lambda r: h.num(r["total_out_tok_s"]) or 0)
+            m = get(real)
+            m.points.append({
+                "run": run, "dir": run["dir"], "when": run["when"], "epoch": run["epoch"], "label": run["label"],
+                "target": target, "alias": alias, "inferred": inferred, "rows": rows,
+                "version": next((t.get("version") for t in run["meta"].get("targets", []) if t.get("name") == target), "") or "",
+                "peak": h.num(peak["total_out_tok_s"]), "peak_streams": peak["streams"],
+                "single": h.num(low["stream_tok_s"]), "ttft": h.num(low["ttft_p95_ms"]), "low_streams": low["streams"],
+                "errors": sum(int(h.num(r["err"]) or 0) for r in rows)})
+            m.runs[run["dir"]] = run
+    for st in h.agent_setups(runs, {}):
+        run = st["run"]
+        engine_model = (st["rep"].get("engine_before") or {}).get("model_id", "")
+        real, inferred = resolve_model(run, runs, st["rep"].get("model", ""), engine_model)
+        m = get(real)
+        st["target"] = st["rep"].get("target", "")
+        st["inferred"] = inferred
+        st["avg_pass"] = sum(v["pass"] for v in st["styles"].values()) / len(st["styles"]) if st["styles"] else None
+        st["avg_loop"] = sum(v["loop"] for v in st["styles"].values()) / len(st["styles"]) if st["styles"] else None
+        m.setups.append(st)
+        m.runs[run["dir"]] = run
+    for m in models.values():
+        m.points.sort(key=lambda p: p["epoch"])
+        m.setups.sort(key=lambda s: s["epoch"])
+    return models
+
+
+# ---- aggregation --------------------------------------------------------------------------------
+
+def latest_point(m):
+    if not m.points:
+        return None
+    newest = max(p["epoch"] for p in m.points)
+    return max((p for p in m.points if p["epoch"] == newest), key=lambda p: p["peak"] or 0)
+
+
+def best_of(m, key, low=False):
+    pts = [p for p in m.points if p[key] is not None]
+    if not pts:
+        return None
+    return (min if low else max)(pts, key=lambda p: p[key])
+
+
+def best_setup(m):
+    ok = [s for s in m.setups if s["avg_pass"] is not None]
+    return max(ok, key=lambda s: (s["avg_pass"], -s["avg_loop"], s["epoch"])) if ok else None
+
+
+def latest_setup(m):
+    ok = [s for s in m.setups if s["avg_pass"] is not None]
+    return ok[-1] if ok else None
+
+
+# ---- fragments ----------------------------------------------------------------------------------
+
+def fmt(v, digits=1):
+    if v is None:
+        return "n/a"
+    s = f"{v:.{digits}f}"
+    return s.rstrip("0").rstrip(".") if "." in s else s
+
+
+def run_link(h, p_or_run, text=None):
+    d = p_or_run["dir"]
+    label = text if text is not None else (p_or_run.get("label") or d)
+    return f'<a href="#/r/{esc(d)}">{esc(label)}</a>'
+
+
+def vs_best(cur, best, higher_is_better=True):
+    """A chip saying whether the latest value is the best one, or how far below it."""
+    if cur is None or best is None or best == 0:
+        return ""
+    ratio = cur / best if higher_is_better else best / cur
+    if ratio >= 0.97:
+        return '<span class="chip good" title="The latest run is also the best">best</span>'
+    return f'<span class="chip warn" title="Latest compared with the best ever measured">{(ratio - 1) * 100:.0f}%</span>'
+
+
+def paths_chips(h, m):
+    return '<div class="paths">' + "".join(h.chip(t, "neu", "Where it was measured: through the gateway or straight at an engine")
+                                           for t in m.targets) + "</div>"
+
+
+def agent_cell(h, st, cls=""):
+    if not st:
+        return f'<td class="{cls} mut">no agent runs</td>'.replace('class=" ', 'class="')
+    return (f'<td class="{cls}">{h.pass_chip(st["avg_pass"])} {h.loop_chip(st["avg_loop"])}'
+            f'<span class="sm">{esc(st["when"][:10])}</span></td>')
+
+
+def leaderboard(h, models):
+    rows = []
+    for m in models:
+        lp, bp = latest_point(m), best_of(m, "peak")
+        bs1, bt = best_of(m, "single"), best_of(m, "ttft", low=True)
+        ls, bsu = latest_setup(m), best_setup(m)
+        link = f'<a class="mname" href="#/m/{esc(m.key)}">{esc(m.title)}</a>'
+        org = f'<div class="org">{esc(m.org)}</div>' if m.org else ""
+        meta = f'{esc(", ".join(m.targets))} · {len(m.runs)} run{"s" if len(m.runs) != 1 else ""}'
+        cells = [f'<td class="l">{link}{org}<div class="meta">{meta}</div></td>']
+        if lp:
+            cells += [f'<td class="gs big">{fmt(lp["peak"], 0)} {vs_best(lp["peak"], bp["peak"])}<span class="sm">{esc(lp["when"][:10])}</span></td>',
+                      f"<td>{fmt(lp['single'])}</td>", f"<td>{fmt(lp['ttft'], 0)}</td>"]
+        else:
+            cells += ['<td class="gs mut" colspan="3">no speed results</td>']
+        cells.append(agent_cell(h, ls))
+        if lp:
+            cells += [f'<td class="gs big">{fmt(bp["peak"], 0)}<span class="sm">{esc(bp["when"][:10])}</span></td>',
+                      f"<td>{fmt(bs1['single'])}</td>", f"<td>{fmt(bt['ttft'], 0)}</td>"]
+        else:
+            cells += ['<td class="gs mut" colspan="3">no speed results</td>']
+        cells.append(agent_cell(h, bsu))
+        rows.append(f'<tr class="link filterable" data-href="#/m/{esc(m.key)}">{"".join(cells)}</tr>')
+    cols = ('<th class="gs">Peak tok/s</th><th>1 stream tok/s</th><th>TTFT ms</th>'
+            '<th title="Pass and loop rate, average of native and JSON styles">Agents pass / loop</th>')
+    return ('<div class="tbl lb"><table><thead><tr class="grp"><th></th><th class="gs" colspan="4" title="Newest run that measured the model">Latest</th>'
+            '<th class="gs" colspan="4" title="Best value over all runs; agents: highest pass, then lowest loop">Best</th></tr>'
+            f'<tr><th class="l">Model</th>{cols}{cols}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
+
+
+def point_rows(h, pts, with_model=False):
+    rows = []
+    for p in reversed(pts):
+        rows.append([run_link(h, p, p["when"]), esc(p["label"]), esc(p["target"]) + (f' <span class="mut">{esc(p["alias"])}</span>' if p["target"] == "gateway" else "") + (' <span class="mut" title="Model resolved from the newest alias map; this run has no alias map">inferred</span>' if p["inferred"] else ""),
+                     fmt(p["peak"], 0), fmt(p["single"]), fmt(p["ttft"], 0), esc(str(p["peak_streams"])), p["errors"] or ""])
+    return rows
+
+
+SPEED_HEAD = ["Run", "Label", "Path", "Peak tok/s", "1 stream tok/s", "TTFT p95 ms", "Streams at peak", "Errors"]
+
+
+def scaling_rows(h, p):
+    return [[r["streams"], r["ok"], r["err"], r["ttft_p50_ms"], r["ttft_p95_ms"], r["itl_p50_ms"], r["latency_p50_s"],
+             r["stream_tok_s"], r["total_out_tok_s"]] for r in p["rows"]]
+
+
+SCALING_HEAD = ["Streams", "OK", "Err", "TTFT p50 ms", "TTFT p95 ms", "ITL p50 ms", "Latency p50 s", "tok/s per stream", "tok/s total"]
+
+
+def setup_rows(h, setups):
+    rows = []
+    for s in reversed(setups):
+        n, j = s["styles"].get("native"), s["styles"].get("json")
+        warn = h.chip(f'{s["api_errors"]} API errors', "warn", "Failed runs are left out of the rates") if s["api_errors"] else ""
+        rows.append([f'{run_link(h, s["run"], s["label"])} {warn}<div class="mut">{esc(s["when"])}</div>',
+                     f'{h.chip("thinking " + str(s["thinking"]), "neu")} {h.chip("guard " + str(s["guard"]), "neu")} '
+                     f'<span class="mut">{esc(s["target"])}</span>',
+                     h.pass_chip(n and n["pass"]), h.loop_chip(n and n["loop"]),
+                     h.pass_chip(j and j["pass"]), h.loop_chip(j and j["loop"]), f'{s["minutes"]:.0f}'])
+    return rows
+
+
+SETUP_HEAD = ["Setup", "Settings", "Native pass", "Native loop", "JSON pass", "JSON loop", "Min"]
+
+
+def episode_details(h, st):
+    by = {}
+    for r in st["rep"].get("runs", []):
+        by.setdefault((r["episode"], r["protocol"]), []).append(r)
+    body = []
+    for (episode, proto), rs in sorted(by.items()):
+        valid = [r for r in rs if not r.get("api_error")]
+        n = len(valid) or 1
+        chips = "".join(h.chip(f'#{r["repeat"]}', h.OUTCOME_KIND.get(r["outcome"], "neu"),
+                               f'{r["outcome"]}, {r["steps"]} steps, {r["completion_tokens"]} out tokens',
+                               f'#/t/{st["run"]["dir"]}/transcripts/{st["stem"]}/{proto}-{episode}-{r["repeat"]}.json')
+                        for r in sorted(rs, key=lambda r: r["repeat"]))
+        body.append([esc(episode), esc(proto),
+                     h.pass_chip(100 * sum(1 for r in valid if r["passed"]) / n if valid else None),
+                     h.loop_chip(100 * sum(1 for r in valid if r["looped"]) / n if valid else None),
+                     f'{sum(r["steps"] for r in valid) / n:.1f}' if valid else "",
+                     f'{sum(r["completion_tokens"] for r in valid) / n:.0f}' if valid else "",
+                     f'<span class="reps">{chips}</span>'])
+    return (f'<details><summary>{esc(str(st["model"]))} <span class="mut">· {esc(st["target"])} · thinking {esc(str(st["thinking"]))}'
+            f' · guard {esc(str(st["guard"]))}</span></summary>'
+            + h.tbl(["Episode", "Style", "Pass", "Loop", "Steps", "Out tok/run", "Repeats (open a transcript)"], body, left=(0, 1, 6))
+            + "</details>")
+
+
+def crumbs(*parts):
+    out = []
+    for text, href in parts:
+        out.append(f'<a href="{esc(href)}">{esc(text)}</a>' if href else f"<span>{esc(text)}</span>")
+    return '<nav class="crumbs" aria-label="Breadcrumb">' + '<span class="sep">›</span>'.join(out) + "</nav>"
+
+
+# ---- views --------------------------------------------------------------------------------------
+
+def view_home(h, models, runs):
+    ordered = sorted(models, key=lambda m: max([p["epoch"] for p in m.points] + [s["epoch"] for s in m.setups] + [0]), reverse=True)
+    return ('<section class="view" id="v-home"><p class="lead">Every model that was benchmarked: its newest result next to its best. '
+            'Click a model for its runs and details. How the numbers are worked out is under <a href="#/help">How to read this</a>.</p>'
+            '<p><input id="filter" type="search" placeholder="Filter models" aria-label="Filter models"></p>'
+            + leaderboard(h, ordered) + "</section>")
+
+
+def stat_block(h, title, p, extra="", single=None, ttft=None):
+    return (f'<div class="card"><h3>{esc(title)}</h3><div class="nums">'
+            f'<div><b>{fmt(p["peak"], 0)}</b><span>peak tok/s {extra}</span></div>'
+            f'<div><b>{fmt(single if single is not None else p["single"])}</b><span>1 stream tok/s</span></div>'
+            f'<div><b>{fmt(ttft if ttft is not None else p["ttft"], 0)}</b><span>TTFT p95 ms</span></div></div>'
+            f'<div class="s">{run_link(h, p, p["when"])} · {esc(p["target"])}</div></div>')
+
+
+def view_model(h, m):
+    lp, bp = latest_point(m), best_of(m, "peak")
+    out = [f'<section class="view" id="v-m-{esc(m.key)}">', crumbs(("Models", "#/"), (m.title, None)),
+           f"<h2>{esc(m.title)}</h2>", f'<p class="mut">{esc(m.org)}</p>' if m.org else "", paths_chips(h, m)]
+    if lp:
+        bs1, bt = best_of(m, "single"), best_of(m, "ttft", low=True)
+        out.append('<div class="strip">' + stat_block(h, "Latest", lp, vs_best(lp["peak"], bp["peak"]))
+                   + stat_block(h, "Best", bp, "", bs1["single"], bt["ttft"]) + "</div>")
+        out.append('<p class="note">Best takes each number from its own best run: peak '
+                   f'{run_link(h, bp, bp["when"])}, 1 stream {run_link(h, bs1, bs1["when"])}, TTFT {run_link(h, bt, bt["when"])}.</p>')
+        out.append("<h2>Latest result per path</h2>")
+        latest_by_target = {}
+        for p in m.points:
+            latest_by_target[p["target"]] = p
+        for i, (target, p) in enumerate(sorted(latest_by_target.items())):
+            out.append(f'<details{" open" if i == 0 else ""}><summary>{esc(target)} <span class="mut">· {run_link(h, p, p["when"])} · '
+                       f'{esc(p["label"])}</span></summary>' + h.tbl(SCALING_HEAD, scaling_rows(h, p), left=()) + "</details>")
+        out.append("<h2>Speed history</h2>")
+        out.append(h.tbl(SPEED_HEAD, point_rows(h, m.points), left=(0, 1, 2)))
+    else:
+        out.append('<div class="empty">No speed results for this model yet.</div>')
+    if m.setups:
+        out.append("<h2>Agent setups</h2>")
+        out.append(h.tbl(SETUP_HEAD, setup_rows(h, m.setups), left=(0, 1)))
+    out.append("</section>")
+    return "".join(out)
+
+
+def view_run(h, run, models_of_run, setups_of_run, points_of_run):
+    d = run["dir"]
+    out = [f'<section class="view" id="v-r-{esc(d)}">', crumbs(("Runs", "#/runs"), (run["label"] or d, None)),
+           f'<h2>{esc(run["label"] or d)} <span class="mut">· {esc(run["when"])}</span></h2>']
+    kinds = (h.chip("speed", "acc") if run["rows"] else "") + " " + (h.chip("agents", "good") if run.get("agents") else "")
+    chips = " ".join(h.chip(m.title, "neu", "Open the model", f"#/m/{m.key}") for m in models_of_run)
+    out.append(f'<div class="kv">{kinds} {chips}</div>')
+    if points_of_run:
+        out.append("<h2>Speed</h2>")
+        for m, p in points_of_run:
+            out.append(f'<details open><summary>{esc(m.title)} <span class="mut">· {esc(p["target"])} · '
+                       f'peak {fmt(p["peak"], 0)} tok/s · 1 stream {fmt(p["single"])} tok/s · TTFT p95 {fmt(p["ttft"], 0)} ms</span></summary>'
+                       + h.tbl(SCALING_HEAD, scaling_rows(h, p), left=()) + "</details>")
+        out.append(f'<p><a class="chip acc" href="#/f/{esc(d)}/summary.md">summary.md</a></p>')
+    if setups_of_run:
+        out.append("<h2>Agent episodes</h2>")
+        out.append(h.tbl(SETUP_HEAD, setup_rows(h, setups_of_run), left=(0, 1)))
+        out.append('<p class="note">Each chip is one repeat; open it to read the transcript here. Green solved or reported the blocker, '
+                   "red looped, amber ran out of steps or gave up.</p>")
+        out.extend(episode_details(h, s) for s in setups_of_run)
+    settings = run["meta"].get("settings")
+    if settings:
+        flat = h.flatten(settings)
+        out.append(f'<details><summary>Settings captured with this run ({len(flat)})</summary>'
+                   + h.tbl(["Setting", "Value"], [[esc(k), f'<span class="wrapcell">{esc(v)}</span>'] for k, v in sorted(flat.items())],
+                           left=(0, 1)) + "</details>")
+    out.append("</section>")
+    return "".join(out)
+
+
+def view_runs(h, runs, models):
+    kind_models = {}
+    for m in models:
+        for dname in m.runs:
+            kind_models.setdefault(dname, []).append(m)
+    rows = []
+    for r in reversed(runs):
+        ms = " ".join(h.chip(m.title, "neu", "", f"#/m/{m.key}") for m in kind_models.get(r["dir"], []))
+        rows.append([run_link(h, r, r["when"]), esc(r["label"]),
+                     (h.chip("speed", "acc") if r["rows"] else "") + " " + (h.chip("agents", "good") if r.get("agents") else ""),
+                     ms, h.chip("settings", "neu") if r["meta"].get("settings") else ""])
+    return ('<section class="view" id="v-runs">' + crumbs(("Models", "#/"), ("Runs", None)) + "<h2>All runs</h2>"
+            + h.tbl(["When", "Label", "Kind", "Models", "Settings"], rows, left=(0, 1, 2, 3)) + "</section>")
+
+
+def view_settings(h, runs):
+    have = [r for r in runs if r["meta"].get("settings")]
+    out = ['<section class="view" id="v-settings">', crumbs(("Models", "#/"), ("Settings", None))]
+    if not have:
+        out.append('<div class="empty">No settings captured yet.</div></section>')
+        return "".join(out)
+    changes, old, new = h.settings_changes(runs)
+    if old is not None:
+        out.append(f'<h2>Changed between {run_link(h, old, old["when"])} and {run_link(h, new, new["when"])}</h2>')
+        if changes:
+            out.append(h.tbl(["Setting", "Before", "After"], [[esc(k), esc(a), esc(b)] for k, a, b in changes], left=(0, 1, 2)))
+        else:
+            out.append('<div class="empty">No setting changed between the two newest runs (counters and rates are left out).</div>')
+    flat = h.flatten(have[-1]["meta"]["settings"])
+    out.append(f'<details><summary>All settings captured for {esc(have[-1]["when"])} ({len(flat)})</summary>'
+               + h.tbl(["Setting", "Value"], [[esc(k), f'<span class="wrapcell">{esc(v)}</span>'] for k, v in sorted(flat.items())],
+                       left=(0, 1)) + "</details></section>")
+    return "".join(out)
+
+
+def view_help():
+    return ('<section class="view" id="v-help">' + crumbs(("Models", "#/"), ("How to read this", None)) + """
+<h2>How the numbers are aggregated</h2>
+<div class="grid">
+<div class="card"><h3>Model</h3><div class="s">The real model, found per run: the run's alias map first (what <code>chat</code> pointed at that day),
+then the model the engine reported, then the newest alias map (marked inferred). One model can have several paths: through the gateway
+and straight at an engine.</div></div>
+<div class="card"><h3>Latest</h3><div class="s">The newest run that measured the model. If that run measured several paths, the one with the
+highest peak throughput.</div></div>
+<div class="card"><h3>Best</h3><div class="s">The highest value over all runs of the model, per number: peak throughput, single-stream speed and
+the lowest time to first token each come from their own best run, which is linked.</div></div>
+<div class="card"><h3>Peak tok/s</h3><div class="s">Highest total output tokens per second over the concurrency levels of one run.</div></div>
+<div class="card"><h3>1 stream</h3><div class="s">Decode speed per request at the lowest concurrency, so one request alone.</div></div>
+<div class="card"><h3>TTFT p95</h3><div class="s">95th percentile time to first token at the lowest concurrency.</div></div>
+<div class="card"><h3>Agent pass and loop</h3><div class="s">Per setup, the average of the native tool-calling and JSON styles. The best setup has the highest pass,
+then the lowest loop. Runs that failed on the API are left out.</div></div>
+<div class="card"><h3>best / -12%</h3><div class="s">Compares the latest number with the best one. Runs differ in context size, engine settings and
+prompt shape, so open the run to see what it measured.</div></div>
+</div>
+<h2>Run it</h2><div class="grid"><div class="card"><h3>Speed sweep</h3><div class="s">Synthetic load through the gateway: tokens per second, time to first token.</div>
+<pre>./run-bench.sh [label]</pre></div><div class="card"><h3>Agent episodes</h3><div class="s">Do the models loop? Run with the engine idle; 5 or more repeats for a comparison.</div>
+<pre>REPEATS=5 THINKING=off GUARD=escalating \\
+  ./run-agents.sh my-label</pre></div></div></section>""")
+
+
+# ---- page ---------------------------------------------------------------------------------------
+
+def render(runs, h):
+    head = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230969da'/%3E%3Cpath d='M7 24V15m6 9V9m6 15v-7m6 7V12' stroke='white' stroke-width='3.5' stroke-linecap='round' fill='none'/%3E%3C/svg%3E"><title>LLM benchmarks</title>
+<style>{h.PAGE_CSS}{CSS_EXTRA}</style></head><body>"""
+    if not runs:
+        return head + '<main class="wrap"><h1>LLM benchmarks</h1><div class="empty">No benchmark runs yet.</div></main></body></html>'
+    models = sorted(build_models(runs, h).values(), key=lambda m: m.title.lower())
+    bench = [r for r in runs if r["rows"]]
+    n_agent = sum(1 for r in runs if r.get("agents"))
+    top = (f'<header class="top"><div class="wrap"><div class="brand"><h1><a href="#/">LLM benchmarks</a></h1></div><div class="sub">'
+           f'<span>{len(models)} models</span><span>{len(runs)} runs ({len(bench)} speed, {n_agent} agent)</span>'
+           f'<span>latest {esc(runs[-1]["when"])}{" · " + esc(runs[-1]["label"]) if runs[-1]["label"] else ""}</span></div>'
+           '<nav class="tabs" aria-label="Sections"><a href="#/" data-nav="models">Models</a><a href="#/runs" data-nav="runs">Runs</a>'
+           '<a href="#/settings" data-nav="settings">Settings</a><a href="#/help" data-nav="help">How to read this</a></nav></div></header>')
+    views = [view_home(h, models, runs)]
+    views.extend(view_model(h, m) for m in models)
+    for run in reversed(runs):
+        ms = [m for m in models if run["dir"] in m.runs]
+        setups = [s for m in ms for s in m.setups if s["run"]["dir"] == run["dir"]]
+        points = [(m, p) for m in ms for p in m.points if p["dir"] == run["dir"]]
+        views.append(view_run(h, run, ms, setups, points))
+    views.extend([view_runs(h, runs, models), view_settings(h, runs), view_help(), '<section class="view" id="v-dyn"></section>'])
+    return head + top + '<main class="wrap">' + "".join(views) + "</main>" + JS + "</body></html>"
