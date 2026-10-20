@@ -9,6 +9,11 @@ a runner and a summariser on the host; you run it when you want a measurement.
 
 ## History page and schedule
 
+The page has five tabs. Overview: summary cards (peak throughput, best agent setup, settings changes, the engine at the last capture) and how to run each benchmark. Speed: a trend card per target and model with filter, and the latest sweep. Agents: every agent run side by side with pass and loop rates as colour chips, and per-episode detail whose repeat chips link to the transcripts. Settings: what changed between the two newest runs and every captured setting. Runs: all runs by kind. It is one static page with no external assets, light and dark, and usable on a phone.
+
+The inference-metrics Grafana has the same data in the "LLM benchmark history" dashboard (SQLite datasource `bench-sqlite`): the Agent episodes section (pass and loop rate by setup and style, setups compared, episodes of the selected agent run) and the settings tables (changes since the previous run, all settings of a run). The speed panels only list runs that have speed results, and the Compare panels join `runs` for the label.
+
+
 A weekly systemd timer runs the sweep (skipped while the engine reports running or waiting
 requests, `service_config.busy_url`), and an nginx container serves the results directory with
 a generated history page: latest run, a trend per target and model (peak tok/s, TTFT p95),
