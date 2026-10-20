@@ -332,7 +332,6 @@ def leaderboard(h, models):
     rows = []
     for m in models:
         lp, bp = latest_point(m), best_of(m, "peak")
-        bs1, bt = best_of(m, "single"), best_of(m, "ttft", low=True)
         ls, bsu = latest_setup(m), best_setup(m)
         link = f'<a class="mname" href="#/m/{esc(m.key)}">{esc(m.title)}</a>'
         org = f'<div class="org">{esc(m.org)}</div>' if m.org else ""
@@ -346,7 +345,7 @@ def leaderboard(h, models):
         cells.append(agent_cell(h, ls))
         if lp:
             cells += [f'<td class="gs big">{fmt(bp["peak"], 0)}<span class="sm">{esc(bp["when"][:10])}</span></td>',
-                      f"<td>{fmt(bs1['single'])}</td>", f"<td>{fmt(bt['ttft'], 0)}</td>"]
+                      f"<td>{fmt(bp['single'])}</td>", f"<td>{fmt(bp['ttft'], 0)}</td>"]
         else:
             cells += ['<td class="gs mut" colspan="3">no speed results</td>']
         cells.append(agent_cell(h, bsu))
@@ -428,7 +427,7 @@ def crumbs(*parts):
 
 def view_home(h, models, runs):
     ordered = sorted(models, key=lambda m: max([p["epoch"] for p in m.points] + [s["epoch"] for s in m.setups] + [0]), reverse=True)
-    return ('<section class="view" id="v-home"><p class="lead">Every model that was benchmarked: its newest result next to its best. '
+    return ('<section class="view" id="v-home"><p class="lead">Every model that was benchmarked: its newest run next to its best run. '
             'Click a model for its runs and details. How the numbers are worked out is under <a href="#/help">How to read this</a>.</p>'
             '<p><input id="filter" type="search" placeholder="Filter models" aria-label="Filter models"></p>'
             + leaderboard(h, ordered) + "</section>")
@@ -447,14 +446,13 @@ def view_model(h, m):
     out = [f'<section class="view" id="v-m-{esc(m.key)}">', crumbs(("Models", "#/"), (m.title, None)),
            f"<h2>{esc(m.title)}</h2>", f'<p class="mut">{esc(m.org)}</p>' if m.org else "", paths_chips(h, m)]
     if lp:
-        bs1, bt = best_of(m, "single"), best_of(m, "ttft", low=True)
         out.append('<div class="strip">'
                    + stat_block(h, "Latest", [(fmt(lp["peak"], 0), "peak tok/s", lp, vs_best(lp["peak"], bp["peak"])),
-                                              (fmt(lp["single"]), "1 stream tok/s", lp, vs_best(lp["single"], bs1["single"])),
-                                              (fmt(lp["ttft"], 0), "TTFT p95 ms", lp, vs_best(lp["ttft"], bt["ttft"], False))])
-                   + stat_block(h, "Best", [(fmt(bp["peak"], 0), "peak tok/s", bp, ""),
-                                            (fmt(bs1["single"]), "1 stream tok/s", bs1, ""),
-                                            (fmt(bt["ttft"], 0), "TTFT p95 ms", bt, "")]) + "</div>")
+                                              (fmt(lp["single"]), "1 stream tok/s", lp, vs_best(lp["single"], bp["single"])),
+                                              (fmt(lp["ttft"], 0), "TTFT p95 ms", lp, vs_best(lp["ttft"], bp["ttft"], False))])
+                   + stat_block(h, "Best run", [(fmt(bp["peak"], 0), "peak tok/s", bp, ""),
+                                                 (fmt(bp["single"]), "1 stream tok/s", bp, ""),
+                                                 (fmt(bp["ttft"], 0), "TTFT p95 ms", bp, "")]) + "</div>")
         out.append("<h2>Latest result per path</h2>")
         latest_by_target = {}
         for p in m.points:
@@ -547,8 +545,8 @@ then the model the engine reported, then the newest alias map (marked inferred).
 and straight at an engine.</div></div>
 <div class="card"><h3>Latest</h3><div class="s">The newest run that measured the model. If that run measured several paths, the one with the
 highest peak throughput.</div></div>
-<div class="card"><h3>Best</h3><div class="s">The highest value over all runs of the model, per number: peak throughput, single-stream speed and
-the lowest time to first token each come from their own best run, which is linked.</div></div>
+<div class="card"><h3>Best</h3><div class="s">The single best run of the model, the one with the highest peak throughput. All three numbers
+come from that one run, so they belong together; its date links to it.</div></div>
 <div class="card"><h3>Peak tok/s</h3><div class="s">Highest total output tokens per second over the concurrency levels of one run.</div></div>
 <div class="card"><h3>1 stream</h3><div class="s">Decode speed per request at the lowest concurrency, so one request alone.</div></div>
 <div class="card"><h3>TTFT p95</h3><div class="s">95th percentile time to first token at the lowest concurrency.</div></div>
