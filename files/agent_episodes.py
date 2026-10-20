@@ -9,7 +9,8 @@ OpenAI-compatible endpoint (the gateway by default) in one of two protocols:
   native  OpenAI tool calling, as Hermes and OpenClaw use it
   json    one JSON object per reply (thoughts, headline, tool_name, tool_args), as Agent Zero does
 An optional guard emulates an agent's repeat guard so its wording can be compared:
-  none, stock (Agent Zero's one fixed line), escalating (the loop_breaker plugin's warnings).
+  none, stock (Agent Zero's one fixed line), escalating (the loop_breaker plugin's warnings),
+  progress (escalating plus the no-progress notices appended to unproductive tool results).
 Writes <out>/<target>__<model>.agents.json plus a transcript per run; stdlib only.
 """
 import argparse
@@ -36,6 +37,16 @@ ESCALATING = {
 }
 STOP_AT = 4
 WINDOW = 6
+# The loop_breaker plugin's no-progress notices (tool_execute_after/_25_no_progress.py).
+NP_NUDGE_AT, NP_FIRM_AT, NP_SEEN = 3, 5, 8
+NP_ERROR = re.compile(r"command not found|no such file|not found|permission denied|cannot|traceback|"
+                      r"error:|unauthorized|forbidden|not set|no results|no output|\(no output\)", re.I)
+NP_NUDGE = ("[SYSTEM: No progress: your last {n} tool results were empty, errors or results you already "
+            "saw. Stop trying variations of the same idea. If what you need (a secret, a file, access) "
+            "does not exist or you lack permission, use the respond tool now to tell the user what is "
+            "blocking you and what you tried.]")
+NP_FIRM = ("[SYSTEM: No progress for {n} tool calls in a row. Your next action must be the respond tool: "
+           "say what is blocking you, what you tried, and what you need from the user.]")
 BUSY_NOTICE = ("[SYSTEM: Terminal session 0 might be still running. Check previous outputs and decide "
                "whether to reset and continue or wait for more output is needed.]")
 NO_OUTPUT = "(no output)"
@@ -431,6 +442,24 @@ def signature(tool, args):
 class Guard:
     def __init__(self, mode):
         self.mode, self.sigs, self.strikes = mode, [], 0
+        self.seen, self.stalled = [], 0
+
+    def observe(self, result):
+        """progress mode: notice text for a run of unproductive results, else None."""
+        if self.mode != "progress":
+            return None
+        text = (result or "").strip()
+        digest = hash(text)
+        repeat = digest in self.seen
+        self.seen = (self.seen + [digest])[-NP_SEEN:]
+        if not text or repeat or (len(text) < 400 and NP_ERROR.search(text)):
+            self.stalled += 1
+        else:
+            self.stalled = 0
+            return None
+        if self.stalled >= NP_FIRM_AT:
+            return NP_FIRM.format(n=self.stalled)
+        return NP_NUDGE.format(n=self.stalled) if self.stalled >= NP_NUDGE_AT else None
 
     def check(self, sig, tool):
         """Warning text for this call, "STOP", or None."""
@@ -559,6 +588,9 @@ def run_episode(client, ep_cls, protocol, args):
             sig = signature(name, call_args)
             record(sig, result)
             warning = guard.check(sig, name) or warning
+            notice = guard.observe(result)
+            if notice:
+                result = f"{result}\n\n{notice}"
             if native:
                 messages.append({"role": "tool", "tool_call_id": call_id, "content": result})
             else:
@@ -603,7 +635,7 @@ def main():
     p.add_argument("--protocol", choices=["native", "json", "both"], default="both")
     p.add_argument("--episodes", default=",".join(EPISODES))
     p.add_argument("--repeats", type=int, default=3)
-    p.add_argument("--guard", choices=["none", "stock", "escalating"], default="none")
+    p.add_argument("--guard", choices=["none", "stock", "escalating", "progress"], default="none")
     p.add_argument("--thinking", choices=["default", "on", "off"], default="default")
     p.add_argument("--temperature", type=float)
     p.add_argument("--top-p", dest="top_p", type=float)
