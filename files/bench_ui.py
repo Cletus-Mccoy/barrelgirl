@@ -26,7 +26,7 @@ nav.crumbs a{color:var(--acc);text-decoration:none}nav.crumbs a:hover{text-decor
 nav.crumbs .sep{opacity:.6}
 .view{display:none}.view.on{display:block}
 .lb td,.lb th{padding:.6rem .6rem}.lb th{white-space:normal}.lb td.l{min-width:15rem}
-.lb th,.lb td{text-align:center}.lb th.l,.lb td.l{text-align:left}.lb thead th{position:static}
+.lb td.l,.lb th.l{text-align:left}.lb thead th{position:static}
 .lb thead tr.grp th{text-align:center;color:var(--fg);font-size:.78rem;border-bottom:1px solid var(--line);padding-bottom:.3rem}
 .lb .gs{border-left:1px solid var(--line)}.lb td.mut{font-size:.85rem}
 .lb td.l a.mname{font-weight:650;font-size:1rem;color:var(--fg);text-decoration:none}.lb td.l a.mname:hover{color:var(--acc)}
@@ -35,7 +35,7 @@ nav.crumbs .sep{opacity:.6}
 .strip{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:1rem 0}
 .strip .card h3{font-size:.78rem;color:var(--mut);text-transform:uppercase;letter-spacing:.05em;font-weight:500;margin:0 0 .5rem}
 .nums{display:flex;gap:1.6rem;flex-wrap:wrap}.nums div{min-width:5.5rem}.nums b{display:block;font-size:1.5rem;line-height:1.2}
-.nums span{font-size:.78rem;color:var(--mut)}.strip .s{margin-top:.5rem}
+.nums>div>span{display:block;font-size:.78rem;color:var(--mut)}.nums .src{margin-top:.15rem;white-space:nowrap}.nums div{text-align:center}
 .paths{display:flex;gap:.3rem;flex-wrap:wrap;margin:.35rem 0}
 .agentline{margin-top:.7rem;padding-top:.6rem;border-top:1px solid var(--line);font-size:.85rem;display:flex;gap:.4rem;flex-wrap:wrap;align-items:center}
 .note{font-size:.85rem;color:var(--mut);max-width:80ch}
@@ -44,6 +44,11 @@ tr.link{cursor:pointer}
 .msg>.r{padding:.25rem .75rem;font-size:.75rem;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);border-bottom:1px solid var(--line)}
 .msg pre{border:0;margin:0;white-space:pre-wrap;word-break:break-word;background:transparent}
 .msg.assistant{border-left:3px solid var(--acc)}.msg.tool{border-left:3px solid var(--warn)}.msg.system{opacity:.85}
+.tbl th,.tbl td{text-align:center}.tbl th:first-child,.tbl td:first-child{text-align:left}
+.tbl td.wrapcell{text-align:left}
+details>summary{list-style:none}details>summary::-webkit-details-marker{display:none}
+details>summary::after{content:"Show";float:right;color:var(--mut);font-weight:400;font-size:.85rem}
+details[open]>summary::after{content:"Hide"}
 .kv{display:flex;flex-wrap:wrap;gap:.4rem;margin:.5rem 0 1rem}
 @media (max-width:640px){.strip{grid-template-columns:1fr}}
 """
@@ -429,12 +434,12 @@ def view_home(h, models, runs):
             + leaderboard(h, ordered) + "</section>")
 
 
-def stat_block(h, title, p, extra="", single=None, ttft=None):
-    return (f'<div class="card"><h3>{esc(title)}</h3><div class="nums">'
-            f'<div><b>{fmt(p["peak"], 0)}</b><span>peak tok/s {extra}</span></div>'
-            f'<div><b>{fmt(single if single is not None else p["single"])}</b><span>1 stream tok/s</span></div>'
-            f'<div><b>{fmt(ttft if ttft is not None else p["ttft"], 0)}</b><span>TTFT p95 ms</span></div></div>'
-            f'<div class="s">{run_link(h, p, p["when"])} · {esc(p["target"])}</div></div>')
+def stat_block(h, title, items):
+    """items: (value, label, point, extra) per number; each number links to the run it came from."""
+    cells = "".join(f'<div><b>{v}</b><span>{esc(label)} {extra}</span>'
+                    f'<span class="src">{run_link(h, p, p["when"][:10])} · {esc(p["target"])}</span></div>'
+                    for v, label, p, extra in items)
+    return f'<div class="card"><h3>{esc(title)}</h3><div class="nums">{cells}</div></div>'
 
 
 def view_model(h, m):
@@ -443,10 +448,13 @@ def view_model(h, m):
            f"<h2>{esc(m.title)}</h2>", f'<p class="mut">{esc(m.org)}</p>' if m.org else "", paths_chips(h, m)]
     if lp:
         bs1, bt = best_of(m, "single"), best_of(m, "ttft", low=True)
-        out.append('<div class="strip">' + stat_block(h, "Latest", lp, vs_best(lp["peak"], bp["peak"]))
-                   + stat_block(h, "Best", bp, "", bs1["single"], bt["ttft"]) + "</div>")
-        out.append('<p class="note">Best takes each number from its own best run: peak '
-                   f'{run_link(h, bp, bp["when"])}, 1 stream {run_link(h, bs1, bs1["when"])}, TTFT {run_link(h, bt, bt["when"])}.</p>')
+        out.append('<div class="strip">'
+                   + stat_block(h, "Latest", [(fmt(lp["peak"], 0), "peak tok/s", lp, vs_best(lp["peak"], bp["peak"])),
+                                              (fmt(lp["single"]), "1 stream tok/s", lp, vs_best(lp["single"], bs1["single"])),
+                                              (fmt(lp["ttft"], 0), "TTFT p95 ms", lp, vs_best(lp["ttft"], bt["ttft"], False))])
+                   + stat_block(h, "Best", [(fmt(bp["peak"], 0), "peak tok/s", bp, ""),
+                                            (fmt(bs1["single"]), "1 stream tok/s", bs1, ""),
+                                            (fmt(bt["ttft"], 0), "TTFT p95 ms", bt, "")]) + "</div>")
         out.append("<h2>Latest result per path</h2>")
         latest_by_target = {}
         for p in m.points:
