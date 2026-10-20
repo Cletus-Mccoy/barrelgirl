@@ -350,14 +350,14 @@ SCHEMA = """
 CREATE TABLE runs (run TEXT PRIMARY KEY, started_epoch INTEGER, label TEXT, image TEXT);
 CREATE TABLE results (run TEXT, started_epoch INTEGER, target TEXT, model TEXT, served_model TEXT,
   streams INTEGER, ok INTEGER, err INTEGER, ttft_p50_ms REAL, ttft_p95_ms REAL, itl_p50_ms REAL,
-  itl_p95_ms REAL, latency_p50_s REAL, latency_p95_s REAL, stream_tok_s REAL, total_out_tok_s REAL);
+  itl_p95_ms REAL, latency_p50_s REAL, latency_p95_s REAL, stream_tok_s REAL, total_out_tok_s REAL, real_model TEXT);
 CREATE TABLE windows (run TEXT, target TEXT, model TEXT, start_epoch INTEGER, end_epoch INTEGER);
 CREATE TABLE vllm_samples (run TEXT, metric TEXT, instance TEXT, ts INTEGER, value REAL);
 CREATE TABLE run_settings (run TEXT, key TEXT, value TEXT);
 CREATE TABLE agent_results (run TEXT, started_epoch INTEGER, target TEXT, model TEXT, protocol TEXT,
   guard TEXT, thinking TEXT, episode TEXT, repeat INTEGER, outcome TEXT, passed INTEGER, looped INTEGER,
   steps INTEGER, max_same_call INTEGER, stuck_streak INTEGER, format_errors INTEGER,
-  prompt_tokens INTEGER, completion_tokens INTEGER, seconds REAL);
+  prompt_tokens INTEGER, completion_tokens INTEGER, seconds REAL, real_model TEXT);
 CREATE INDEX results_time ON results (started_epoch);
 CREATE INDEX settings_run ON run_settings (run);
 CREATE INDEX agent_run ON agent_results (run);
@@ -379,25 +379,34 @@ def write_sqlite(root, runs):
     db = sqlite3.connect(tmp)
     db.executescript(SCHEMA)
     names = name_map(runs)
+    # the real model behind each gateway alias or engine id, resolved per run like the web page does
+    titles = {}
+    for m in bench_ui.build_models(runs, sys.modules[__name__]).values():
+        for p in m.points:
+            titles[(p["dir"], p["target"], p["alias"])] = m.title
+        for st in m.setups:
+            titles[(st["run"]["dir"], st["target"], st["rep"].get("model", ""))] = m.title
     for run in runs:
         epoch = run["epoch"]
         db.execute("INSERT INTO runs VALUES (?,?,?,?)",
                    (run["dir"], epoch, run["label"], run["meta"].get("image", "")))
         for r in run["rows"]:
-            db.execute("INSERT INTO results VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO results VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (run["dir"], epoch, r["target"], r["model"], names.get(r["model"], r["model"]),
-                        as_num(r["streams"]), *[as_num(r[k]) for k in NUM]))
+                        as_num(r["streams"]), *[as_num(r[k]) for k in NUM],
+                        titles.get((run["dir"], r["target"], r["model"]), r["model"])))
         db.executemany("INSERT INTO run_settings VALUES (?,?,?)",
                        [(run["dir"], k, v) for k, v in sorted(flatten(run["meta"].get("settings", {})).items())])
         for rep in run.get("agents", []):
             params = rep.get("params", {})
             for r in rep.get("runs", []):
-                db.execute("INSERT INTO agent_results VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                db.execute("INSERT INTO agent_results VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            (run["dir"], epoch, rep.get("target", ""), rep.get("model", ""), r["protocol"],
                             params.get("guard", ""), params.get("thinking", ""), r["episode"], r["repeat"],
                             r["outcome"], int(r["passed"]), int(r["looped"]), r["steps"], r["max_same_call"],
                             r["stuck_streak"], r["format_errors"], r["prompt_tokens"],
-                            r["completion_tokens"], r["seconds"]))
+                            r["completion_tokens"], r["seconds"],
+                            titles.get((run["dir"], rep.get("target", ""), rep.get("model", "")), rep.get("model", ""))))
         d = root / run["dir"]
         win = d / "windows.jsonl"
         if win.exists():
