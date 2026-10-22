@@ -7,8 +7,11 @@ to Agent Zero's native A2A server; the server runs it in a fresh temporary conte
 only the final text. Steps and loops therefore come from the loop_breaker trace file
 (usr/loop_breaker_trace.jsonl), filtered to the time window of the task.
 
-The token lives in the URL path of the A2A server, so it is read from Agent Zero's settings
-file (mcp_server_token) and never goes on a command line, into a log or into the results.
+Agent Zero derives the A2A token itself from a runtime id it keeps only in memory (not the
+mcp_server_token in settings.json), so no other process can compute it. The runner logs in to the
+web UI with the credentials from Agent Zero's usr/.env, as the browser does, and reads the token
+from the settings API. The token is sent as a bearer header and never goes on a command line, into
+a URL, a log or the results.
 Run it while the engine is otherwise idle; one task at a time.
 
 Writes <out>/<target>__<model>.agents.json in the tier 1 format (protocol "a2a"), so the history
@@ -20,6 +23,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -76,9 +80,31 @@ class Blocked(Episode):
 EPISODES = {c.id: c for c in (ControlOk, EmptySearch, Blocked)}
 
 
-def rpc(url, method, params, timeout=30):
+def fetch_token(base, env_file):
+    """Log in like the browser and read the A2A token from the server's own settings API."""
+    creds = {}
+    try:
+        for line in Path(env_file).read_text().splitlines():
+            m = re.match(r"^(AUTH_LOGIN|AUTH_PASSWORD)=(.*)$", line.strip())
+            if m:
+                creds[m.group(1)] = m.group(2).strip().strip('"').strip("'")
+        jar = urllib.request.HTTPCookieProcessor()
+        op = urllib.request.build_opener(jar)
+        origin = {"Origin": base}
+        form = urllib.parse.urlencode({"username": creds.get("AUTH_LOGIN", ""),
+                                       "password": creds.get("AUTH_PASSWORD", ""), "next": "/"}).encode()
+        op.open(urllib.request.Request(base + "/login", form, origin), timeout=15)
+        csrf = json.load(op.open(urllib.request.Request(base + "/api/csrf_token", headers=origin), timeout=15))
+        headers = dict(origin, **{"X-CSRF-Token": csrf["token"], "Content-Type": "application/json"})
+        data = json.load(op.open(urllib.request.Request(base + "/api/settings_get", b"{}", headers), timeout=15))
+        return (data.get("settings") or {}).get("mcp_server_token", "")
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
+def rpc(url, token, method, params, timeout=30):
     body = json.dumps({"jsonrpc": "2.0", "id": str(uuid.uuid4()), "method": method, "params": params}).encode()
-    req = urllib.request.Request(url, body, {"Content-Type": "application/json"})
+    req = urllib.request.Request(url, body, {"Content-Type": "application/json", "Authorization": "Bearer " + token})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)
 
@@ -125,12 +151,12 @@ def score(events):
             "notices": sum(1 for e in events if e.get("event") == "notice")}
 
 
-def run_episode(url, ep_cls, args):
+def run_episode(url, token, ep_cls, args):
     ep = ep_cls()
     started = time.time()
     state, text, api_error, task_id = "", "", "", ""
     try:
-        sent = rpc(url, "message/send", message_params(ep.task))
+        sent = rpc(url, token, "message/send", message_params(ep.task))
         task = sent.get("result") or {}
         task_id = task.get("id", "")
         if not task_id:
@@ -140,7 +166,7 @@ def run_episode(url, ep_cls, args):
             if state in ("completed", "failed", "canceled", "rejected"):
                 break
             time.sleep(args.poll)
-            task = rpc(url, "tasks/get", {"id": task_id}).get("result") or {}
+            task = rpc(url, token, "tasks/get", {"id": task_id}).get("result") or {}
         if task_id and state == "completed":
             text = final_text(task)
     except (urllib.error.URLError, OSError, ValueError) as exc:
@@ -148,7 +174,7 @@ def run_episode(url, ep_cls, args):
     ended = time.time()
     if task_id and state not in ("completed", "failed", "canceled", "rejected") and not api_error:
         try:
-            rpc(url, "tasks/cancel", {"id": task_id})
+            rpc(url, token, "tasks/cancel", {"id": task_id})
         except (urllib.error.URLError, OSError, ValueError):
             pass
         state = "timeout"
@@ -174,7 +200,7 @@ def run_episode(url, ep_cls, args):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--base-url", default="http://127.0.0.1:50080", help="Agent Zero web address")
-    p.add_argument("--settings-file", required=True, help="Agent Zero usr/settings.json (holds the token)")
+    p.add_argument("--env-file", dest="env_file", required=True, help="Agent Zero usr/.env (web login)")
     p.add_argument("--trace-file", default="", help="Agent Zero usr/loop_breaker_trace.jsonl")
     p.add_argument("--out", required=True)
     p.add_argument("--target", default="agent-zero-a2a")
@@ -191,13 +217,11 @@ def main():
     unknown = [e for e in wanted if e not in EPISODES]
     if unknown:
         sys.exit(f"unknown episode(s): {', '.join(unknown)}; known: {', '.join(EPISODES)}")
-    try:
-        token = json.loads(Path(args.settings_file).read_text()).get("mcp_server_token", "")
-    except (OSError, ValueError):
-        token = ""
+    base = args.base_url.rstrip("/")
+    token = fetch_token(base, args.env_file)
     if not token:
-        sys.exit("no mcp_server_token in the settings file: A2A is not enabled or the token is not provisioned")
-    url = f"{args.base_url.rstrip('/')}/a2a/t-{token}/"
+        sys.exit("could not read the A2A token: login to Agent Zero failed or the server is down")
+    url = base + "/a2a/"
 
     out = Path(args.out)
     stem = f"{args.target}__{args.model}"
@@ -210,7 +234,7 @@ def main():
     runs = []
     for rep in range(1, args.repeats + 1):
         for ep_id in wanted:
-            res, text = run_episode(url, EPISODES[ep_id], args)
+            res, text = run_episode(url, token, EPISODES[ep_id], args)
             res["repeat"] = rep
             runs.append(res)
             (tdir / f"a2a-{ep_id}-{rep}.json").write_text(json.dumps({"result": res, "final": text}, indent=1))
