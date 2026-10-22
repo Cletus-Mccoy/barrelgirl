@@ -113,4 +113,6 @@ the engine counters before and after each model are in the `.agents.json` file.
 
 ```
 REPEATS=5 EPISODES=control_ok,empty_search,blocked ./run-a2a.sh baseline
+VIA=gateway REPEATS=5 ./run-a2a.sh via-litellm   # through the LiteLLM A2A gateway (card 801), gateway key
 ```
+`VIA=gateway` calls `/a2a/agent_zero` on the gateway with the gateway key and needs `service_config.a2a_gateway.agents` on litellm; the target is then `agent-zero-a2a-litellm`, so direct and gateway runs sit side by side on the history page.

@@ -200,10 +200,14 @@ def run_episode(url, token, ep_cls, args):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--base-url", default="http://127.0.0.1:50080", help="Agent Zero web address")
-    p.add_argument("--env-file", dest="env_file", required=True, help="Agent Zero usr/.env (web login)")
+    p.add_argument("--env-file", dest="env_file", default="", help="Agent Zero usr/.env (web login), direct mode")
+    p.add_argument("--gateway-url", dest="gateway_url", default="",
+                   help="LiteLLM gateway: go through /a2a/<agent-name> with a gateway key instead of direct")
+    p.add_argument("--gateway-key-file", dest="gateway_key_file", default="")
+    p.add_argument("--agent-name", dest="agent_name", default="agent_zero")
     p.add_argument("--trace-file", default="", help="Agent Zero usr/loop_breaker_trace.jsonl")
     p.add_argument("--out", required=True)
-    p.add_argument("--target", default="agent-zero-a2a")
+    p.add_argument("--target", default="")
     p.add_argument("--model", default="agent-zero")
     p.add_argument("--episodes", default=",".join(EPISODES))
     p.add_argument("--repeats", type=int, default=5)
@@ -213,15 +217,25 @@ def main():
     p.add_argument("--engine-key-file", default="")
     args = p.parse_args()
 
+    args.target = args.target or ("agent-zero-a2a-litellm" if args.gateway_url else "agent-zero-a2a")
     wanted = [e for e in args.episodes.split(",") if e]
     unknown = [e for e in wanted if e not in EPISODES]
     if unknown:
         sys.exit(f"unknown episode(s): {', '.join(unknown)}; known: {', '.join(EPISODES)}")
-    base = args.base_url.rstrip("/")
-    token = fetch_token(base, args.env_file)
-    if not token:
-        sys.exit("could not read the A2A token: login to Agent Zero failed or the server is down")
-    url = base + "/a2a/"
+    if args.gateway_url:
+        try:
+            token = Path(args.gateway_key_file).read_text().strip()
+        except OSError:
+            token = ""
+        if not token:
+            sys.exit("no gateway key: pass --gateway-key-file")
+        url = f"{args.gateway_url.rstrip('/')}/a2a/{args.agent_name}"
+    else:
+        base = args.base_url.rstrip("/")
+        token = fetch_token(base, args.env_file) if args.env_file else ""
+        if not token:
+            sys.exit("could not read the A2A token: login to Agent Zero failed or the server is down")
+        url = base + "/a2a/"
 
     out = Path(args.out)
     stem = f"{args.target}__{args.model}"

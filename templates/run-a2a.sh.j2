@@ -2,7 +2,7 @@
 # Rendered by service-llm-bench. Tier 2: harmless read-only tasks sent to the real Agent Zero
 # over its native A2A server, one at a time. Needs a2a_server_enabled on the agent-zero service;
 # the token Agent Zero derives is read through its settings API (login from usr/.env), never printed. Steps and loops come from the loop_breaker trace. Run it while the engine is idle.
-# Usage: [REPEATS=n] [EPISODES=control_ok,empty_search,blocked] [TIMEOUT=seconds] run-a2a.sh [label]
+# Usage: [VIA=direct|gateway] [REPEATS=n] [EPISODES=control_ok,empty_search,blocked] [TIMEOUT=seconds] run-a2a.sh [label]
 set -euo pipefail
 export TZ="{{ project_time_zone | default('UTC') }}"
 export BENCH_TZ="${TZ}"
@@ -23,8 +23,13 @@ PY
 python3 "${BASE}/capture_settings.py" "${OUT}" "${BASE}/settings-config.json" \
   || echo "WARN: settings capture failed" >&2
 
-args=(--base-url "{{ llm_bench_a2a_url }}" --env-file "${AZ}/usr/.env"
-      --trace-file "${AZ}/usr/loop_breaker_trace.jsonl" --out "${OUT}")
+args=(--trace-file "${AZ}/usr/loop_breaker_trace.jsonl" --out "${OUT}")
+if [[ "${VIA:-direct}" == "gateway" ]]; then
+  # through the LiteLLM A2A gateway with the gateway key (needs service_config.a2a_gateway on litellm)
+  args+=(--gateway-url "{{ llm_bench_a2a_gateway_url }}" --gateway-key-file "${BASE}/env/gateway.key")
+else
+  args+=(--base-url "{{ llm_bench_a2a_url }}" --env-file "${AZ}/usr/.env")
+fi
 {% if llm_bench_engine_url | default('') %}
 args+=(--engine-url "{{ llm_bench_engine_url }}")
 {% endif %}

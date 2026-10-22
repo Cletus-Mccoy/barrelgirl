@@ -81,3 +81,5 @@ llm_bench_agent_models: [chat]
 # run-a2a.sh (tier 2: the real Agent Zero over its native A2A server). The agent-zero service
 # needs service_config.a2a_server_enabled. The web address is where Agent Zero listens on this host.
 llm_bench_a2a_url: "http://127.0.0.1:50080"
+# Gateway A2A address for VIA=gateway ./run-a2a.sh (the litellm gateway target url; key = env/gateway.key).
+llm_bench_a2a_gateway_url: "{{ (llm_bench_resolved_targets | selectattr('name', 'equalto', 'gateway') | list | first | default({})).url | default('') }}"
