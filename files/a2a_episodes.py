@@ -156,19 +156,24 @@ def run_episode(url, token, ep_cls, args):
     started = time.time()
     state, text, api_error, task_id = "", "", "", ""
     try:
-        sent = rpc(url, token, "message/send", message_params(ep.task))
+        # A blocking send (the LiteLLM gateway sets blocking) returns only when the agent has answered,
+        # which can take minutes: the call timeout is the episode timeout, not the 30 s of polling calls.
+        sent = rpc(url, token, "message/send", message_params(ep.task), timeout=args.episode_timeout)
         task = sent.get("result") or {}
-        task_id = task.get("id", "")
-        if not task_id:
-            api_error = "no_task_id:" + json.dumps(sent.get("error", sent))[:120]
-        while task_id and time.time() - started < args.episode_timeout:
-            state = (task.get("status") or {}).get("state", "")
-            if state in ("completed", "failed", "canceled", "rejected"):
-                break
-            time.sleep(args.poll)
-            task = rpc(url, token, "tasks/get", {"id": task_id}).get("result") or {}
-        if task_id and state == "completed":
-            text = final_text(task)
+        if task.get("parts") is not None and not task.get("id"):  # a plain Message reply
+            state, text = "completed", "".join(p.get("text", "") for p in task["parts"] if p.get("kind") == "text")
+        else:
+            task_id = task.get("id", "")
+            if not task_id:
+                api_error = "no_task_id:" + json.dumps(sent.get("error", sent))[:120]
+            while task_id and time.time() - started < args.episode_timeout:
+                state = (task.get("status") or {}).get("state", "")
+                if state in ("completed", "failed", "canceled", "rejected"):
+                    break
+                time.sleep(args.poll)
+                task = rpc(url, token, "tasks/get", {"id": task_id}).get("result") or {}
+            if task_id and state == "completed":
+                text = final_text(task)
     except (urllib.error.URLError, OSError, ValueError) as exc:
         api_error = exc.__class__.__name__
     ended = time.time()
