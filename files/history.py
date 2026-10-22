@@ -272,7 +272,7 @@ def agent_setups(runs, names):
             params = rep.get("params", {})
             valid = [r for r in rep.get("runs", []) if not r.get("api_error")]
             styles = {}
-            for proto in ("native", "json"):
+            for proto in ("native", "json", "a2a"):
                 rs = [r for r in valid if r["protocol"] == proto]
                 if rs:
                     n = len(rs)

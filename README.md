@@ -106,3 +106,11 @@ the engine counters before and after each model are in the `.agents.json` file.
   `kind=...` arguments); re-check `run-bench.sh` when bumping.
 - GuideLLM needs the tokenizer from HuggingFace on first run; it is cached in
   `hf-cache/`.
+
+### Tier 2: the real Agent Zero over A2A (card 884)
+
+`run-a2a.sh [label]` sends three harmless read-only tasks (a control command, a search with no result, an environment variable that is not set) to the running Agent Zero through its native A2A server, one at a time, and scores them like tier 1 (protocol `a2a`, columns A2A pass and A2A loop on the history page). It needs `a2a_server_enabled: true` on the agent-zero service. The token sits in the A2A URL path, so the runner reads it from Agent Zero's `usr/settings.json` and never prints or stores it. Agent Zero returns only the final text and deletes the temporary chat, so steps and loops come from `usr/loop_breaker_trace.jsonl`, which the loop_breaker plugin writes (call, result and notice events with timestamps).
+
+```
+REPEATS=5 EPISODES=control_ok,empty_search,blocked ./run-a2a.sh baseline
+```

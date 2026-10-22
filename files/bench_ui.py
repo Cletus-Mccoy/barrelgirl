@@ -379,17 +379,18 @@ SCALING_HEAD = ["Streams", "OK", "Err", "TTFT p50 ms", "TTFT p95 ms", "ITL p50 m
 def setup_rows(h, setups):
     rows = []
     for s in reversed(setups):
-        n, j = s["styles"].get("native"), s["styles"].get("json")
+        n, j, a = s["styles"].get("native"), s["styles"].get("json"), s["styles"].get("a2a")
         warn = h.chip(f'{s["api_errors"]} API errors', "warn", "Failed runs are left out of the rates") if s["api_errors"] else ""
         rows.append([f'{run_link(h, s["run"], s["label"])} {warn}<div class="mut">{esc(s["when"])}</div>',
                      f'{h.chip("thinking " + str(s["thinking"]), "neu")} {h.chip("guard " + str(s["guard"]), "neu")} '
                      f'<span class="mut">{esc(s["target"])}</span>',
                      h.pass_chip(n and n["pass"]), h.loop_chip(n and n["loop"]),
-                     h.pass_chip(j and j["pass"]), h.loop_chip(j and j["loop"]), f'{s["minutes"]:.0f}'])
+                     h.pass_chip(j and j["pass"]), h.loop_chip(j and j["loop"]),
+                     h.pass_chip(a and a["pass"]), h.loop_chip(a and a["loop"]), f'{s["minutes"]:.0f}'])
     return rows
 
 
-SETUP_HEAD = ["Setup", "Settings", "Native pass", "Native loop", "JSON pass", "JSON loop", "Min"]
+SETUP_HEAD = ["Setup", "Settings", "Native pass", "Native loop", "JSON pass", "JSON loop", "A2A pass", "A2A loop", "Min"]
 
 
 def episode_details(h, st):

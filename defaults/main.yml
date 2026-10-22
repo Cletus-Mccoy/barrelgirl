@@ -77,3 +77,7 @@ llm_bench_agent_dirs:
 # with models: auto runs whatever the engine serves.
 llm_bench_agent_targets: [gateway]
 llm_bench_agent_models: [chat]
+
+# run-a2a.sh (tier 2: the real Agent Zero over its native A2A server). The agent-zero service
+# needs service_config.a2a_server_enabled. The web address is where Agent Zero listens on this host.
+llm_bench_a2a_url: "http://127.0.0.1:50080"

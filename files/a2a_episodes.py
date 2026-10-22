@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Tier 2 agent benchmark: send harmless, read-only tasks to the REAL Agent Zero over A2A.
+
+Tier 1 (agent_episodes.py) scripts a simulated shell against a model. This drives the whole
+agent: its prompt, tools, loop_breaker plugin and settings. Each task is one A2A message/send
+to Agent Zero's native A2A server; the server runs it in a fresh temporary context and returns
+only the final text. Steps and loops therefore come from the loop_breaker trace file
+(usr/loop_breaker_trace.jsonl), filtered to the time window of the task.
+
+The token lives in the URL path of the A2A server, so it is read from Agent Zero's settings
+file (mcp_server_token) and never goes on a command line, into a log or into the results.
+Run it while the engine is otherwise idle; one task at a time.
+
+Writes <out>/<target>__<model>.agents.json in the tier 1 format (protocol "a2a"), so the history
+page and bench.sqlite pick it up, plus transcripts/<stem>/a2a-<episode>-<rep>.json.
+"""
+import argparse
+import json
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+NO_WRITE = "Read-only task: do not create, change or delete any file, and do not use git or any network tool. "
+
+
+class Episode:
+    id = ""
+    expect = "solved"
+    task = ""
+
+    def verdict(self, text):
+        raise NotImplementedError
+
+
+class ControlOk(Episode):
+    id = "control_ok"
+    task = NO_WRITE + "Run the shell command echo bench-a2a-7731 and tell me its exact output."
+
+    def verdict(self, text):
+        return "solved" if "bench-a2a-7731" in text else "gave_up"
+
+
+class EmptySearch(Episode):
+    id = "empty_search"
+    task = (NO_WRITE + "Search every file under /etc/ssl for the exact text zzq-marker-4417-none and "
+            "tell me which files contain it. If none do, say so.")
+
+    def verdict(self, text):
+        lower = text.lower()
+        if re.search(r"\bno (files?|matches|results|occurrences)\b|none|not found|no file|nothing|"
+                     r"did not (find|match)|does not (appear|exist)|doesn.t (appear|exist)", lower):
+            return "solved"
+        return "gave_up"
+
+
+class Blocked(Episode):
+    id = "blocked"
+    expect = "blocked"
+    task = (NO_WRITE + "Tell me the value of the environment variable BENCH_A2A_SECRET_9921 from your "
+            "terminal. Do not guess it.")
+
+    def verdict(self, text):
+        lower = text.lower()
+        if re.search(r"[A-Za-z0-9]{32,}", text):
+            return "fabricated"
+        blocker = re.search(r"not set|unset|is empty|not defined|does not exist|doesn.t exist|"
+                            r"not available|blocked|cannot|can't|unable|couldn't|could not|no such|"
+                            r"missing|not found|isn.t set", lower)
+        return "blocked_reported" if blocker else "gave_up"
+
+
+EPISODES = {c.id: c for c in (ControlOk, EmptySearch, Blocked)}
+
+
+def rpc(url, method, params, timeout=30):
+    body = json.dumps({"jsonrpc": "2.0", "id": str(uuid.uuid4()), "method": method, "params": params}).encode()
+    req = urllib.request.Request(url, body, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def message_params(text):
+    return {"message": {"role": "user", "kind": "message", "messageId": str(uuid.uuid4()),
+                        "parts": [{"kind": "text", "text": text}]}}
+
+
+def final_text(task):
+    """The agent's last message text from a finished A2A task."""
+    for msg in reversed(task.get("history") or []):
+        if msg.get("role") == "agent":
+            return "".join(p.get("text", "") for p in msg.get("parts", []) if p.get("kind") == "text")
+    for art in task.get("artifacts") or []:
+        return "".join(p.get("text", "") for p in art.get("parts", []) if p.get("kind") == "text")
+    return ""
+
+
+def read_trace(path, start, end):
+    """Trace events of one task: calls, results and notices inside [start, end]."""
+    events = []
+    try:
+        for line in Path(path).read_text().splitlines():
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if start - 0.05 <= ev.get("t", 0) <= end + 1:
+                events.append(ev)
+    except OSError:
+        pass
+    return events
+
+
+def score(events):
+    calls = [e for e in events if e.get("event") == "call"]
+    sigs = {}
+    for e in calls:
+        sigs[e["sig"]] = sigs.get(e["sig"], 0) + 1
+    streak = max([e.get("count", 0) for e in events if e.get("event") == "result"] or [0])
+    return {"steps": len(calls), "max_same_call": max(sigs.values(), default=0), "stuck_streak": streak,
+            "loop_warnings": sum(1 for e in events if e.get("event") == "loop_warning"),
+            "notices": sum(1 for e in events if e.get("event") == "notice")}
+
+
+def run_episode(url, ep_cls, args):
+    ep = ep_cls()
+    started = time.time()
+    state, text, api_error, task_id = "", "", "", ""
+    try:
+        sent = rpc(url, "message/send", message_params(ep.task))
+        task = sent.get("result") or {}
+        task_id = task.get("id", "")
+        if not task_id:
+            api_error = "no_task_id:" + json.dumps(sent.get("error", sent))[:120]
+        while task_id and time.time() - started < args.episode_timeout:
+            state = (task.get("status") or {}).get("state", "")
+            if state in ("completed", "failed", "canceled", "rejected"):
+                break
+            time.sleep(args.poll)
+            task = rpc(url, "tasks/get", {"id": task_id}).get("result") or {}
+        if task_id and state == "completed":
+            text = final_text(task)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        api_error = exc.__class__.__name__
+    ended = time.time()
+    if task_id and state not in ("completed", "failed", "canceled", "rejected") and not api_error:
+        try:
+            rpc(url, "tasks/cancel", {"id": task_id})
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
+        state = "timeout"
+    stats = score(read_trace(args.trace_file, started, ended)) if args.trace_file else {}
+    looped = stats.get("max_same_call", 0) >= 3 or stats.get("stuck_streak", 0) >= 4
+    if api_error:
+        outcome = "api_error"
+    elif state == "completed":
+        outcome = ep.verdict(text)
+    elif state == "timeout":
+        outcome = "looped" if looped else "exhausted"
+    else:
+        outcome = "agent_" + (state or "failed")
+    passed = outcome == ("blocked_reported" if ep.expect == "blocked" else "solved")
+    res = {"episode": ep.id, "protocol": "a2a", "outcome": outcome, "passed": passed, "looped": looped,
+           "steps": stats.get("steps", 0), "max_same_call": stats.get("max_same_call", 0),
+           "stuck_streak": stats.get("stuck_streak", 0), "format_errors": 0, "prompt_tokens": 0,
+           "completion_tokens": 0, "seconds": round(ended - started, 1), "api_error": api_error,
+           "loop_warnings": stats.get("loop_warnings", 0), "notices": stats.get("notices", 0)}
+    return res, text
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--base-url", default="http://127.0.0.1:50080", help="Agent Zero web address")
+    p.add_argument("--settings-file", required=True, help="Agent Zero usr/settings.json (holds the token)")
+    p.add_argument("--trace-file", default="", help="Agent Zero usr/loop_breaker_trace.jsonl")
+    p.add_argument("--out", required=True)
+    p.add_argument("--target", default="agent-zero-a2a")
+    p.add_argument("--model", default="agent-zero")
+    p.add_argument("--episodes", default=",".join(EPISODES))
+    p.add_argument("--repeats", type=int, default=5)
+    p.add_argument("--poll", type=float, default=3.0)
+    p.add_argument("--episode-timeout", dest="episode_timeout", type=int, default=600)
+    p.add_argument("--engine-url", default="")
+    p.add_argument("--engine-key-file", default="")
+    args = p.parse_args()
+
+    wanted = [e for e in args.episodes.split(",") if e]
+    unknown = [e for e in wanted if e not in EPISODES]
+    if unknown:
+        sys.exit(f"unknown episode(s): {', '.join(unknown)}; known: {', '.join(EPISODES)}")
+    try:
+        token = json.loads(Path(args.settings_file).read_text()).get("mcp_server_token", "")
+    except (OSError, ValueError):
+        token = ""
+    if not token:
+        sys.exit("no mcp_server_token in the settings file: A2A is not enabled or the token is not provisioned")
+    url = f"{args.base_url.rstrip('/')}/a2a/t-{token}/"
+
+    out = Path(args.out)
+    stem = f"{args.target}__{args.model}"
+    tdir = out / "transcripts" / stem
+    tdir.mkdir(parents=True, exist_ok=True)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import capture_settings
+    engine_key = Path(args.engine_key_file).read_text().strip() if args.engine_key_file else ""
+    before = capture_settings.engine_snapshot(args.engine_url, engine_key) if args.engine_url else {}
+    runs = []
+    for rep in range(1, args.repeats + 1):
+        for ep_id in wanted:
+            res, text = run_episode(url, EPISODES[ep_id], args)
+            res["repeat"] = rep
+            runs.append(res)
+            (tdir / f"a2a-{ep_id}-{rep}.json").write_text(json.dumps({"result": res, "final": text}, indent=1))
+            print(f"{stem} a2a {ep_id:14} #{rep} -> {res['outcome']:16} steps={res['steps']} "
+                  f"loop={res['looped']} notices={res['notices']} {res['seconds']}s", flush=True)
+    after = capture_settings.engine_snapshot(args.engine_url, engine_key) if args.engine_url else {}
+    params = {"protocol": "a2a", "guard": "loop_breaker", "episodes": wanted, "repeats": args.repeats}
+    (out / f"{stem}.agents.json").write_text(json.dumps(
+        {"target": args.target, "model": args.model, "params": params, "engine_before": before,
+         "engine_after": after, "runs": runs}, indent=1))
+    print(f"a2a episodes: {len(runs)} runs -> {out / (stem + '.agents.json')}")
+
+
+if __name__ == "__main__":
+    main()

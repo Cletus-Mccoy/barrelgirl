@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Rendered by service-llm-bench. Tier 2: harmless read-only tasks sent to the real Agent Zero
+# over its native A2A server, one at a time. Needs a2a_server_enabled on the agent-zero service
+# (the token is generated into service_secrets.yml and read from its settings.json here, never
+# printed). Steps and loops come from the loop_breaker trace. Run it while the engine is idle.
+# Usage: [REPEATS=n] [EPISODES=control_ok,empty_search,blocked] [TIMEOUT=seconds] run-a2a.sh [label]
+set -euo pipefail
+export TZ="{{ project_time_zone | default('UTC') }}"
+export BENCH_TZ="${TZ}"
+
+BASE="{{ service_composite_dir }}"
+AZ="{{ (service_config.agent_dirs | default(llm_bench_agent_dirs))['agent-zero'] }}"
+OUT="${BASE}/{{ llm_bench_results_subdir }}/$(date +%Y%m%d-%H%M%S)-agents-a2a${1:+-$1}"
+mkdir -p "${OUT}"
+umask 077
+
+python3 - "${OUT}/meta.json" "${1:-}" <<'PY'
+import json, sys, time
+out, label = sys.argv[1:3]
+json.dump({"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "label": label, "kind": "agents",
+           "targets": [{"name": "agent-zero-a2a", "url": "{{ llm_bench_a2a_url }}"}],
+           "model_names": {{ llm_bench_model_names | to_json }}}, open(out, "w"), indent=1)
+PY
+python3 "${BASE}/capture_settings.py" "${OUT}" "${BASE}/settings-config.json" \
+  || echo "WARN: settings capture failed" >&2
+
+args=(--base-url "{{ llm_bench_a2a_url }}" --settings-file "${AZ}/usr/settings.json"
+      --trace-file "${AZ}/usr/loop_breaker_trace.jsonl" --out "${OUT}")
+{% if llm_bench_engine_url | default('') %}
+args+=(--engine-url "{{ llm_bench_engine_url }}")
+{% endif %}
+[[ -n "${REPEATS:-}" ]] && args+=(--repeats "${REPEATS}")
+[[ -n "${EPISODES:-}" ]] && args+=(--episodes "${EPISODES}")
+[[ -n "${TIMEOUT:-}" ]] && args+=(--episode-timeout "${TIMEOUT}")
+python3 "${BASE}/a2a_episodes.py" "${args[@]}" || echo "FAILED: a2a episodes" >&2
+
+python3 "${BASE}/history.py" "${BASE}/{{ llm_bench_results_subdir }}"
+chmod -R a+rX "${BASE}/{{ llm_bench_results_subdir }}"
+echo "results: ${OUT}"

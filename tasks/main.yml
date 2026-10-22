@@ -91,6 +91,7 @@
     - capture_vllm.py
     - capture_settings.py
     - agent_episodes.py
+    - a2a_episodes.py
   become: true
 
 - name: Render the settings sources (paths and URLs only, no secrets)
@@ -112,6 +113,7 @@
   loop:
     - run-bench.sh
     - run-agents.sh
+    - run-a2a.sh
     - scheduled-run.sh
   become: true
 
