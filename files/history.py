@@ -315,7 +315,7 @@ def prom_escape(value):
 
 def prometheus_text(runs):
     """Latest run per (target, model, streams) in Prometheus text format, so the
-    inference-metrics Prometheus can scrape it. Prometheus keeps the history from
+    homelab-metrics Prometheus can scrape it. Prometheus keeps the history from
     its first scrape on; older runs stay on the history page."""
     latest = {}
     stamp = {}

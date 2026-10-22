@@ -57,7 +57,7 @@ llm_bench_schedule: "Sun *-*-* 03:30:00"
 # no check.
 llm_bench_busy_url: ""
 
-# Prometheus (inference-metrics) to snapshot the vLLM load graphs from after each run.
+# Prometheus (homelab-metrics) to snapshot the vLLM load graphs from after each run.
 # Empty disables the capture.
 llm_bench_prometheus_url: ""
 

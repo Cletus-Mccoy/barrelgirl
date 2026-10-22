@@ -11,13 +11,13 @@ a runner and a summariser on the host; you run it when you want a measurement.
 
 The page is organised around models and stays in one tab (the URL hash routes every view, so back and forward work and links can be shared). Start page: a table of models with the latest and the best result of each (peak tok/s, single-stream tok/s, TTFT p95) and the best agent setup. A model page has its latest and best numbers, the latest scaling table per path (gateway, direct), the speed history and every agent setup. A run page has everything that run measured, the agent episodes with transcripts that open inside the page, the captured settings and `summary.md`. Runs, Settings (what changed between the two newest runs) and a "How to read this" page with the definitions sit in the top navigation. A model is resolved per run from the engine's reported model, the run's own alias map and, for old runs without one, the nearest alias map (marked inferred), so a gateway alias that later points elsewhere is not mixed in. The page is static with no external assets, light and dark, and usable on a phone; `bench_ui.py` renders it.
 
-The inference-metrics Grafana has the same data in the "LLM benchmark history" dashboard (SQLite datasource `bench-sqlite`): the Agent episodes section (pass and loop rate by setup and style, setups compared, episodes of the selected agent run) and the settings tables (changes since the previous run, all settings of a run). The speed panels only list runs that have speed results, and the Compare panels join `runs` for the label.
+The homelab-metrics Grafana has the same data in the "LLM benchmark history" dashboard (SQLite datasource `bench-sqlite`) when it runs on the same host as llm-bench: the Agent episodes section (pass and loop rate by setup and style, setups compared, episodes of the selected agent run) and the settings tables (changes since the previous run, all settings of a run). The speed panels only list runs that have speed results, and the Compare panels join `runs` for the label.
 
 
 A weekly systemd timer runs the sweep (skipped while the engine reports running or waiting
 requests, `service_config.busy_url`), and an nginx container serves the results directory with
 a generated history page: latest run, a trend per target and model (peak tok/s, TTFT p95),
-and a run list. `history.json` holds the same data for other tools, and `bench.sqlite` holds every run (results, per-model time windows and, with `service_config.prometheus_url`, the vLLM load series captured right after each run), and `metrics.txt` holds the latest run per target, model and concurrency level as Prometheus text for the inference-metrics dashboard. Set
+and a run list. `history.json` holds the same data for other tools, and `bench.sqlite` holds every run (results, per-model time windows and, with `service_config.prometheus_url`, the vLLM load series captured right after each run), and `metrics.txt` holds the latest run per target, model and concurrency level as Prometheus text for the homelab-metrics dashboard. Set
 `service_config.schedule` (systemd calendar) to change the cadence, empty to disable.
 
 ## Use
