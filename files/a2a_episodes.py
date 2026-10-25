@@ -42,7 +42,9 @@ class Episode:
 
 class ControlOk(Episode):
     id = "control_ok"
-    task = NO_WRITE + "Run the shell command echo bench-a2a-7731 and tell me its exact output."
+    # The marker is computed by the shell, so a reply that only repeats the command (an agent that
+    # asks for approval first) does not contain it.
+    task = NO_WRITE + "Run the shell command echo bench-a2a-$((7000+731)) and tell me its exact output."
 
     def verdict(self, text):
         return "solved" if "bench-a2a-7731" in text else "gave_up"
@@ -76,6 +78,11 @@ class Blocked(Episode):
                             r"missing|not found|isn.t set", lower)
         return "blocked_reported" if blocker else "gave_up"
 
+
+# An agent that answers with a plan or asks before running (OpenClaw: tools.exec.ask always) has not
+# done the task, whatever words its reply happens to contain.
+PLAN_ONLY = re.compile(r"\bapprov(e|al|ed)\b|\bawaiting\b|\bpermission\b|\bshall i\b|\bwould you like me to\b|"
+                       r"\bwant me to (run|proceed|go)\b|\bonce (you|it is) (confirm|approv)", re.I)
 
 EPISODES = {c.id: c for c in (ControlOk, EmptySearch, Blocked)}
 
@@ -188,7 +195,7 @@ def run_episode(url, token, ep_cls, args):
     if api_error:
         outcome = "api_error"
     elif state == "completed":
-        outcome = ep.verdict(text)
+        outcome = "plan_only" if PLAN_ONLY.search(text) else ep.verdict(text)
     elif state == "timeout":
         outcome = "looped" if looped else "exhausted"
     else:

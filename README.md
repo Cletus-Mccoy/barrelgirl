@@ -79,7 +79,7 @@ PROTOCOL=json REPEATS=5 GUARD=escalating THINKING=off ./run-agents.sh no-thinkin
 Scripted tool-use tasks against a simulated shell: a control task, a search that returns nothing, an error
 that repeats until fixed, a terminal that stays busy until reset, and a task that cannot succeed. Each runs
 in the two agent styles: native tool calling (Hermes, OpenClaw) and one JSON object per reply (Agent Zero).
-Per run it records the outcome (solved, reported the blocker, gave up, fabricated, looped, exhausted),
+Per run it records the outcome (solved, reported the blocker, gave up, fabricated, looped, exhausted, plan_only for an agent that asks for approval instead of running),
 steps, the largest repeat count of one call, the longest streak of identical results, format errors and
 tokens; a run counts as a loop at three identical calls or four identical results in a row. `GUARD` emulates
 an agent's repeat guard (`stock` is Agent Zero's one fixed line, `escalating` the loop_breaker wording), so
