@@ -87,7 +87,10 @@ def engine_snapshot(url, key=""):
         try:
             first = json.loads(models).get("data", [{}])[0]
             out["max_model_len"] = first.get("max_model_len")
-            out["model_id"] = first.get("id", "")
+            # root is the real weights id; id is the served name, which a swap may set to another
+            # model's name so the gateway keeps routing to it (a trial must not be recorded as it)
+            out["model_id"] = first.get("root") or first.get("id", "")
+            out["served_name"] = first.get("id", "")
         except (ValueError, IndexError):
             pass
     text = http_get(base + "/metrics")

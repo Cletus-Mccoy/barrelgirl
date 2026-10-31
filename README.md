@@ -56,6 +56,8 @@ Every run stores the settings it ran under, so results can be analysed and compa
 and the history page a Settings section that lists what changed between the two newest runs
 (counters and rates are left out). Sources, all best effort:
 
+The engine's `model_id` is the real weights id (`root` from `/v1/models`), and `served_name` is the name it answers to. A trial that serves a different model under the production name (so the gateway keeps routing to it) is therefore recorded as the model that ran.
+
 - Engine: `/version` and `/metrics` of `engine_url` (default: `busy_url` without `/metrics`). That gives
   the cache config (prefix caching, KV memory, block size, Mamba cache mode), uptime, whether speculative
   decoding is on, and the prefix-cache and acceptance counters. With `engine_target` set to a target
