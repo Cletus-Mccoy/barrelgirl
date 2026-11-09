@@ -92,6 +92,7 @@
     - capture_settings.py
     - agent_episodes.py
     - a2a_episodes.py
+    - a2a_discovery.py
   become: true
 
 - name: Render the settings sources (paths and URLs only, no secrets)

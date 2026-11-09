@@ -117,3 +117,11 @@ REPEATS=5 EPISODES=control_ok,empty_search,blocked ./run-a2a.sh baseline
 VIA=gateway REPEATS=5 ./run-a2a.sh via-litellm   # through the LiteLLM A2A gateway (card 801), gateway key
 ```
 `VIA=gateway` calls `/a2a/agent_zero` on the gateway with the gateway key and needs `service_config.a2a_gateway.agents` on litellm; the target is then `agent-zero-a2a-litellm`, so direct and gateway runs sit side by side on the history page.
+
+## Tool-discovery bench (card #929)
+
+`a2a_discovery.py <agent> <label>` (installed next to `a2a_episodes.py`) sends seven read-only tasks that each need an MCP tool (Ticky, homelab, honcho, obsidian, graphify, n8n, freqtrade) to one agent through the LiteLLM A2A gateway, e.g. `python3 a2a_discovery.py openclaw baseline`. It prints PASS/FAIL, the state, the seconds and the first words of the reply.
+
+- The gateway ends a send with HTTP 500 after 300 s and rejects non-blocking sends, while the agent keeps working and handles one task at a time. A task that does not complete therefore makes the bench wait `--settle` seconds (default 300) before the next one; before this, one slow task made every later task time out too.
+- The Ticky task asks for the column of a card that stays in Done (titled Troubleshoot syncthing discovery, expected answer `done`; asked by title because Ticky tools take the internal Id, not the card number); override with `BENCH_TICKY_CARD="title|regex"`. The earlier fixture card was deleted from the board and the agent guessed its way to a pass.
+- Scoring is lenient except for the Ticky answer: a pass means completed, non-empty and no give-up phrase. Read the printed text for the others. OpenClaw's key does not reach graphify, so that task is expected to say it has no such tool.
