@@ -93,6 +93,7 @@
     - agent_episodes.py
     - a2a_episodes.py
     - a2a_discovery.py
+    - search_ranking.py
   become: true
 
 - name: Render the settings sources (paths and URLs only, no secrets)
