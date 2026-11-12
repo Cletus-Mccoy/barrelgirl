@@ -11,7 +11,7 @@
 # GuideLLM image, pinned by digest (tag v0.7.4, multi-arch). The CLI syntax
 # (`guidellm run`, kind=... arguments) changed in 0.7; bump deliberately and
 # re-check run-bench.sh.
-llm_bench_image: "ghcr.io/vllm-project/guidellm@sha256:97f528d4ac8f692ee2e945bb3ff74c37638766825f5d155d59fcef58efeb823e"
+llm_bench_image: "ghcr.io/vllm-project/guidellm@sha256:015b22441020e6014b4c06d89882921eb29e9b9a6f2e274b253afef4029aa081"
 
 # Gateway endpoint the default target points at. The role runs on the gateway
 # host, so the host's own tailnet address reaches it.
