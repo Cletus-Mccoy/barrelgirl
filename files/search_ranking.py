@@ -37,7 +37,7 @@ CASES = [
     ("show the logs of a docker container", ["homelab-get_container_logs"]),
     ("which services have an update available", ["homelab-get_update_status"]),
     ("what failed in the last ansible deploy", ["ara-get_service_deploy_history", "ara-list_playbooks", "ara-search_tasks"]),
-    ("look something up on the web", ["vane-web_search", "vane-search"]),
+    ("look something up on the web", ["vane-web_search", "vane-search", "searxng-web_search", "searxng-search"]),
     ("run these jobs in a batch on the free models", ["batch_engine-batch_run"]),
     ("which skills exist", ["skills_catalog-list_skills", "skills_catalog-search_skills"]),
 ]
