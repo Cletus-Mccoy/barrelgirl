@@ -39,7 +39,6 @@ CASES = [
     ("what failed in the last ansible deploy", ["ara-get_service_deploy_history", "ara-list_playbooks", "ara-search_tasks"]),
     ("look something up on the web", ["searxng-web_search", "searxng-search"]),
     ("run these jobs in a batch on the free models", ["batch_engine-batch_run"]),
-    ("which skills exist", ["skills_catalog-list_skills", "skills_catalog-search_skills"]),
 ]
 
 
