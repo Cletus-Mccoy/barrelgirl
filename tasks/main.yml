@@ -95,6 +95,16 @@
     - a2a_episodes.py
     - a2a_discovery.py
     - search_ranking.py
+    - bench_recipe.py
+  become: true
+
+- name: Install the serving recipes (the manifests of bench runs point at these)
+  ansible.builtin.copy:
+    src: recipes/
+    dest: "{{ service_composite_dir }}/recipes/"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0644'
   become: true
 
 - name: Render the settings sources (paths and URLs only, no secrets)

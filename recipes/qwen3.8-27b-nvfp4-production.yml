@@ -1,0 +1,43 @@
+# Serving recipe: the production dense 27B on nemo42. The deployed truth is the vllm service in the inventory
+# (host_vars/nemo42/services.yml); this file records the values a benchmark needs to know, so keep them in step.
+schema: 1
+id: qwen3.8-27b-nvfp4-production
+title: Qwen3.8-27B NVFP4, production vLLM (NGC image)
+host: nemo42
+model:
+  name: Inferact/Qwen3.8-27B-NVFP4
+  quantization: NVFP4, 42 GB
+  weights_sha256_main: null
+engine:
+  kind: vllm
+  image: nvcr.io/nvidia/vllm:26.04-py3
+  image_digest: null
+  expected_version: 0.19.0
+serve:
+  container_name: vllm
+  served_names: [Inferact/Qwen3.8-27B-NVFP4]
+  args:
+    - --tensor-parallel-size=1
+    - --max-model-len=262144
+    - --kv-cache-dtype=auto
+    - --enable-auto-tool-choice
+    - --tool-call-parser=qwen3_coder
+    - --reasoning-parser=qwen3
+    - --gpu-memory-utilization=0.65
+    - --max-num-seqs=8
+    - --kv-cache-memory=42949672960
+    - --enable-prefix-caching
+    - --enable-chunked-prefill
+    - --trust-remote-code
+  speculative_config: {}
+  env: {}
+  docker: []
+  mounts: []
+  port: 8000
+thinking:
+  mode: default-on-switchable
+provenance:
+  state: reconstructed
+  source: inventory host_vars/nemo42/services.yml and the service-vllm role defaults (2026-11-29); serve.sh on the host is the rendered truth
+  deployed_from: inventory host_vars/nemo42/services.yml
+extra: {}

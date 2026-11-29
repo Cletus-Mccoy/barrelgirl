@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Serving recipes and run manifests for llm-bench.
+
+A recipe (recipes/*.yml, in git) describes how an engine is launched. A manifest (manifest.json, written at the start of a run) couples a result
+to the recipe it ran on: recipe id, a hash of the parsed recipe, the git commit it was read at, and the facts only the live engine knows.
+
+usage:
+  bench_recipe.py validate RECIPE...            check the schema, exit 1 on problems
+  bench_recipe.py hash RECIPE                   sha256 of the canonical (parsed) recipe
+  bench_recipe.py docker-run RECIPE             print the docker run command the recipe stands for (a launcher executes it)
+  bench_recipe.py stamp RECIPE OUT_DIR [--live JSON] [--bench JSON]   write OUT_DIR/manifest.json and OUT_DIR/recipe.json
+Needs PyYAML only to read a .yml recipe; a manifest and recipe.json are plain JSON and are read anywhere."""
+import hashlib, json, os, shlex, subprocess, sys, time
+
+SCHEMA = 1
+REQUIRED = {"schema": int, "id": str, "title": str, "host": str, "model": dict, "engine": dict, "serve": dict, "thinking": dict, "provenance": dict}
+STATES = ("captured", "reconstructed")
+
+
+def load(path):
+    with open(path) as f:
+        text = f.read()
+    if path.endswith(".json"):
+        return json.loads(text)
+    import yaml
+    return yaml.safe_load(text)
+
+
+def canonical(recipe):
+    return json.dumps(recipe, sort_keys=True, separators=(",", ":"))
+
+
+def recipe_hash(recipe):
+    return hashlib.sha256(canonical(recipe).encode()).hexdigest()
+
+
+def validate(r):
+    errs = []
+    if not isinstance(r, dict):
+        return ["recipe is not a mapping"]
+    for k, t in REQUIRED.items():
+        if k not in r:
+            errs.append("missing key: " + k)
+        elif not isinstance(r[k], t):
+            errs.append("%s must be a %s" % (k, t.__name__))
+    if errs:
+        return errs
+    if r["schema"] != SCHEMA:
+        errs.append("schema must be %d" % SCHEMA)
+    if not r["model"].get("name"):
+        errs.append("model.name is required")
+    for k in ("kind", "image"):
+        if not r["engine"].get(k):
+            errs.append("engine.%s is required" % k)
+    names = r["serve"].get("served_names")
+    if not isinstance(names, list) or not names:
+        errs.append("serve.served_names must be a non-empty list")
+    elif names[0] != r["model"].get("name"):
+        errs.append("serve.served_names[0] must be the real model name %r (archival uses the primary name)" % r["model"].get("name"))
+    if not isinstance(r["serve"].get("args"), list):
+        errs.append("serve.args must be a list")
+    if r["provenance"].get("state") not in STATES:
+        errs.append("provenance.state must be one of %s" % (STATES,))
+    return errs
+
+
+def docker_run(r, api_key_env="$VLLM_API_KEY"):
+    s, e = r["serve"], r["engine"]
+    cmd = ["docker", "run", "-d", "--name", s.get("container_name", r["id"])] + list(s.get("docker", []))
+    cmd += ["-p", "127.0.0.1:%d:%d" % (s.get("port", 8000), s.get("port", 8000))]
+    for k, v in sorted(s.get("env", {}).items()):
+        cmd += ["-e", "%s=%s" % (k, v)]
+    cmd += ["-e", "VLLM_API_KEY=" + api_key_env]
+    for m in s.get("mounts", []):
+        cmd += ["-v", m]
+    image = e["image"] + ("@" + e["image_digest"] if e.get("image_digest") else "")
+    model = "/models/" + r["model"]["name"].split("/")[-1]
+    args = [model, "--host", "0.0.0.0", "--port", str(s.get("port", 8000)), "--served-model-name"] + s["served_names"] + list(s["args"])
+    if s.get("speculative_config"):
+        args += ["--speculative-config", json.dumps(s["speculative_config"], separators=(",", ":"))]
+    return " ".join(shlex.quote(c) if c != api_key_env and "$" not in c else c for c in cmd + [image] + args)
+
+
+def git_commit(path):
+    try:
+        d = os.path.dirname(os.path.abspath(path))
+        out = subprocess.run(["git", "-C", d, "log", "-1", "--format=%H", "--", os.path.abspath(path)], capture_output=True, text=True, timeout=10).stdout.strip()
+        dirty = subprocess.run(["git", "-C", d, "status", "--porcelain", "--", os.path.abspath(path)], capture_output=True, text=True, timeout=10).stdout.strip()
+        return {"commit": out or None, "modified_since_commit": bool(dirty)}
+    except Exception:
+        return {"commit": None, "modified_since_commit": None}
+
+
+def stamp(recipe_path, out_dir, live=None, bench=None):
+    r = load(recipe_path)
+    errs = validate(r)
+    if errs:
+        raise SystemExit("recipe invalid: " + "; ".join(errs))
+    os.makedirs(out_dir, exist_ok=True)
+    live = live or {}
+    drift = []
+    exp, got = r["engine"].get("expected_version"), live.get("vllm_version")
+    if exp and got and exp != got:
+        drift.append("vLLM version %s differs from the recipe's %s" % (got, exp))
+    pin, dig = r["engine"].get("image_digest"), live.get("image_digest")
+    if pin and dig and pin != dig:
+        drift.append("image digest differs from the recipe's pin")
+    if live.get("served_names") and live["served_names"][:1] != r["serve"]["served_names"][:1]:
+        drift.append("primary served name %r differs from the recipe" % live["served_names"][:1])
+    if live.get("engine_idle") is False:
+        drift.append("engine was not idle at the start")
+    manifest = {"manifest_schema": 1, "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "recipe_id": r["id"],
+                "recipe_sha256": recipe_hash(r), "recipe_git": git_commit(recipe_path), "recipe_state": r["provenance"]["state"],
+                "live": live, "bench": bench or {}, "drift": drift, "clean": not drift}
+    with open(os.path.join(out_dir, "manifest.json"), "w") as f:
+        json.dump(manifest, f, indent=1)
+    with open(os.path.join(out_dir, "recipe.json"), "w") as f:
+        json.dump(r, f, indent=1, sort_keys=True)
+    return manifest
+
+
+def main(argv):
+    if len(argv) < 3:
+        print(__doc__); return 2
+    cmd = argv[1]
+    if cmd == "validate":
+        bad = 0
+        for p in argv[2:]:
+            errs = validate(load(p))
+            print(("FAIL " if errs else "ok   ") + p + "".join("\n  - " + e for e in errs)); bad += bool(errs)
+        return 1 if bad else 0
+    if cmd == "hash":
+        print(recipe_hash(load(argv[2]))); return 0
+    if cmd == "docker-run":
+        r = load(argv[2]); errs = validate(r)
+        if errs: print("\n".join(errs), file=sys.stderr); return 1
+        print(docker_run(r)); return 0
+    if cmd == "stamp":
+        opts = dict(zip(argv[4::2], argv[5::2]))
+        m = stamp(argv[2], argv[3], json.loads(opts.get("--live", "{}")), json.loads(opts.get("--bench", "{}")))
+        print(json.dumps({"recipe_id": m["recipe_id"], "clean": m["clean"], "drift": m["drift"]})); return 0
+    print(__doc__); return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
