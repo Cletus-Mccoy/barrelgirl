@@ -1,15 +1,15 @@
-# Serving recipe: Inkling 2 Mini on nemo42 (GB10) with DSpark speculative decoding, as run on 2026-11-29.
+# Example serving recipe (a fixture for the tests; real recipes live in the inventory, see RECIPES.md).
 # provenance.state says how much of this was captured by a script and how much was written down afterwards.
 schema: 1
-id: inkling-2-mini-dspark7
+id: example-recipe
 title: Inkling 2 Mini, DSpark k=7, nightly vLLM
-host: nemo42
+host: example-host
 model:
   name: thinkingmachines/Inkling-2-Mini        # the real model; archival and bench labels always use this name
   license: Apache-2.0
   quantization: modelopt (NVFP4-class), 19.5 GB
   weights_sha256_main: 65e60f51aa1284d4fb022584908c315270334d991828bb774af60584523539d1
-  weights_path_on_host: /home/asci-user/models/Inkling-2-Mini
+  weights_path_on_host: /srv/models/Inkling-2-Mini
 engine:
   kind: vllm
   image: vllm/vllm-openai:nightly
@@ -33,11 +33,11 @@ serve:
   speculative_config: {method: dspark, num_speculative_tokens: 7, draft_sample_method: probabilistic}
   env: {HF_HOME: /root/.cache/huggingface}
   docker: [--gpus=all, --ipc=host, --privileged, --restart=no]
-  mounts: ["/home/asci-user/models/Inkling-2-Mini:/models/Inkling-2-Mini:ro"]
+  mounts: ["/srv/models/Inkling-2-Mini:/models/Inkling-2-Mini:ro"]
   port: 8000
 thinking:
   mode: always-on                               # the model reasons before answering; cannot be switched off
 provenance:
   state: reconstructed                          # captured | reconstructed
-  source: /usr/local/sbin/inklingsweep.sh on nemo42 (2026-11-29); flags read back from docker inspect
+  source: example
 extra: {}

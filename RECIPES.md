@@ -1,5 +1,7 @@
 # Serving recipes
 
+The recipes of a site live in that site's inventory (`inventory/llm-bench-recipes/*.yml`), because they name hosts and paths. The role copies them to the service directory. This repo holds the tool (`files/bench_recipe.py`), this schema description and a neutral example (`fixtures/example-recipe.yml`). The inventory CI validates its recipes with `bench_recipe.py validate`.
+
 One file per way a model is served for benchmarking. Recipes are the source of truth for "what ran"; results point to them.
 
 - `id` equals the file name. `serve.served_names[0]` is the real model name (archival and bench labels use it); later names are gateway routing aliases.

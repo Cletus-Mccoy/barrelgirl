@@ -98,13 +98,14 @@
     - bench_recipe.py
   become: true
 
-- name: Install the serving recipes (the manifests of bench runs point at these)
+- name: Install the serving recipes of this site (kept in the inventory, not in the platform)
   ansible.builtin.copy:
-    src: recipes/
+    src: "{{ inventory_dir }}/llm-bench-recipes/"
     dest: "{{ service_composite_dir }}/recipes/"
     owner: "{{ ansible_user }}"
     group: "{{ ansible_user }}"
     mode: '0644'
+  when: (lookup('ansible.builtin.fileglob', inventory_dir + '/llm-bench-recipes/*.yml', wantlist=True) | length) > 0
   become: true
 
 - name: Render the settings sources (paths and URLs only, no secrets)
