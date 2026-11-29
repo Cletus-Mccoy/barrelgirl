@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Speed suite v2 for a vLLM engine (docs: BENCH-PROTOCOL). One model per run, always requested by its real (primary served) name.
+
+usage: vbench2.py LABEL OUT.json --model REAL_NAME [--thinking default|off] [--base http://127.0.0.1:8000] [--max-ctx 130000]
+
+What is fixed, so runs of different models are comparable:
+  - the same rows (prompt sizes 1k, 16k, 80k, 120k; single and 8 concurrent), the same output length (min 250, max 300 tokens), temperature 0;
+  - cold rows use prompts that no earlier run could have cached (the seed includes a per-run nonce); warm rows re-send the cold prompt;
+  - the first token is the first streamed content OR reasoning delta (models that think first still get a time to first token);
+  - the thinking mode is recorded (requested mode, and the reasoning tokens the engine actually reported);
+  - nothing else may use the engine during a run (the caller checks /metrics before and after).
+Reads the API key from the vllm secrets file; never prints it."""
+import argparse, glob, json, os, random, sys, threading, time, urllib.request
+
+ap = argparse.ArgumentParser()
+ap.add_argument("label"); ap.add_argument("out"); ap.add_argument("--model", required=True)
+ap.add_argument("--thinking", default="default", choices=["default", "off"]); ap.add_argument("--base", default="http://127.0.0.1:8000")
+ap.add_argument("--max-ctx", type=int, default=130000, help="skip rows whose prompt would not fit")
+ap.add_argument("--rows", default="1k,16k,80k,120k,c8-1k,c8-16k", help="comma list of rows to run")
+a = ap.parse_args()
+KEY = open(glob.glob("/opt/docker/*/services/vllm/secrets/api_key")[0]).read().strip()
+H = {"Authorization": "Bearer " + KEY, "Content-Type": "application/json"}
+NONCE = int(time.time())
+
+
+def post(path, body):
+    return urllib.request.urlopen(urllib.request.Request(a.base + path, json.dumps(body).encode(), H), timeout=3600)
+
+
+files = sorted(glob.glob("/usr/lib/python3*/**/*.py", recursive=True)); random.Random(7).shuffle(files)
+corp = []
+for f in files:
+    try: t = open(f, errors="ignore").read()
+    except Exception: continue
+    if 2000 < len(t) < 60000: corp.append("# file: " + f + "\n" + t)
+    if sum(map(len, corp)) > 3_000_000: break
+CPT = None
+
+
+def ntok(text):
+    return json.loads(post("/tokenize", {"model": a.model, "prompt": text}).read())["count"]
+
+
+def build(target_tokens, seed):
+    global CPT
+    rnd = random.Random(seed); idx = list(range(len(corp))); rnd.shuffle(idx)
+    if CPT is None:
+        s = "".join(corp[i] for i in idx[:20])[:60000]; CPT = len(s) / ntok(s)
+    chars = int(target_tokens * CPT); buf = []; n = 0
+    for i in idx:
+        buf.append(corp[i]); n += len(corp[i])
+        if n >= chars: break
+    return "Session %d.\n" % seed + "".join(buf)[:chars] + "\n\nQuestion: describe in detail what the code above does, file by file, and point out any bugs or risky constructs."
+
+
+def one(prompt, out, i):
+    body = {"model": a.model, "messages": [{"role": "user", "content": prompt}], "max_tokens": 300, "min_tokens": 250, "temperature": 0,
+            "stream": True, "stream_options": {"include_usage": True}}
+    if a.thinking == "off": body["chat_template_kwargs"] = {"enable_thinking": False}
+    t0 = time.time(); tf = None; usage = None
+    for line in post("/v1/chat/completions", body):
+        if not line.startswith(b"data: ") or line.startswith(b"data: [DONE]"): continue
+        d = json.loads(line[6:])
+        if d.get("choices"):
+            dl = d["choices"][0]["delta"]
+            if tf is None and (dl.get("content") or dl.get("reasoning") or dl.get("reasoning_content")): tf = time.time()
+        if d.get("usage"): usage = d["usage"]
+    te = time.time(); ct = usage["completion_tokens"]
+    out[i] = dict(prompt_tokens=usage["prompt_tokens"], completion_tokens=ct, reasoning_tokens=(usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
+                  ttft=(tf or te) - t0, decode_tps=(ct - 1) / max(1e-6, te - (tf or t0)), total=te - t0, t_first=tf or te, t_end=te)
+
+
+def metrics():
+    m = {}
+    for l in urllib.request.urlopen(urllib.request.Request(a.base + "/metrics", headers=H)).read().decode().splitlines():
+        if (l.startswith("vllm:spec_decode") or l.startswith("vllm:prefix_cache")) and "created" not in l:
+            k, v = l.rsplit(" ", 1); m[k.split("{")[0]] = m.get(k.split("{")[0], 0) + float(v)
+    return m
+
+
+def busy():
+    n = 0
+    for l in urllib.request.urlopen(urllib.request.Request(a.base + "/metrics", headers=H)).read().decode().splitlines():
+        if l.startswith("vllm:num_requests_running") or l.startswith("vllm:num_requests_waiting"): n += float(l.rsplit(" ", 1)[1])
+    return n
+
+
+def served():
+    n = 0
+    for l in urllib.request.urlopen(urllib.request.Request(a.base + "/metrics", headers=H)).read().decode().splitlines():
+        if l.startswith("vllm:request_success_total"): n += float(l.rsplit(" ", 1)[1])
+    return n
+
+
+res = []
+SENT = [0]
+
+
+def run(name, prompts):
+    out = [None] * len(prompts); m0 = metrics(); ts = []; t0 = time.time(); SENT[0] += len(prompts)
+    for i, p in enumerate(prompts):
+        th = threading.Thread(target=one, args=(p, out, i)); th.start(); ts.append(th)
+    for th in ts: th.join()
+    m1 = metrics(); tf = min(o["t_first"] for o in out); te = max(o["t_end"] for o in out)
+    r = dict(name=name, n=len(prompts), wall=time.time() - t0, reqs=out, agg_decode_tps=sum(o["completion_tokens"] for o in out) / max(1e-6, te - tf),
+             mean_ttft=sum(o["ttft"] for o in out) / len(out), mean_decode_tps=sum(o["decode_tps"] for o in out) / len(out),
+             reasoning_tokens=sum((o["reasoning_tokens"] or 0) for o in out), completion_tokens=sum(o["completion_tokens"] for o in out),
+             spec={k: m1[k] - m0.get(k, 0) for k in m1 if "spec_decode" in k},
+             prefix_hits=m1.get("vllm:prefix_cache_hits_total", 0) - m0.get("vllm:prefix_cache_hits_total", 0),
+             prefix_queries=m1.get("vllm:prefix_cache_queries_total", 0) - m0.get("vllm:prefix_cache_queries_total", 0))
+    res.append(r)
+    print("%-24s n=%d ttft=%6.1fs decode/req=%5.1f agg=%6.1f tok/s prompt~%d reasoning=%d/%d tok" % (name, len(prompts), r["mean_ttft"], r["mean_decode_tps"], r["agg_decode_tps"],
+          out[0]["prompt_tokens"], r["reasoning_tokens"], r["completion_tokens"]), flush=True)
+
+
+if busy() != 0: sys.exit("engine busy before the run; refusing to benchmark")
+SERVED0 = served()
+SIZES = {"1k": 1000, "16k": 16000, "80k": 80000, "120k": 120000}
+for row in a.rows.split(","):
+    if row.startswith("c8-"):
+        n = SIZES[row[3:]]
+        if n > a.max_ctx: continue
+        ps = [build(n, NONCE + 1000 * n // 1000 + k) for k in range(8)]
+        run("conc8-%s-cold" % row[3:], ps)
+        for k in range(1 if n >= 80000 else 2): run("conc8-%s-warm-%d" % (row[3:], k), ps)
+    else:
+        n = SIZES[row]
+        if n > a.max_ctx: continue
+        p = build(n, NONCE + n)
+        run("single-%s-cold" % row, [p])
+        for k in range(1 if n >= 80000 else 2): run("single-%s-warm-%d" % (row, k), [p])
+end_busy = busy(); SERVED = served() - SERVED0
+contaminated = SERVED > SENT[0] * 1.1 + 3   # the engine served clearly more requests than this run sent: someone else used it
+json.dump(dict(label=a.label, model=a.model, thinking_requested=a.thinking, nonce=NONCE, ts=time.time(), engine_busy_after=end_busy, suite="vbench2",
+               requests_sent=SENT[0], requests_served_by_engine=SERVED, contaminated=contaminated, results=res), open(a.out, "w"), indent=1)
+print("DONE sent=%d served=%d %s" % (SENT[0], SERVED, "CONTAMINATED: another client used the engine, do not publish these numbers" if contaminated else "clean"), flush=True)

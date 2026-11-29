@@ -7,11 +7,13 @@ host: example-host
 model:
   name: thinkingmachines/Inkling-2-Mini        # the real model; archival and bench labels always use this name
   license: Apache-2.0
+  source: local                                 # local = a path on the host (weights_path_on_host); hf = the repo id in the HF cache
   quantization: modelopt (NVFP4-class), 19.5 GB
   weights_sha256_main: 65e60f51aa1284d4fb022584908c315270334d991828bb774af60584523539d1
   weights_path_on_host: /srv/models/Inkling-2-Mini
 engine:
   kind: vllm
+  launch: docker-run                             # docker-run = a separate container; compose-serve = rewrite the production serve.sh and recreate
   image: vllm/vllm-openai:nightly
   image_digest: null                            # filled in by the launcher at run time; null here means "not pinned"
   expected_version: 0.34.1rc1.dev337

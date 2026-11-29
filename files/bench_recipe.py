@@ -15,6 +15,7 @@ import hashlib, json, os, shlex, subprocess, sys, time
 SCHEMA = 1
 REQUIRED = {"schema": int, "id": str, "title": str, "host": str, "model": dict, "engine": dict, "serve": dict, "thinking": dict, "provenance": dict}
 STATES = ("captured", "reconstructed")
+LAUNCHES = ("compose-serve", "docker-run")   # compose-serve: rewrite the production serve.sh and recreate; docker-run: a separate container
 
 
 def load(path):
@@ -59,26 +60,52 @@ def validate(r):
         errs.append("serve.served_names[0] must be the real model name %r (archival uses the primary name)" % r["model"].get("name"))
     if not isinstance(r["serve"].get("args"), list):
         errs.append("serve.args must be a list")
+    if r["engine"].get("launch") not in LAUNCHES:
+        errs.append("engine.launch must be one of %s" % (LAUNCHES,))
+    if r["model"].get("source") not in ("hf", "local"):
+        errs.append("model.source must be hf (repo id in the HF cache) or local (a path on the host, set model.weights_path_on_host)")
+    elif r["model"]["source"] == "local" and not r["model"].get("weights_path_on_host"):
+        errs.append("model.weights_path_on_host is required when model.source is local")
     if r["provenance"].get("state") not in STATES:
         errs.append("provenance.state must be one of %s" % (STATES,))
     return errs
 
 
-def docker_run(r, api_key_env="$VLLM_API_KEY"):
+def docker_run(r):
     s, e = r["serve"], r["engine"]
     cmd = ["docker", "run", "-d", "--name", s.get("container_name", r["id"])] + list(s.get("docker", []))
     cmd += ["-p", "127.0.0.1:%d:%d" % (s.get("port", 8000), s.get("port", 8000))]
     for k, v in sorted(s.get("env", {}).items()):
         cmd += ["-e", "%s=%s" % (k, v)]
-    cmd += ["-e", "VLLM_API_KEY=" + api_key_env]
+    cmd += ["-e", "VLLM_API_KEY"]   # value comes from the caller environment, never from a command line
     for m in s.get("mounts", []):
         cmd += ["-v", m]
     image = e["image"] + ("@" + e["image_digest"] if e.get("image_digest") else "")
-    model = "/models/" + r["model"]["name"].split("/")[-1]
+    model = "/models/" + r["model"]["name"].split("/")[-1] if r["model"]["source"] == "local" else r["model"]["name"]
     args = [model, "--host", "0.0.0.0", "--port", str(s.get("port", 8000)), "--served-model-name"] + s["served_names"] + list(s["args"])
     if s.get("speculative_config"):
         args += ["--speculative-config", json.dumps(s["speculative_config"], separators=(",", ":"))]
-    return " ".join(shlex.quote(c) if c != api_key_env and "$" not in c else c for c in cmd + [image] + args)
+    return " ".join(shlex.quote(c) for c in cmd + [image] + args)
+
+
+def render_serve_sh(r, current):
+    """A serve.sh for the production container: the lines of the running serve.sh before its `exec vllm serve` line (shebang, secret export)
+    are kept, then the exec line is built from the recipe. Returns the text."""
+    head = []
+    for line in current.splitlines():
+        if line.startswith("exec vllm serve"):
+            break
+        head.append(line)
+    else:
+        raise ValueError("the current serve.sh has no 'exec vllm serve' line")
+    s = r["serve"]
+    parts = ['exec vllm serve "%s"' % r["model"]["name"], "--host 0.0.0.0", "--port %d" % s.get("port", 8000)]
+    for a in s["args"]:
+        parts.append(a.replace("=", " ", 1) if a.startswith("--") and "=" in a else a)
+    parts.append("--served-model-name " + " ".join(s["served_names"]))
+    if s.get("speculative_config"):
+        parts.append("--speculative-config '%s'" % json.dumps(s["speculative_config"], separators=(",", ":")))
+    return "\n".join(head).rstrip("\n") + "\n" + " \\\n  ".join(parts) + "\n"
 
 
 def git_commit(path):
