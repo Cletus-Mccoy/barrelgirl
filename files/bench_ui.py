@@ -35,7 +35,7 @@ nav.crumbs .sep{opacity:.6}
 .lb td.l a.mname{font-weight:650;font-size:1rem;color:var(--fg);text-decoration:none}.lb td.l a.mname:hover{color:var(--acc)}
 .lb td.l .org{color:var(--mut);font-size:.8rem}.lb td.l .meta{color:var(--mut);font-size:.8rem}
 .lb .big{font-weight:650}.lb .sm{display:block;font-size:.75rem;color:var(--mut)}
-.lb .ag{white-space:nowrap;margin:2px 0;font-size:.82rem;display:flex;justify-content:center;align-items:center;gap:.3rem}.lb .ag .agname{min-width:5.8rem;text-align:right;font-weight:600;color:var(--fg)}
+.lb .ag{white-space:nowrap;margin:2px 0;font-size:.82rem;display:flex;justify-content:center;align-items:center;gap:.3rem}.lb .ag .agname{min-width:5.8rem;text-align:right;font-weight:600;color:var(--fg)}.lb .ag.scripted{opacity:.75}.lb .ag.scripted .agname{font-weight:500;font-style:italic;color:var(--mut)}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin:0 0 1.1rem}
 .kpi{text-align:center;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:.8rem 1rem;box-shadow:0 1px 2px rgba(31,35,40,.05)}
 .kpi .k{font-size:.74rem;color:var(--mut);text-transform:uppercase;letter-spacing:.06em;font-weight:600}
@@ -258,6 +258,7 @@ def is_a2a(rep):
 
 
 AGENT_LABEL = {"agent-zero": "Agent Zero", "hermes": "Hermes", "openclaw": "OpenClaw"}
+SCRIPTED_LABEL = "Scripted test"   # the bench's own scripted episodes against the model alone, no agent product in between
 
 
 class Model:
@@ -434,7 +435,7 @@ def agent_cells(h, m, best=False, cls=""):
     by = (best_by_agent if best else latest_by_agent)(m)
     if not by:
         return f'<td class="{cls} mut">no agent runs</td>'.replace('class=" ', 'class="')
-    lines = "".join(f'<div class="ag" title="{esc(st["when"][:10])} · {esc(st["label"])}"><span class="agname">{esc(AGENT_LABEL.get(a, "agent loop"))}</span> '
+    lines = "".join(f'<div class="ag{"" if a in AGENT_LABEL else " scripted"}" title="{esc(st["when"][:10])} · {esc(st["label"])}{"" if a in AGENT_LABEL else " · scripted episodes against the model alone, no agent"}"><span class="agname">{esc(AGENT_LABEL.get(a, SCRIPTED_LABEL))}</span> '
                     f'{h.pass_chip(st["avg_pass"])} {h.loop_chip(st["avg_loop"])}</div>' for a, st in sorted(by.items()))
     return f'<td class="{cls}">{lines}</td>'
 
@@ -539,13 +540,13 @@ def model_speed(m):
 
 
 def agent_mean(m):
-    """(mean pass rate over the newest setup of each agent, label of what it covers); A2A agents first, the native agent loop if there are none."""
+    """(mean pass rate over the newest setup of each agent, label of what it covers); A2A agents first, the scripted test if there are none."""
     by = latest_by_agent(m)
     a2a = [st["avg_pass"] for a, st in by.items() if a != "chat"]
     if a2a:
         return sum(a2a) / len(a2a), f'{len(a2a)} agent{"s" if len(a2a) != 1 else ""}'
     if "chat" in by:
-        return by["chat"]["avg_pass"], "agent loop"
+        return by["chat"]["avg_pass"], SCRIPTED_LABEL.lower()
     return None, ""
 
 
@@ -818,7 +819,7 @@ def setup_rows(h, setups):
         warn = h.chip(f'{s["api_errors"]} API errors', "warn", "Failed runs are left out of the rates") if s["api_errors"] else ""
         rows.append([f'{run_link(h, s["run"], s["label"])} {warn}<div class="mut">{esc(s["when"])}</div>',
                      f'{h.chip("thinking " + str(s["thinking"]), "neu")} {h.chip("guard " + str(s["guard"]), "neu")} '
-                     f'{h.chip(AGENT_LABEL.get(s.get("agent"), "agent loop"), "neu", "Which agent ran the episodes")} <span class="mut">{esc(s["target"])}</span>',
+                     f'{h.chip(AGENT_LABEL.get(s.get("agent"), SCRIPTED_LABEL), "neu", "Which agent ran the episodes; Scripted test = the bench's own episodes against the model alone")} <span class="mut">{esc(s["target"])}</span>',
                      h.pass_chip(n and n["pass"]), h.loop_chip(n and n["loop"]),
                      h.pass_chip(j and j["pass"]), h.loop_chip(j and j["loop"]),
                      h.pass_chip(a and a["pass"]), h.loop_chip(a and a["loop"]), f'{s["minutes"]:.0f}'])
