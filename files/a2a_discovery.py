@@ -68,11 +68,12 @@ def main():
     ap.add_argument("--timeout", type=int, default=330, help="seconds per send")
     ap.add_argument("--settle", type=int, default=300, help="seconds to let an abandoned run finish after a task that did not complete")
     ap.add_argument("--only", default="", help="comma separated task names")
+    ap.add_argument("--out", default="", help="results directory of the run: also writes discovery-<agent>.json there (the history page reads it)")
     args = ap.parse_args()
     key = open(KEY_FILE).read().strip()
     url = "%s/a2a/%s" % (GATEWAY, args.agent)
     only = {n for n in args.only.split(",") if n}
-    rows = []
+    rows, results = [], []
     for name, prompt, expect in tasks():
         if only and name not in only:
             continue
@@ -81,9 +82,13 @@ def main():
         if ok and expect:
             ok = bool(re.search(expect, text, re.I))
         rows.append((ok, secs))
+        results.append({"task": name, "ok": ok, "state": state, "seconds": round(secs, 1)})
         print("%-15s %s %-9s %4.0fs | %s" % (name, "PASS" if ok else "FAIL", state, secs, re.sub(r"\s+", " ", text[:110])), flush=True)
         if state != "completed":
             time.sleep(args.settle)
+    if rows and args.out:
+        with open(os.path.join(args.out, "discovery-%s.json" % args.agent), "w") as f:
+            json.dump({"agent": args.agent, "label": args.label, "tasks": results}, f, indent=1)
     if rows:
         print("SUMMARY %s %s: %d/%d pass, mean %.0fs" % (args.agent, args.label, sum(1 for r in rows if r[0]), len(rows), sum(r[1] for r in rows) / len(rows)))
     return 0 if rows and all(r[0] for r in rows) else 1

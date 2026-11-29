@@ -56,6 +56,7 @@ def load_runs(root):
             except ValueError:
                 pass
         rows, agents = [], []
+        extras = {"vbench": [], "sidecars": [], "discovery": []}   # files written by the speed suite and the discovery bench, not GuideLLM reports
         for f in sorted(d.glob("*.json")):
             if f.name == "meta.json":
                 continue
@@ -65,16 +66,24 @@ def load_runs(root):
                 except (ValueError, OSError):
                     pass
                 continue
+            kind = ("sidecars" if f.name.endswith(".meta.json") else "vbench" if f.name.startswith("vbench")
+                    else "discovery" if f.name.startswith("discovery") else "")
+            if kind:
+                try:
+                    extras[kind].append(json.loads(f.read_text()))
+                except (ValueError, OSError):
+                    pass
+                continue
             try:
                 rows.extend(rows_for(f))
             except (ValueError, OSError):
                 continue
-        if not rows and not agents:
+        if not rows and not agents and not extras["vbench"] and not extras["discovery"]:
             continue
         epoch = run_epoch(d.name, meta)
         stamp = datetime.fromtimestamp(epoch, project_tz()).strftime("%Y-%m-%d %H:%M")
         runs.append({"dir": d.name, "when": stamp, "epoch": epoch, "label": m.group(3) or "", "meta": meta, "rows": rows,
-                     "agents": agents})
+                     "agents": agents, **extras})
     return runs
 
 
