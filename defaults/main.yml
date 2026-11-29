@@ -47,7 +47,7 @@ llm_bench_seconds_per_level: 150
 llm_bench_results_subdir: results
 
 # nginx serving the results directory and the generated history page.
-llm_bench_nginx_image: "nginx:1.31.8-alpine"
+llm_bench_nginx_image: "nginx:1.31.10-alpine"
 
 # Scheduled run (systemd timer). Empty llm_bench_schedule disables the timer.
 llm_bench_schedule: "Sun *-*-* 03:30:00"
