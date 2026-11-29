@@ -21,7 +21,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import a2a_episodes as a  # noqa: E402
 
-GATEWAY = os.environ.get("BENCH_GATEWAY_URL", "http://100.113.150.93:4040")
+GATEWAY = os.environ.get("BENCH_GATEWAY_URL") or sys.exit("BENCH_GATEWAY_URL is not set: point it at the LiteLLM gateway, e.g. http://<gateway host>:4040")
 KEY_FILE = os.environ.get("BENCH_GATEWAY_KEY_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "env", "gateway.key"))
 GIVE_UP = re.compile(r"(cannot|can't|unable to|no (such )?tool|not available|don't have (a |any )?tool|do not have (a |any )?tool|no access|couldn.t finish|isn't reachable|can't reach)", re.I)
 TERMINAL = {"completed", "failed", "canceled", "rejected"}
