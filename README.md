@@ -43,7 +43,7 @@ to measure gateway overhead:
 service_config:
   targets:
     - { name: gateway, url: "http://100.x.y.z:4040", key_var: litellm_master_key, models: [chat] }
-    - { name: nemo42,  url: "http://nemo42:8000",    key_var: nemo42_vllm_api_key, models: ["<served model id>"] }
+    - { name: <gpu-host>,  url: "http://<gpu-host>:8000",    key_var: nemo42_vllm_api_key, models: ["<served model id>"] }
 ```
 
 `models` is a list of ids, or the string `auto`: the runner then asks the
