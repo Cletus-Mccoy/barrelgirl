@@ -177,12 +177,12 @@ PAGE_CSS = """
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 a{color:var(--acc)}
 .wrap{max-width:1200px;margin:0 auto;padding:0 16px}
-header.top{background:var(--card);border-bottom:1px solid var(--line)}
+header.top{background:var(--card);border-bottom:1px solid var(--line);border-top:3px solid var(--acc)}
 header.top .wrap{padding-top:20px;padding-bottom:0}
-h1{margin:0;font-size:1.5rem;letter-spacing:-.01em}
+h1{margin:0;font-size:1.6rem;font-weight:700;letter-spacing:-.015em}
 .sub{margin:.25rem 0 1rem;color:var(--mut);display:flex;flex-wrap:wrap;gap:.4rem .9rem;align-items:center}
 nav.tabs{display:flex;gap:.25rem;overflow-x:auto;scrollbar-width:none}
-nav.tabs a{padding:.6rem .95rem;color:var(--mut);text-decoration:none;border-bottom:3px solid transparent;white-space:nowrap;font-weight:500}
+nav.tabs a{padding:.65rem 1rem;color:var(--mut);text-decoration:none;border-bottom:3px solid transparent;white-space:nowrap;font-weight:500;transition:color .12s,border-color .12s}
 nav.tabs a:hover{color:var(--fg)}
 nav.tabs a[aria-current=page]{color:var(--fg);border-bottom-color:var(--acc)}
 main.wrap{padding-top:22px;padding-bottom:56px}
@@ -190,7 +190,7 @@ h2{font-size:1.15rem;margin:1.6rem 0 .6rem}
 h2:first-child{margin-top:0}
 p.lead{margin:.2rem 0 1rem;color:var(--mut);max-width:70ch}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;box-shadow:0 1px 2px rgba(31,35,40,.05)}
 .card .k{font-size:.78rem;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
 .card .v{font-size:1.55rem;font-weight:650;line-height:1.25;margin:.2rem 0;word-break:break-word}
 .card .s{font-size:.85rem;color:var(--mut);overflow-wrap:anywhere}
@@ -203,14 +203,14 @@ html{-webkit-text-size-adjust:100%}
 .chip.good{color:var(--good);background:var(--goodbg)}.chip.warn{color:var(--warn);background:var(--warnbg)}
 .chip.bad{color:var(--bad);background:var(--badbg)}.chip.neu{color:var(--neu);background:var(--neubg)}.chip.acc{color:var(--acc);background:var(--accbg)}
 a.chip{text-decoration:none}a.chip:hover{border-color:currentColor}
-.tbl{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:12px}
+.tbl{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 1px 2px rgba(31,35,40,.05)}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
-th,td{padding:.5rem .75rem;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
-th{position:sticky;top:0;background:var(--card);font-size:.78rem;color:var(--mut);text-transform:uppercase;letter-spacing:.04em;text-align:right}
-th:first-child,td:first-child,th.l,td.l{text-align:left}
+th,td{padding:.55rem .8rem;text-align:center;border-bottom:1px solid var(--line);white-space:nowrap}
+th{position:sticky;top:0;background:color-mix(in srgb,var(--bg) 55%,var(--card));font-size:.74rem;color:var(--mut);text-transform:uppercase;letter-spacing:.06em;font-weight:600;text-align:center}
+th:first-child,td:first-child,th.l,td.l{text-align:center}
 tbody tr:last-child td{border-bottom:0}
-tbody tr:hover{background:var(--bg)}
-td.wrapcell{white-space:normal;word-break:break-all;max-width:520px}
+tbody tr:hover{background:color-mix(in srgb,var(--acc) 5%,var(--card))}
+td.wrapcell{white-space:normal;word-break:break-all;max-width:520px;text-align:left}
 .mut{color:var(--mut)}.spark{color:var(--acc);vertical-align:middle}
 input[type=search]{width:100%;max-width:26rem;padding:.5rem .75rem;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);font:inherit}
 input[type=search]:focus,a:focus-visible,summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
