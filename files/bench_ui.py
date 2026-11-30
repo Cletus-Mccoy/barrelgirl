@@ -66,6 +66,28 @@ details>summary{list-style:none}details>summary::-webkit-details-marker{display:
 details>summary::after{content:"Show";float:right;color:var(--mut);font-weight:400;font-size:.85rem}
 details[open]>summary::after{content:"Hide"}
 .kv{display:flex;flex-wrap:wrap;gap:.4rem;margin:.5rem 0 1rem}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--card);margin:.2rem 0 .8rem}
+.seg button{border:0;background:transparent;color:var(--mut);padding:.45rem 1.1rem;font:inherit;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--accbg);color:var(--acc);font-weight:600}
+.ovbar{display:flex;flex-wrap:wrap;gap:.8rem;align-items:center;justify-content:space-between;margin:.2rem 0 .4rem}
+.ovbar input[type=search]{min-width:16rem}
+.cmpx-pick{display:flex;flex-wrap:wrap;gap:.4rem;justify-content:center;margin:.4rem 0 .8rem}
+.cmpx-pick label{border:1px solid var(--line);border-radius:999px;padding:.2rem .75rem;background:var(--card);cursor:pointer;font-size:.88rem;user-select:none}
+.cmpx-pick label.on{background:var(--accbg);border-color:var(--acc);color:var(--acc);font-weight:600}
+.cmpx-pick input{position:absolute;opacity:0;pointer-events:none}
+table.cmpx td.best{background:var(--goodbg);color:var(--good);font-weight:650}
+table.cmpx tr.grp td{background:var(--neubg);color:var(--fg);font-weight:650;font-size:.78rem;text-transform:uppercase;letter-spacing:.05em;text-align:left}
+table.cmpx td.rl{text-align:left;white-space:normal;min-width:13rem}
+table.cmpx td.na{color:var(--mut)}table.cmpx th{white-space:normal;vertical-align:bottom}
+table.cmpx td .sm{display:block;font-size:.72rem;color:var(--mut);font-weight:400}
+.mtabs{display:flex;gap:.2rem;border-bottom:1px solid var(--line);margin:1rem 0;flex-wrap:wrap}
+.mtabs button{border:0;background:transparent;padding:.5rem 1rem;color:var(--mut);cursor:pointer;font:inherit;border-bottom:3px solid transparent}
+.mtabs button[aria-pressed=true]{color:var(--fg);border-bottom-color:var(--acc);font-weight:600}
+.mpane,.ovpane{display:none}.mpane.on,.ovpane.on{display:block}
+.pickcol{width:2rem}.lb input.sel{width:1rem;height:1rem;cursor:pointer}
+.cmpgo{margin:.2rem 0 .8rem;display:flex;gap:.6rem;align-items:center;justify-content:center;flex-wrap:wrap}
+.cmpgo button{border:1px solid var(--acc);background:var(--accbg);color:var(--acc);border-radius:8px;padding:.35rem .9rem;font:inherit;cursor:pointer}
+.cmpgo button[disabled]{opacity:.5;cursor:default}
 @media (max-width:640px){.strip{grid-template-columns:1fr}}
 """
 
@@ -130,7 +152,7 @@ JS = """<script>
   }
 
   function route() {
-    var h = location.hash.replace(/^#\\/?/, '');
+    var h = location.hash.replace(/^#\\/?/, '').split('?')[0];
     var seg = h.split('/'), kind = seg[0], rest = seg.slice(1).join('/');
     var id = null, nav = 'models';
     if (kind === '' ) id = 'v-home';
@@ -138,7 +160,7 @@ JS = """<script>
     else if (kind === 'r') { id = 'v-r-' + rest; nav = 'runs'; }
     else if (kind === 'compare') { id = 'v-compare'; nav = 'compare'; }
     else if (kind === 'runs') { id = 'v-runs'; nav = 'runs'; }
-    else if (kind === 'settings') { id = 'v-settings'; nav = 'settings'; }
+    else if (kind === 'settings') { history.replaceState(null, '', '#/runs'); id = 'v-runs'; nav = 'runs'; }
     else if (kind === 'help') { id = 'v-help'; nav = 'help'; }
     else if (kind === 't' || kind === 'f') {
       if (safePath(rest)) { showFile(rest, kind); return; }
@@ -146,8 +168,85 @@ JS = """<script>
     if (!id || !views[id]) { id = 'v-home'; nav = 'models'; if (kind) { history.replaceState(null, '', '#/'); } }
     setView(id, nav);
   }
-  window.addEventListener('hashchange', route);
+  window.addEventListener('hashchange', function () { route(); initCompare(); });
   route();
+
+  function groupToggle(attr, paneCls, root) {
+    [].forEach.call((root || document).querySelectorAll('[' + attr + ']'), function (bar) {
+      var btns = [].slice.call(bar.querySelectorAll('button'));
+      var scope = bar.parentNode;
+      btns.forEach(function (b) {
+        b.addEventListener('click', function () {
+          btns.forEach(function (x) { x.setAttribute('aria-pressed', x === b ? 'true' : 'false'); });
+          [].forEach.call(scope.querySelectorAll('.' + paneCls), function (p) { p.classList.toggle('on', p.getAttribute('data-pane') === b.getAttribute('data-pane')); });
+        });
+      });
+    });
+  }
+  groupToggle('data-seg', 'ovpane'); groupToggle('data-mtabs', 'mpane');
+
+  var CX = null;
+  function initCompare() {
+    var node = document.getElementById('cmpx-data'); if (!node) return;
+    CX = CX || JSON.parse(node.textContent);
+    var q = (location.hash.split('?')[1] || '').match(/(?:^|&)m=([^&]*)/);
+    var want = q ? decodeURIComponent(q[1]).split(',').filter(function (k) { return CX.models.some(function (m) { return m.key === k; }); }) : null;
+    var pick = document.getElementById('cmpx-pick');
+    if (!pick.children.length) {
+      CX.models.forEach(function (m) {
+        var lab = el('label'), inp = el('input'); inp.type = 'checkbox'; inp.value = m.key;
+        lab.appendChild(inp); lab.appendChild(document.createTextNode(m.title)); pick.appendChild(lab);
+        inp.addEventListener('change', function () { drawCompare(true); });
+      });
+    }
+    var chosen = want && want.length ? want : (CX.chosen || CX.models.slice(0, 4).map(function (m) { return m.key; }));
+    [].forEach.call(pick.querySelectorAll('input'), function (i) { i.checked = chosen.indexOf(i.value) !== -1; });
+    drawCompare(false);
+  }
+  function drawCompare(writeHash) {
+    var pick = document.getElementById('cmpx-pick'), out = document.getElementById('cmpx-out');
+    var keys = [].filter.call(pick.querySelectorAll('input'), function (i) { return i.checked; }).map(function (i) { return i.value; });
+    [].forEach.call(pick.querySelectorAll('label'), function (l) { l.classList.toggle('on', l.firstChild.checked); });
+    if (writeHash) history.replaceState(null, '', '#/compare' + (keys.length ? '?m=' + encodeURIComponent(keys.join(',')) : ''));
+    out.textContent = '';
+    if (keys.length < 1) { out.appendChild(el('div', 'empty', 'Pick at least one model above.')); return; }
+    var models = keys.map(function (k) { return CX.models.filter(function (m) { return m.key === k; })[0]; });
+    var wrap = el('div', 'tbl'), tbl = el('table', 'cmpx'), thead = el('thead'), hr = el('tr');
+    hr.appendChild(el('th', null, 'Measure')); models.forEach(function (m) { hr.appendChild(el('th', null, m.title)); });
+    thead.appendChild(hr); tbl.appendChild(thead);
+    var tb = el('tbody'), lastG = null;
+    CX.rows.forEach(function (r) {
+      var cells = models.map(function (m) { return r.c[m.key] || null; });
+      if (!cells.some(function (c) { return c; })) return;
+      if (r.g !== lastG) { var g = el('tr', 'grp'), gt = el('td', null, r.g); gt.colSpan = models.length + 1; g.appendChild(gt); tb.appendChild(g); lastG = r.g; }
+      var best = null;
+      if (r.b && models.length > 1) {
+        var vals = cells.filter(function (c) { return c && typeof c[0] === 'number'; }).map(function (c) { return c[0]; });
+        if (vals.length > 1) best = r.b === 'high' ? Math.max.apply(null, vals) : Math.min.apply(null, vals);
+      }
+      var tr = el('tr'), lab = el('td', 'rl', r.l); if (r.h) lab.title = r.h; tr.appendChild(lab);
+      cells.forEach(function (c) {
+        var td = el('td', c ? '' : 'na', c ? c[1] : 'not measured');
+        if (c && best !== null && c[0] === best) td.className = 'best';
+        if (c && c[2]) td.appendChild(el('span', 'sm', c[2]));
+        tr.appendChild(td);
+      });
+      tb.appendChild(tr);
+    });
+    tbl.appendChild(tb); wrap.appendChild(tbl); out.appendChild(wrap);
+  }
+  initCompare();
+
+  var go = document.getElementById('cmpgo');
+  var sel = function () { return [].filter.call(document.querySelectorAll('#v-home input.sel'), function (i) { return i.checked; }).map(function (i) { return i.value; }); };
+  if (go) {
+    document.addEventListener('change', function (e) {
+      if (e.target.classList && e.target.classList.contains('sel')) {
+        var n = sel().length; go.disabled = n < 2; go.textContent = n < 2 ? 'Select two or more models to compare' : 'Compare ' + n + ' models';
+      }
+    });
+    go.addEventListener('click', function () { if (sel().length >= 2) location.hash = '#/compare?m=' + encodeURIComponent(sel().join(',')); });
+  }
 
   var cd = document.getElementById('cmp-data');
   if (cd) {
@@ -467,6 +566,59 @@ def metric_cell(cur, best, when, same_run, digits=0, low=False, text=None):
             f'best run {esc(text(best) if text else fmt(best, digits))}</span></td>')
 
 
+def pick_cell(m):
+    return f'<td class="pickcol"><input class="sel" type="checkbox" value="{esc(m.key)}" aria-label="Select {esc(m.title)} for comparison"></td>'
+
+
+def model_cell(h, m):
+    link = f'<a class="mname" href="#/m/{esc(m.key)}">{esc(m.title)}</a>'
+    org = f'<span class="org">{esc(m.org)}</span>' if m.org else ""
+    return f'<td class="l"><div class="mhead">{link}{org}</div><div class="meta">{len(m.runs)} run{"s" if len(m.runs) != 1 else ""}</div></td>'
+
+
+def speed_table(h, models):
+    rows = []
+    for m in models:
+        lp = latest_point(m)
+        cells = [pick_cell(m), model_cell(h, m)]
+        if lp:
+            bp = best_of(m, "peak") or lp
+            same = (bp["dir"], bp["target"]) == (lp["dir"], lp["target"])
+            cells += [metric_cell(lp["single"], bp["single"], lp["when"], same, 1), metric_cell(lp["peak"], bp["peak"], lp["when"], same),
+                      metric_cell(lp["ttft"], bp["ttft"], lp["when"], same, low=True, text=fmt_ms)]
+        else:
+            cells += ['<td class="mut" colspan="3">no GuideLLM sweep</td>']
+        vb = m.vbench[-1] if m.vbench else None
+        for size in ("16k", "120k"):
+            v = vbench_decode(vb, size) if vb else None
+            cells.append(f'<td class="num"><b>{fmt(v)}</b><span class="sm">{esc(vb["when"][:10])}</span></td>' if v is not None else '<td class="mut">n/a</td>')
+        rows.append(f'<tr class="link filterable" data-href="#/m/{esc(m.key)}">{"".join(cells)}</tr>')
+    return ('<div class="tbl lb"><table><thead><tr class="grp"><th></th><th class="l"></th><th colspan="3">GuideLLM sweep</th><th colspan="2" class="gs">Speed suite, decode tok/s</th></tr>'
+            '<tr><th class="pickcol"></th><th class="l">Model</th><th title="Output tokens per second for one request at a time">1 stream tok/s</th>'
+            '<th title="Highest total output tokens per second at any concurrency">Peak tok/s</th><th title="Time to first token, 95th percentile, one request at a time">First token</th>'
+            '<th class="gs" title="One request, 16k prompt, warm prefix">16k prompt</th><th title="One request, 120k prompt, warm prefix">120k prompt</th></tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table></div>')
+
+
+def agents_table(h, models):
+    cols = [(k, v) for k, v in HEAT_AGENTS] + [("chat", SCRIPTED_LABEL)]
+    rows = []
+    for m in models:
+        by = latest_by_agent(m)
+        cells = [pick_cell(m), model_cell(h, m)]
+        for key, _label in cols:
+            st = by.get(key)
+            cells.append(agent_cell(h, st) if st else '<td class="mut">n/a</td>')
+        disc = discovery_fraction(m)
+        cells.append(f'<td class="num"><b>{disc[1]} of {disc[2]}</b></td>' if disc else '<td class="mut">n/a</td>')
+        rows.append(f'<tr class="link filterable" data-href="#/m/{esc(m.key)}">{"".join(cells)}</tr>')
+    heads = "".join(f'<th title="Newest pass and loop rate{"" if k != "chat" else "; scripted episodes against the model alone, no agent in between"}">{esc(v)}</th>' for k, v in cols)
+    return ('<div class="tbl lb"><table><thead><tr><th class="pickcol"></th><th class="l">Model</th>' + heads +
+            '<th title="Tool discovery tasks passed, newest run">Discovery</th></tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table></div>'
+            '<p class="note">Each cell is pass and loop rate of that agent from its newest run. A gap means the agent was not run on that model.</p>')
+
+
 def leaderboard(h, models):
     rows = []
     for m in models:
@@ -599,6 +751,77 @@ def heat_rows(models):
         if vals:
             rows.append((m.title, vals))
     return groups, rows
+
+
+def vbench_ttft(vb, size):
+    """Cold time to first token (seconds) of the single-stream row of one prompt size, or None."""
+    r = vb["rows"].get("single-%s-cold" % size)
+    return r.get("mean_ttft") if r else None
+
+
+def compare_matrix(models):
+    """Everything the Compare table can show, one row per measure and one cell per model: {"models": [...], "rows": [{g, l, b, h, c: {key: [number, text, note]}}]}.
+    b is 'high' or 'low' (which direction is better, used to mark the best cell) or None for plain facts."""
+    rows = []
+
+    def add(group, label, better, getter, hint=""):
+        cells = {}
+        for m in models:
+            got = getter(m)
+            if got is not None and got[0] is not None:
+                cells[m.key] = list(got)
+        if cells:
+            rows.append({"g": group, "l": label, "b": better, "h": hint, "c": cells})
+
+    def gl(field, text, low=False):
+        def get(m):
+            lp = latest_point(m)
+            return (lp[field], text(lp[field]), lp["when"][:10]) if lp and lp[field] is not None else None
+        return get
+
+    add("GuideLLM sweep (synthetic load, newest run)", "1 stream, tok/s per request", "high", gl("single", fmt), "Decode speed of one request at a time")
+    add("GuideLLM sweep (synthetic load, newest run)", "Peak total tok/s", "high", gl("peak", lambda v: fmt(v, 0)), "Highest total output tokens per second at any concurrency")
+    add("GuideLLM sweep (synthetic load, newest run)", "Time to first token p95", "low", gl("ttft", fmt_ms), "One request at a time")
+
+    def vb_decode(size, conc=False):
+        def get(m):
+            if not m.vbench:
+                return None
+            vb = m.vbench[-1]
+            v = vbench_decode(vb, size, conc)
+            return (v, fmt(v), vb["when"][:10]) if v is not None else None
+        return get
+
+    def vb_ttft(size):
+        def get(m):
+            if not m.vbench:
+                return None
+            vb = m.vbench[-1]
+            v = vbench_ttft(vb, size)
+            return (v, f"{v:.1f} s", vb["when"][:10]) if v is not None else None
+        return get
+    for size in CTX_SIZES:
+        add("Speed suite (real prompts of one size, newest run)", f"Decode tok/s, {size} prompt", "high", vb_decode(size), "One request, warm prefix")
+    add("Speed suite (real prompts of one size, newest run)", "8 requests at once, total tok/s, 16k prompt", "high", vb_decode("16k", True))
+    for size in CTX_SIZES:
+        add("Speed suite (real prompts of one size, newest run)", f"First token, cold, {size} prompt", "low", vb_ttft(size), "Nothing cached: the prompt is processed in full")
+
+    for key, label in HEAT_AGENTS + [("chat", SCRIPTED_LABEL)]:
+        def agent(field, key=key):
+            def get(m):
+                st = latest_by_agent(m).get(key)
+                if not st or st[field] is None:
+                    return None
+                return (st[field], f"{st[field]:.0f}%", st["when"][:10])
+            return get
+        add("Agents (newest run of each)", f"{label}: pass rate", "high", agent("avg_pass"))
+        add("Agents (newest run of each)", f"{label}: loop rate", "low", agent("avg_loop"))
+
+    def disc(m):
+        frac = discovery_fraction(m)
+        return (100 * frac[1] / frac[2], f"{frac[1]} of {frac[2]}", "") if frac else None
+    add("Tool discovery", "Tasks passed", "high", disc)
+    return {"models": [{"key": m.key, "title": m.title} for m in models], "rows": rows}
 
 
 def parse_flags(flags):
@@ -775,7 +998,15 @@ def diff_widget(runs, models):
 
 def view_compare(h, models, runs):
     pts = compare_points(models)
-    out = ['<section class="view" id="v-compare">', "<h2>Compare</h2>"]
+    matrix = compare_matrix(models)
+    count = {m["key"]: sum(1 for r in matrix["rows"] if m["key"] in r["c"]) for m in matrix["models"]}
+    matrix["chosen"] = sorted((k for k in count if count[k]), key=lambda k: -count[k])[:4]   # the best documented models are the ones worth comparing first
+    blob = json.dumps(matrix).replace("</", "<\\/")
+    out = ['<section class="view" id="v-compare">', "<h2>Compare models</h2>",
+           '<p class="lead">Pick the models to put side by side. Every measure we have is one row; the best value in a row is green. '
+           'A blank means that model was not measured that way, which is different from a bad result.</p>',
+           '<div class="cmpx-pick" id="cmpx-pick" aria-label="Models to compare"></div><div id="cmpx-out"></div>',
+           f'<script type="application/json" id="cmpx-data">{blob}</script>', '<div style="height:18px"></div>', "<h2>Overview charts</h2>"]
     if pts:
         out.append(charts.chart_card("Speed against agent quality", "One dot per model: single-stream decode speed (x) and the newest agent pass rate "
                                      "(y, mean over the agents that ran). Up and right is better.",
@@ -864,10 +1095,15 @@ def crumbs(*parts):
 
 def view_home(h, models, runs):
     ordered = sorted(models, key=lambda m: max([p["epoch"] for p in m.points] + [s["epoch"] for s in m.setups] + [0]), reverse=True)
-    return ('<section class="view" id="v-home"><p class="lead">Every model that was benchmarked: its newest run next to its best run. '
-            'Click a model for its runs and details. How the numbers are worked out is under <a href="#/help">How to read this</a>.</p>'
-            '<p><input id="filter" type="search" placeholder="Filter models" aria-label="Filter models"></p>'
-            + kpi_strip(h, ordered) + leaderboard(h, ordered) + "</section>")
+    return ('<section class="view" id="v-home"><p class="lead">Every model that was benchmarked, newest result of each. Tick two or more to compare them, '
+            'or open a model for its runs and details. How the numbers are worked out is under <a href="#/help">How to read this</a>.</p>'
+            + kpi_strip(h, ordered) +
+            '<div class="ovbar"><div class="seg" data-seg role="group" aria-label="What to show">'
+            '<button type="button" aria-pressed="true" data-pane="speed">Speed</button><button type="button" aria-pressed="false" data-pane="agents">Agents</button></div>'
+            '<input id="filter" type="search" placeholder="Filter models" aria-label="Filter models"></div>'
+            '<div class="cmpgo"><button type="button" id="cmpgo" disabled>Select two or more models to compare</button></div>'
+            '<div class="ovpane on" data-pane="speed">' + speed_table(h, ordered) + '</div>'
+            '<div class="ovpane" data-pane="agents">' + agents_table(h, ordered) + "</div></section>")
 
 
 def stat_block(h, title, items):
@@ -890,7 +1126,20 @@ def vbench_rows(h, m):
 def view_model(h, m, models=()):
     lp, bp = latest_point(m), best_of(m, "peak")
     out = [f'<section class="view" id="v-m-{esc(m.key)}">', crumbs(("Models", "#/"), (m.title, None)),
-           f"<h2>{esc(m.title)}</h2>", f'<p class="mut">{esc(m.org)}</p>' if m.org else "", paths_chips(h, m)]
+           f"<h2>{esc(m.title)}</h2>", f'<p class="mut">{esc(m.org)}</p>' if m.org else "", paths_chips(h, m),
+           f'<p><a class="chip acc" href="#/compare?m={esc(m.key)}">Compare with other models</a></p>']
+    panes = ["speed"]
+    if m.vbench or scaling_section(list(models) or [m], m):
+        panes.append("scaling")
+    if m.setups:
+        panes.append("agents")
+    panes.append("runs")
+    names = {"speed": "Speed", "scaling": "Scaling and speed suite", "agents": "Agents", "runs": "Runs"}
+    first = "speed" if lp else next((p for p in ("scaling", "agents") if p in panes), "runs")     # open on the first tab that has something in it
+    on = lambda p: "on" if p == first else ""
+    out.append('<div class="mtabs" data-mtabs role="group" aria-label="Sections of this model">'
+               + "".join(f'<button type="button" data-pane="{p}" aria-pressed="{"true" if p == first else "false"}">{names[p]}</button>' for p in panes) + "</div>")
+    out.append(f'<div class="mpane {on("speed")}" data-pane="speed">')
     if lp:
         out.append('<div class="strip">'
                    + stat_block(h, "Latest", [(fmt(lp["peak"], 0), "peak tok/s", lp, vs_best(lp["peak"], bp["peak"])),
@@ -908,15 +1157,19 @@ def view_model(h, m, models=()):
                        f'{esc(p["label"])}</span></summary>' + h.tbl(SCALING_HEAD, scaling_rows(h, p), left=()) + "</details>")
         out.append("<h2>Speed history</h2>")
         out.append(h.tbl(SPEED_HEAD, point_rows(h, m.points), left=(0, 1, 2)))
-    elif not m.vbench:
-        out.append('<div class="empty">No speed results for this model yet.</div>')
-    out.append(scaling_section(list(models) or [m], m))
-    if m.vbench:
-        out.append("<h2>Speed suite</h2><p class=\"mut\">Decode tok/s of one request by prompt size (warm prefix), and the aggregate of 8 requests.</p>")
-        out.append(h.tbl(VB_HEAD, vbench_rows(h, m), left=()))
-    if m.setups:
-        out.append("<h2>Agent setups</h2>")
-        out.append(h.tbl(SETUP_HEAD, setup_rows(h, m.setups), left=(0, 1)))
+    else:
+        out.append('<div class="empty">No GuideLLM sweep for this model yet.</div>')
+    out.append("</div>")
+    if "scaling" in panes:
+        out.append(f'<div class="mpane {on("scaling")}" data-pane="scaling">' + scaling_section(list(models) or [m], m))
+        if m.vbench:
+            out.append("<h2>Speed suite</h2><p class=\"mut\">Decode tok/s of one request by prompt size (warm prefix), and the aggregate of 8 requests.</p>")
+            out.append(h.tbl(VB_HEAD, vbench_rows(h, m), left=()))
+        out.append("</div>")
+    if "agents" in panes:
+        out.append(f'<div class="mpane {on("agents")}" data-pane="agents"><h2>Agent setups</h2>' + h.tbl(SETUP_HEAD, setup_rows(h, m.setups), left=(0, 1)) + "</div>")
+    run_rows = [[esc(r["when"]), run_link(h, r)] for r in sorted(m.runs.values(), key=lambda r: r["epoch"], reverse=True)]
+    out.append(f'<div class="mpane {on("runs")}" data-pane="runs"><h2>Runs that measured this model</h2>' + h.tbl(["When", "Run"], run_rows, left=(0, 1)) + "</div>")
     out.append("</section>")
     return "".join(out)
 
@@ -967,18 +1220,19 @@ def view_runs(h, runs, models):
                      (h.chip("speed", "acc") if r["rows"] else "") + " " + (h.chip("agents", "good") if r.get("agents") else ""),
                      ms, h.chip("settings", "neu") if r["meta"].get("settings") else ""])
     return ('<section class="view" id="v-runs">' + crumbs(("Models", "#/"), ("Runs", None)) + "<h2>All runs</h2>"
-            + h.tbl(["When", "Label", "Kind", "Models", "Settings"], rows, left=(0, 1, 2, 3)) + "</section>")
+            + h.tbl(["When", "Label", "Kind", "Models", "Settings"], rows, left=(0, 1, 2, 3)) + settings_block(h, runs) + "</section>")
 
 
-def view_settings(h, runs):
+def settings_block(h, runs):
+    """What changed between the two newest runs, and every captured setting of the newest one (folded into the Runs view)."""
     have = [r for r in runs if r["meta"].get("settings")]
-    out = ['<section class="view" id="v-settings">', crumbs(("Models", "#/"), ("Settings", None))]
+    out = ["<h2>What changed between the two newest runs</h2>"]
     if not have:
-        out.append('<div class="empty">No settings captured yet.</div></section>')
+        out.append('<div class="empty">No settings captured yet.</div>')
         return "".join(out)
     changes, old, new = h.settings_changes(runs)
     if old is not None:
-        out.append(f'<h2>Changed between {run_link(h, old, old["when"])} and {run_link(h, new, new["when"])}</h2>')
+        out.append(f'<p class="mut">Between {run_link(h, old, old["when"])} and {run_link(h, new, new["when"])}.</p>')
         if changes:
             out.append(h.tbl(["Setting", "Before", "After"], [[esc(k), esc(a), esc(b)] for k, a, b in changes], left=(0, 1, 2)))
         else:
@@ -986,7 +1240,7 @@ def view_settings(h, runs):
     flat = h.flatten(have[-1]["meta"]["settings"])
     out.append(f'<details><summary>All settings captured for {esc(have[-1]["when"])} ({len(flat)})</summary>'
                + h.tbl(["Setting", "Value"], [[esc(k), f'<span class="wrapcell">{esc(v)}</span>'] for k, v in sorted(flat.items())],
-                       left=(0, 1)) + "</details></section>")
+                       left=(0, 1)) + "</details>")
     return "".join(out)
 
 
@@ -1006,7 +1260,10 @@ come from that one run, so they belong together; its date links to it.</div></di
 <div class="card"><h3>TTFT p95</h3><div class="s">95th percentile time to first token at the lowest concurrency.</div></div>
 <div class="card"><h3>Agent pass and loop</h3><div class="s">Per setup, the average of the native tool-calling and JSON styles. The best setup has the highest pass,
 then the lowest loop. Runs that failed on the API are left out.</div></div>
-<div class="card"><h3>Compare tab</h3><div class="s">Speed against agent quality, one dot per model, with the efficient frontier (nothing is both faster and better than a model on it).
+<div class="card"><h3>Overview</h3><div class="s">Speed or Agents, one row per model with its newest result. Tick two or more models and press Compare to open them side by side.</div></div>
+<div class="card"><h3>Compare table</h3><div class="s">Pick any models; every measure we have is one row (GuideLLM sweep, speed suite by prompt size, agents, discovery) and the best value of a row is green.
+"Not measured" means that model has no result of that kind, not a bad one. The date under a number is the run it came from. Suites are never mixed in one row, because GuideLLM and the speed suite do not measure the same thing.</div></div>
+<div class="card"><h3>Compare tab charts</h3><div class="s">Speed against agent quality, one dot per model, with the efficient frontier (nothing is both faster and better than a model on it).
 A hollow marker means no agent runs yet. The heatmap shows pass rates per agent and episode; discovery is tasks passed of all. Below, pick any two runs to see which settings differ.</div></div>
 <div class="card"><h3>Scaling charts</h3><div class="s">On a model page: throughput by concurrency (GuideLLM rows; a speed-suite run only has the single stream and the 8-request aggregate, drawn dashed)
 and decode speed by prompt length (<code>vbench*.json</code> in a run directory).</div></div>
@@ -1034,7 +1291,7 @@ def render(runs, h):
            f'<span>{len(models)} models</span><span>{len(runs)} runs ({len(bench)} speed, {n_agent} agent)</span>'
            f'<span>latest {esc(runs[-1]["when"])}{" · " + esc(runs[-1]["label"]) if runs[-1]["label"] else ""}</span></div>'
            '<nav class="tabs" aria-label="Sections"><a href="#/" data-nav="models">Models</a><a href="#/compare" data-nav="compare">Compare</a><a href="#/runs" data-nav="runs">Runs</a>'
-           '<a href="#/settings" data-nav="settings">Settings</a><a href="#/help" data-nav="help">How to read this</a></nav></div></header>')
+           '<a href="#/help" data-nav="help">How to read this</a></nav></div></header>')
     views = [view_home(h, models, runs)]
     views.append(view_compare(h, models, runs))
     views.extend(view_model(h, m, models) for m in models)
@@ -1043,5 +1300,5 @@ def render(runs, h):
         setups = [s for m in ms for s in m.setups if s["run"]["dir"] == run["dir"]]
         points = [(m, p) for m in ms for p in m.points if p["dir"] == run["dir"]]
         views.append(view_run(h, run, ms, setups, points))
-    views.extend([view_runs(h, runs, models), view_settings(h, runs), view_help(), '<section class="view" id="v-dyn"></section>'])
+    views.extend([view_runs(h, runs, models), view_help(), '<section class="view" id="v-dyn"></section>'])
     return head + top + '<main class="wrap">' + "".join(views) + "</main>" + JS + "</body></html>"
