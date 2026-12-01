@@ -56,9 +56,16 @@ def load_runs(root):
             except ValueError:
                 pass
         rows, agents = [], []
-        extras = {"vbench": [], "sidecars": [], "discovery": []}   # files written by the speed suite and the discovery bench, not GuideLLM reports
+        extras = {"vbench": [], "sidecars": [], "discovery": [], "ladder": []}   # files written by the speed suite, the discovery bench and the context ladder, not GuideLLM reports
+        stack = None   # stack.json: the gateway, engine and agent settings the run used (absent in older runs)
         for f in sorted(d.glob("*.json")):
             if f.name == "meta.json":
+                continue
+            if f.name == "stack.json":
+                try:
+                    stack = json.loads(f.read_text())
+                except (ValueError, OSError):
+                    pass
                 continue
             if f.name.endswith(".agents.json"):
                 try:
@@ -67,7 +74,7 @@ def load_runs(root):
                     pass
                 continue
             kind = ("sidecars" if f.name.endswith(".meta.json") else "vbench" if f.name.startswith("vbench")
-                    else "discovery" if f.name.startswith("discovery") else "")
+                    else "discovery" if f.name.startswith("discovery") else "ladder" if f.name.startswith("ladder-") else "")
             if kind:
                 try:
                     extras[kind].append(json.loads(f.read_text()))
@@ -78,12 +85,12 @@ def load_runs(root):
                 rows.extend(rows_for(f))
             except (ValueError, OSError):
                 continue
-        if not rows and not agents and not extras["vbench"] and not extras["discovery"]:
+        if not rows and not agents and not extras["vbench"] and not extras["discovery"] and not extras["ladder"]:
             continue
         epoch = run_epoch(d.name, meta)
         stamp = datetime.fromtimestamp(epoch, project_tz()).strftime("%Y-%m-%d %H:%M")
-        runs.append({"dir": d.name, "when": stamp, "epoch": epoch, "label": m.group(3) or "", "meta": meta, "rows": rows,
-                     "agents": agents, **extras})
+        runs.append({"dir": d.name, "path": str(d), "when": stamp, "epoch": epoch, "label": m.group(3) or "", "meta": meta, "rows": rows,
+                     "agents": agents, "stack": stack if isinstance(stack, dict) else None, **extras})
     return runs
 
 

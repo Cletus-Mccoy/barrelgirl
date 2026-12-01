@@ -18,6 +18,7 @@ import re
 from collections import OrderedDict
 
 import bench_charts as charts
+import bench_ladder as lad
 
 esc = html.escape
 
@@ -159,6 +160,8 @@ JS = """<script>
     else if (kind === 'm') { id = 'v-m-' + rest; nav = 'models'; }
     else if (kind === 'r') { id = 'v-r-' + rest; nav = 'runs'; }
     else if (kind === 'compare') { id = 'v-compare'; nav = 'compare'; }
+    else if (kind === 'ladder') { id = 'v-ladder'; nav = 'ladder'; }
+    else if (kind === 'coverage') { id = 'v-coverage'; nav = 'coverage'; }
     else if (kind === 'runs') { id = 'v-runs'; nav = 'runs'; }
     else if (kind === 'settings') { history.replaceState(null, '', '#/runs'); id = 'v-runs'; nav = 'runs'; }
     else if (kind === 'help') { id = 'v-help'; nav = 'help'; }
@@ -367,6 +370,7 @@ class Model:
         self.points = []   # one per (run, target): speed summary
         self.setups = []   # agent setups
         self.vbench = []   # speed-suite runs (vbench*.json in a run directory): decode speed by prompt size
+        self.ladders = []  # context-ladder runs (ladder-*.json): tool choice and argument validity by context size
         self.runs = OrderedDict()
 
     def note_name(self, name):
@@ -444,7 +448,17 @@ def build_models(runs, h):
                              "rows": {r["name"]: r for r in vb.get("results", []) if "name" in r}, "thinking": vb.get("thinking_requested", ""),
                              "sidecar": side})
             m.runs[run["dir"]] = run
+    for run in runs:
+        for ld in run.get("ladder", []):
+            name = ld.get("model") or engine_served(run, runs)[0]
+            if not name:
+                continue
+            real, _ = resolve_model(run, runs, name, name)
+            m = get(real)
+            m.ladders.append({"run": run, "dir": run["dir"], "when": run["when"], "epoch": run["epoch"], "label": run["label"], "data": ld})
+            m.runs[run["dir"]] = run
     for m in models.values():
+        m.ladders.sort(key=lambda v: v["epoch"])
         m.points.sort(key=lambda p: p["epoch"])
         m.setups.sort(key=lambda s: s["epoch"])
         m.vbench.sort(key=lambda v: v["epoch"])
@@ -535,7 +549,7 @@ def agent_cells(h, m, best=False, cls=""):
     if not by:
         return f'<td class="{cls} mut">no agent runs</td>'.replace('class=" ', 'class="')
     lines = "".join(f'<div class="ag{"" if a in AGENT_LABEL else " scripted"}" title="{esc(st["when"][:10])} · {esc(st["label"])}{"" if a in AGENT_LABEL else " · scripted episodes against the model alone, no agent"}"><span class="agname">{esc(AGENT_LABEL.get(a, SCRIPTED_LABEL))}</span> '
-                    f'{h.pass_chip(st["avg_pass"])} {h.loop_chip(st["avg_loop"])}</div>' for a, st in sorted(by.items()))
+                    f'{h.pass_chip(st["avg_pass"])} {h.loop_chip(st["avg_loop"])} {lad.empty_note(h, st)}</div>' for a, st in sorted(by.items()))
     return f'<td class="{cls}">{lines}</td>'
 
 
@@ -689,6 +703,15 @@ def model_speed(m):
             sp = (v, "speed suite " + vb["when"][:10], vb["epoch"])
     best = max((x for x in (gl, sp) if x), key=lambda x: x[2], default=None)
     return (best[0], best[1]) if best else (None, "")
+
+
+def entity_speed(e):
+    """Single-stream speed of a model recipe variant: its own speed runs, else the model's (the effort default does not change decode speed)."""
+    x, src = model_speed(lad.sub_model(e["model"], e["variant"], e["tags"]))
+    if x is None and e["variant"]:
+        x, src = model_speed(e["model"])
+        src += ", of the standard recipe"
+    return x, src
 
 
 def agent_mean(m):
@@ -1008,11 +1031,7 @@ def view_compare(h, models, runs):
            '<div class="cmpx-pick" id="cmpx-pick" aria-label="Models to compare"></div><div id="cmpx-out"></div>',
            f'<script type="application/json" id="cmpx-data">{blob}</script>', '<div style="height:18px"></div>', "<h2>Overview charts</h2>"]
     if pts:
-        out.append(charts.chart_card("Speed against agent quality", "One dot per model: single-stream decode speed (x) and the newest agent pass rate "
-                                     "(y, mean over the agents that ran). Up and right is better.",
-                                     charts.scatter_svg(pts, "Single-stream decode speed (tok/s)", "Agent pass rate (mean of agents)"),
-                                     charts.legend([("model", 0, "solid"), ("efficient frontier", 5, "dash"), ("no agent data yet (on the axis)", 5, "hollow")]),
-                                     note="Speed is the newest GuideLLM or speed-suite measurement; hover a dot for its source."))
+        out.append(lad.compare_chart_block(h, lad.entities(models), entity_speed))
     groups, rows = heat_rows(models)
     if rows:
         out.append('<div style="height:12px"></div>' + charts.chart_card("Where each model passes and fails", "Pass rate per agent and episode (newest run of each); "
@@ -1068,8 +1087,8 @@ def episode_details(h, st):
     for (episode, proto), rs in sorted(by.items()):
         valid = [r for r in rs if not r.get("api_error")]
         n = len(valid) or 1
-        chips = "".join(h.chip(f'#{r["repeat"]}', h.OUTCOME_KIND.get(r["outcome"], "neu"),
-                               f'{r["outcome"]}, {r["steps"]} steps, {r["completion_tokens"]} out tokens',
+        chips = "".join(h.chip(f'#{r["repeat"]}', "warn" if lad.is_empty_run(st["run"], st["stem"], r) else h.OUTCOME_KIND.get(r["outcome"], "neu"),
+                               ("no reply text (agent completed empty), " if lad.is_empty_run(st["run"], st["stem"], r) else "") + f'{r["outcome"]}, {r["steps"]} steps, {r["completion_tokens"]} out tokens',
                                f'#/t/{st["run"]["dir"]}/transcripts/{st["stem"]}/{proto}-{episode}-{r["repeat"]}.json')
                         for r in sorted(rs, key=lambda r: r["repeat"]))
         body.append([esc(episode), esc(proto),
@@ -1077,10 +1096,11 @@ def episode_details(h, st):
                      h.loop_chip(100 * sum(1 for r in valid if r["looped"]) / n if valid else None),
                      f'{sum(r["steps"] for r in valid) / n:.1f}' if valid else "",
                      f'{sum(r["completion_tokens"] for r in valid) / n:.0f}' if valid else "",
+                     "n/a" if lad.bad_args_mean(valid) is None else f'{lad.bad_args_mean(valid):.1f}',
                      f'<span class="reps">{chips}</span>'])
     return (f'<details><summary>{esc(str(st["model"]))} <span class="mut">· {esc(st["target"])} · thinking {esc(str(st["thinking"]))}'
             f' · guard {esc(str(st["guard"]))}</span></summary>'
-            + h.tbl(["Episode", "Style", "Pass", "Loop", "Steps", "Out tok/run", "Repeats (open a transcript)"], body, left=(0, 1, 6))
+            + h.tbl(["Episode", "Style", "Pass", "Loop", "Steps", "Out tok/run", "Bad args/run", "Repeats (open a transcript)"], body, left=(0, 1, 7))
             + "</details>")
 
 
@@ -1126,7 +1146,7 @@ def vbench_rows(h, m):
 def view_model(h, m, models=()):
     lp, bp = latest_point(m), best_of(m, "peak")
     out = [f'<section class="view" id="v-m-{esc(m.key)}">', crumbs(("Models", "#/"), (m.title, None)),
-           f"<h2>{esc(m.title)}</h2>", f'<p class="mut">{esc(m.org)}</p>' if m.org else "", paths_chips(h, m),
+           f"<h2>{esc(m.title)}</h2>", f'<p class="mut">{esc(m.org)}</p>' if m.org else "", paths_chips(h, m), f'<p>{lad.model_stack_chip(h, m)}</p>',
            f'<p><a class="chip acc" href="#/compare?m={esc(m.key)}">Compare with other models</a></p>']
     panes = ["speed"]
     if m.vbench or scaling_section(list(models) or [m], m):
@@ -1178,7 +1198,7 @@ def view_run(h, run, models_of_run, setups_of_run, points_of_run):
     d = run["dir"]
     out = [f'<section class="view" id="v-r-{esc(d)}">', crumbs(("Runs", "#/runs"), (run["label"] or d, None)),
            f'<h2>{esc(run["label"] or d)} <span class="mut">· {esc(run["when"])}</span></h2>']
-    kinds = (h.chip("speed", "acc") if run["rows"] else "") + " " + (h.chip("agents", "good") if run.get("agents") else "")
+    kinds = (h.chip("speed", "acc") if run["rows"] else "") + " " + (h.chip("agents", "good") if run.get("agents") else "") + " " + (h.chip("ladder", "acc", "Context ladder", "#/ladder") if run.get("ladder") else "") + " " + lad.stack_chip(h, run)
     chips = " ".join(h.chip(m.title, "neu", "Open the model", f"#/m/{m.key}") for m in models_of_run)
     out.append(f'<div class="kv">{kinds} {chips}</div>')
     facts = run_facts(run)
@@ -1217,10 +1237,10 @@ def view_runs(h, runs, models):
     for r in reversed(runs):
         ms = " ".join(h.chip(m.title, "neu", "", f"#/m/{m.key}") for m in kind_models.get(r["dir"], []))
         rows.append([run_link(h, r, r["when"]), esc(r["label"]),
-                     (h.chip("speed", "acc") if r["rows"] else "") + " " + (h.chip("agents", "good") if r.get("agents") else ""),
-                     ms, h.chip("settings", "neu") if r["meta"].get("settings") else ""])
+                     (h.chip("speed", "acc") if r["rows"] else "") + " " + (h.chip("agents", "good") if r.get("agents") else "") + " " + (h.chip("ladder", "acc") if r.get("ladder") else ""),
+                     ms, h.chip("settings", "neu") if r["meta"].get("settings") else "", lad.stack_chip(h, r)])
     return ('<section class="view" id="v-runs">' + crumbs(("Models", "#/"), ("Runs", None)) + "<h2>All runs</h2>"
-            + h.tbl(["When", "Label", "Kind", "Models", "Settings"], rows, left=(0, 1, 2, 3)) + settings_block(h, runs) + "</section>")
+            + h.tbl(["When", "Label", "Kind", "Models", "Settings", "Stack"], rows, left=(0, 1, 2, 3)) + settings_block(h, runs) + "</section>")
 
 
 def settings_block(h, runs):
@@ -1267,7 +1287,7 @@ then the lowest loop. Runs that failed on the API are left out.</div></div>
 A hollow marker means no agent runs yet. The heatmap shows pass rates per agent and episode; discovery is tasks passed of all. Below, pick any two runs to see which settings differ.</div></div>
 <div class="card"><h3>Scaling charts</h3><div class="s">On a model page: throughput by concurrency (GuideLLM rows; a speed-suite run only has the single stream and the 8-request aggregate, drawn dashed)
 and decode speed by prompt length (<code>vbench*.json</code> in a run directory).</div></div>
-<div class="card"><h3>best / -12%</h3><div class="s">Compares the latest number with the best one. Runs differ in context size, engine settings and
+""" + lad.ladder_help() + """<div class="card"><h3>best / -12%</h3><div class="s">Compares the latest number with the best one. Runs differ in context size, engine settings and
 prompt shape, so open the run to see what it measured.</div></div>
 </div>
 <h2>Run it</h2><div class="grid"><div class="card"><h3>Speed sweep</h3><div class="s">Synthetic load through the gateway: tokens per second, time to first token.</div>
@@ -1281,19 +1301,24 @@ prompt shape, so open the run to see what it measured.</div></div>
 def render(runs, h):
     head = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230969da'/%3E%3Cpath d='M7 24V15m6 9V9m6 15v-7m6 7V12' stroke='white' stroke-width='3.5' stroke-linecap='round' fill='none'/%3E%3C/svg%3E"><title>LLM benchmarks</title>
-<style>{h.PAGE_CSS}{CSS_EXTRA}{charts.CHART_CSS}</style></head><body>"""
+<style>{h.PAGE_CSS}{CSS_EXTRA}{charts.CHART_CSS}{lad.LADDER_CSS}</style></head><body>"""
     if not runs:
         return head + '<main class="wrap"><h1>LLM benchmarks</h1><div class="empty">No benchmark runs yet.</div></main></body></html>'
+    lad.configure(runs)
     models = sorted(build_models(runs, h).values(), key=lambda m: m.title.lower())
+    ents = lad.entities(models)
     bench = [r for r in runs if r["rows"]]
     n_agent = sum(1 for r in runs if r.get("agents"))
+    n_ladder = sum(1 for r in runs if r.get("ladder"))
     top = (f'<header class="top"><div class="wrap"><div class="brand"><h1><a href="#/">LLM benchmarks</a></h1></div><div class="sub">'
-           f'<span>{len(models)} models</span><span>{len(runs)} runs ({len(bench)} speed, {n_agent} agent)</span>'
+           f'<span>{len(models)} models</span><span>{len(runs)} runs ({len(bench)} speed, {n_agent} agent, {n_ladder} ladder)</span>'
            f'<span>latest {esc(runs[-1]["when"])}{" · " + esc(runs[-1]["label"]) if runs[-1]["label"] else ""}</span></div>'
-           '<nav class="tabs" aria-label="Sections"><a href="#/" data-nav="models">Models</a><a href="#/compare" data-nav="compare">Compare</a><a href="#/runs" data-nav="runs">Runs</a>'
+           '<nav class="tabs" aria-label="Sections"><a href="#/" data-nav="models">Models</a><a href="#/compare" data-nav="compare">Compare</a><a href="#/ladder" data-nav="ladder">Ladder</a><a href="#/coverage" data-nav="coverage">Coverage</a><a href="#/runs" data-nav="runs">Runs</a>'
            '<a href="#/help" data-nav="help">How to read this</a></nav></div></header>')
     views = [view_home(h, models, runs)]
     views.append(view_compare(h, models, runs))
+    views.append(lad.view_ladder(h, ents))
+    views.append(lad.view_coverage(h, ents))
     views.extend(view_model(h, m, models) for m in models)
     for run in reversed(runs):
         ms = [m for m in models if run["dir"] in m.runs]
