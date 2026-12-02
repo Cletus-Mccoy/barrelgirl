@@ -14,8 +14,8 @@ Old runs stay readable: a file that is missing is shown as unknown, never as an 
 | `*.agents.json` + `transcripts/<target>__<agent>/<protocol>-<episode>-<n>.json` | `a2a_episodes.py`, `agent_episodes.py` | agent episodes |
 | `discovery-*.json` | `a2a_discovery.py` | discovery tasks |
 | `manifest.json` | `recipe_swap.py` | recipe, image, version, drift |
-| `ladder-<label>.json` | `ladder.py` | context ladder (new) |
-| `stack.json` | the bench pipeline (new) | stack snapshot (new) |
+| `ladder-<label>.json` | `ladder.py` | context ladder |
+| `stack.json` | `stamp.py` (engine host) with `stack_gateway.py` (gateway host) | stack snapshot |
 | `STANDARD-STACK.json` in the results root (optional) | owner | which stack hash is the standard |
 
 ## ladder-<label>.json
@@ -57,8 +57,42 @@ is the standard; a longer id that starts with it is labelled by the difference (
 ## Agent run records (optional fields)
 
 * `bad_args` (int, per run): tool calls with a missing or invalid argument. Shown as bad args per run, `n/a` when absent.
-* An A2A task that completes with no reply text: the page reads `transcripts/<target>__<agent>/a2a-<episode>-<n>.json`; an empty `final`
-  on a `gave_up` run with 0 steps is labelled "no reply text (agent completed empty)". Scoring is not changed: it still counts as not passed.
+* `final_source` (str, per A2A run, card 1114): where the final text came from: `history`, `artifacts`, `message` (a plain Message reply),
+  `status_message` (the answer sits in `status.message`), `status_message_placeholder` or `none`. `no_trace` (bool): no trace events were
+  found for the episode (no trace file, as for OpenClaw), so `steps` is 0 because it was not measured, not because the agent did nothing.
+  The page shows such runs as "no trace" instead of "0 steps".
+* An A2A task that completes with no reply text: OpenClaw ends some turns with a completed task whose only text is the placeholder
+  "Agent completed without reply text". The harness records it as `final_source: status_message_placeholder` and keeps it as the transcript
+  `final`, but scores it as empty text. The page labels a `gave_up` run with that source (older runs: an empty `final` and 0 steps) as
+  "no reply text (agent completed empty)". Scoring is not changed: it still counts as not passed.
+
+## Running the context ladder and stamping a run (card 1114)
+
+The ladder runs on the engine host against the engine directly, after a recipe swap. `ladder.py`, `stamp.py` and `waitrun.sh` are installed in
+`/usr/local/sbin` by the vllm role; `stack_gateway.py` is installed in the llm-bench composite directory on the gateway host.
+
+1. On the gateway host: `python3 stack_gateway.py --out /tmp/stack-gw.json`, copy the file to the engine host as `/root/stack-gw.json` (once per
+   gateway config change; it holds the effective sampling of the `chat` route, a config hash and agent image ids).
+2. Swap the model with `recipe_swap.py <recipe> --label <label> --hold` (add `--no-bench` when speed rows already exist).
+3. Stamp: `stamp.py <label> /root/bench-results/<label>-ladder` copies manifest and recipe and writes `stack.json`; it prints whether the stack
+   is comparable (same hash as the standard) or not (for example a low reasoning effort variant).
+4. Run: `waitrun.sh 25 ladder.py <label> /root/bench-results/<label>-ladder/ladder-<label>.json --model <gateway alias> --real-model <real name>`.
+   `--model` is the alias agents use (`Inferact/Qwen3.8-27B-NVFP4`, which the gateway recipes list in `served_names`); `--real-model` is what the
+   result file and the page show. Rungs above the model context are skipped with `--max-ctx <max-model-len>`.
+5. Copy the folder to the results root as `<YYYYMMDD>-<HHMMSS>-<label>-ladder` (`manifest.json`, `stack.json`, `ladder-<label>.json`).
+
+`waitrun.sh` exists because `vbench2.py` and `ladder.py` refuse a busy engine and real users keep it busy; it starts the command after two
+minutes of idle. A held swap (`--hold`) gives up after 3 hours and restores production by itself: start every measurement inside that time.
+
+The ladder is one tool call after a schema lookup (the deferred-tools pattern of the gateway) on top of a padded multi-turn history; it does not
+measure long multi-step sessions. Agent runs through the gateway (`a2a_episodes.py`) share the engine with real users: their outcomes count, their
+timings are not exclusive.
+
+## The standard stack
+
+A run is comparable when its `stack_hash` equals the `standard_hash`: gateway sampling of the repo (temperature 0.6, top_p 0.95, top_k 20,
+max_tokens 32768, `reasoning_effort` dropped), the `loop_breaker` guard, and no default chat template kwargs on the engine. `stamp.py` and
+`stack_gateway.py` hold these constants; change them together with `vars/model_config.yml`.
 
 ## The total agent score (Compare tab)
 

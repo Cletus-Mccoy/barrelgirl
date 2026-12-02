@@ -133,7 +133,7 @@ JS = """<script>
       dyn.appendChild(el('h2', null, (res.episode || 'episode') + ' \\u00b7 ' + (res.protocol || '') + ' #' + (res.repeat || '')));
       var kv = el('div', 'kv');
       [['outcome', res.outcome], ['steps', res.steps], ['max same call', res.max_same_call], ['stuck streak', res.stuck_streak],
-       ['format errors', res.format_errors], ['out tokens', res.completion_tokens], ['seconds', res.seconds]].forEach(function (p) {
+       ['format errors', res.format_errors], ['out tokens', res.completion_tokens], ['seconds', res.seconds], ['final from', res.final_source], ['trace', res.no_trace ? 'none (steps not measured)' : undefined]].forEach(function (p) {
         if (p[1] !== undefined && p[1] !== null && p[1] !== '') kv.appendChild(el('span', 'chip neu', p[0] + ': ' + p[1]));
       });
       dyn.appendChild(kv);
@@ -1088,13 +1088,13 @@ def episode_details(h, st):
         valid = [r for r in rs if not r.get("api_error")]
         n = len(valid) or 1
         chips = "".join(h.chip(f'#{r["repeat"]}', "warn" if lad.is_empty_run(st["run"], st["stem"], r) else h.OUTCOME_KIND.get(r["outcome"], "neu"),
-                               ("no reply text (agent completed empty), " if lad.is_empty_run(st["run"], st["stem"], r) else "") + f'{r["outcome"]}, {r["steps"]} steps, {r["completion_tokens"]} out tokens',
+                               ("no reply text (agent completed empty), " if lad.is_empty_run(st["run"], st["stem"], r) else "") + f'{r["outcome"]}, ' + ("no trace" if r.get("no_trace") else f'{r["steps"]} steps') + f', {r["completion_tokens"]} out tokens',
                                f'#/t/{st["run"]["dir"]}/transcripts/{st["stem"]}/{proto}-{episode}-{r["repeat"]}.json')
                         for r in sorted(rs, key=lambda r: r["repeat"]))
         body.append([esc(episode), esc(proto),
                      h.pass_chip(100 * sum(1 for r in valid if r["passed"]) / n if valid else None),
                      h.loop_chip(100 * sum(1 for r in valid if r["looped"]) / n if valid else None),
-                     f'{sum(r["steps"] for r in valid) / n:.1f}' if valid else "",
+                     ("no trace" if valid and all(r.get("no_trace") for r in valid) else f'{sum(r["steps"] for r in valid if not r.get("no_trace")) / (sum(1 for r in valid if not r.get("no_trace")) or 1):.1f}') if valid else "",
                      f'{sum(r["completion_tokens"] for r in valid) / n:.0f}' if valid else "",
                      "n/a" if lad.bad_args_mean(valid) is None else f'{lad.bad_args_mean(valid):.1f}',
                      f'<span class="reps">{chips}</span>'])

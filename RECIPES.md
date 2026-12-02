@@ -12,3 +12,14 @@ One file per way a model is served for benchmarking. Recipes are the source of t
 
 `files/bench_recipe.py` validates recipes (`validate`), prints the launch command (`docker-run`) and writes `manifest.json` and `recipe.json` into a result directory (`stamp`).
 The manifest records the recipe id and hash, the git commit, the live facts, and any drift between them. A run with drift is marked not clean.
+
+## Variants (card 1114)
+
+A variant is a separate recipe file whose id extends the base id; the bench page shows it as its own line, labelled by the difference.
+
+- `<base>-gw`: the base recipe plus the gateway alias `Inferact/Qwen3.8-27B-NVFP4` in `serve.served_names`. Agents and the gateway chat route ask the
+  engine for that name, so a model that does not serve it fails every agent request (HTTP 404). Use it for any agent benchmark of a model other than the production one.
+  Keep the real model name first: results and labels use `served_names[0]`.
+- `<base>-gw65k`: a gateway variant with `--max-model-len=65536`. The gateway chat route asks for `max_tokens` 32768, so a 32k context rejects every agent request (HTTP 400 at 0 steps).
+- `<base>-low`: the base recipe plus `--default-chat-template-kwargs={"reasoning_effort": "low"}` (a default only; a request can still set its own). Its stack hash differs from the standard,
+  so it is shown as not comparable on purpose.

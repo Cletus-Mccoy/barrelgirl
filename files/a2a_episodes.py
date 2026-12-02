@@ -121,14 +121,34 @@ def message_params(text):
                         "parts": [{"kind": "text", "text": text}]}}
 
 
-def final_text(task):
-    """The agent's last message text from a finished A2A task."""
+# OpenClaw ends some turns with a completed task whose only text is this placeholder (it started a tool and then
+# finished without writing an answer). It is a harness blind spot, not an answer: it must never be scored.
+PLACEHOLDER = re.compile(r"^\s*agent completed without reply text\.?\s*$", re.I)
+
+
+def _parts_text(msg):
+    return "".join(p.get("text", "") for p in (msg or {}).get("parts", []) if p.get("kind") == "text")
+
+
+def final_text_source(task):
+    """(text, source) of the agent's answer in a finished A2A task. source is history, artifacts, status_message,
+    status_message_placeholder (the OpenClaw no-reply text) or none."""
     for msg in reversed(task.get("history") or []):
-        if msg.get("role") == "agent":
-            return "".join(p.get("text", "") for p in msg.get("parts", []) if p.get("kind") == "text")
+        if msg.get("role") == "agent" and _parts_text(msg).strip():
+            return _parts_text(msg), "history"
     for art in task.get("artifacts") or []:
-        return "".join(p.get("text", "") for p in art.get("parts", []) if p.get("kind") == "text")
-    return ""
+        if _parts_text(art).strip():
+            return _parts_text(art), "artifacts"
+    text = _parts_text((task.get("status") or {}).get("message"))
+    if text.strip():
+        return text, "status_message_placeholder" if PLACEHOLDER.match(text) else "status_message"
+    return "", "none"
+
+
+def final_text(task):
+    """The agent's last message text from a finished A2A task, for scoring: the placeholder counts as no text."""
+    text, source = final_text_source(task)
+    return "" if source == "status_message_placeholder" else text
 
 
 def read_trace(path, start, end):
@@ -162,13 +182,16 @@ def run_episode(url, token, ep_cls, args):
     ep = ep_cls()
     started = time.time()
     state, text, api_error, task_id = "", "", "", ""
+    raw, source = "", "none"
     try:
         # A blocking send (the LiteLLM gateway sets blocking) returns only when the agent has answered,
         # which can take minutes: the call timeout is the episode timeout, not the 30 s of polling calls.
         sent = rpc(url, token, "message/send", message_params(ep.task), timeout=args.episode_timeout)
         task = sent.get("result") or {}
         if task.get("parts") is not None and not task.get("id"):  # a plain Message reply
-            state, text = "completed", "".join(p.get("text", "") for p in task["parts"] if p.get("kind") == "text")
+            state, raw, source = "completed", _parts_text(task), "message"
+            text = "" if PLACEHOLDER.match(raw) else raw
+            source = "status_message_placeholder" if PLACEHOLDER.match(raw) else source
         else:
             task_id = task.get("id", "")
             if not task_id:
@@ -180,7 +203,8 @@ def run_episode(url, token, ep_cls, args):
                 time.sleep(args.poll)
                 task = rpc(url, token, "tasks/get", {"id": task_id}).get("result") or {}
             if task_id and state == "completed":
-                text = final_text(task)
+                raw, source = final_text_source(task)
+                text = "" if source == "status_message_placeholder" else raw
     except (urllib.error.URLError, OSError, ValueError) as exc:
         api_error = exc.__class__.__name__
     ended = time.time()
@@ -190,7 +214,8 @@ def run_episode(url, token, ep_cls, args):
         except (urllib.error.URLError, OSError, ValueError):
             pass
         state = "timeout"
-    stats = score(read_trace(args.trace_file, started, ended)) if args.trace_file else {}
+    events = read_trace(args.trace_file, started, ended) if args.trace_file else []
+    stats = score(events) if args.trace_file else {}
     looped = stats.get("max_same_call", 0) >= 3 or stats.get("stuck_streak", 0) >= 4
     if api_error:
         outcome = "api_error"
@@ -205,8 +230,9 @@ def run_episode(url, token, ep_cls, args):
            "steps": stats.get("steps", 0), "max_same_call": stats.get("max_same_call", 0),
            "stuck_streak": stats.get("stuck_streak", 0), "format_errors": 0, "prompt_tokens": 0,
            "completion_tokens": 0, "seconds": round(ended - started, 1), "api_error": api_error,
-           "loop_warnings": stats.get("loop_warnings", 0), "notices": stats.get("notices", 0)}
-    return res, text
+           "loop_warnings": stats.get("loop_warnings", 0), "notices": stats.get("notices", 0),
+           "final_source": source, "no_trace": not events}
+    return res, raw
 
 
 def main():

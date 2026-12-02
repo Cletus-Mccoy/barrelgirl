@@ -146,7 +146,12 @@ def empty_reply(run, stem, protocol, episode, repeat):
 
 
 def is_empty_run(run, stem, r):
-    return r.get("outcome") == "gave_up" and not r.get("steps") and empty_reply(run, stem, r.get("protocol", ""), r.get("episode", ""), r.get("repeat", 1))
+    """A completed A2A task without answer text: the harness marks it (final_source, since card 1114), older runs by an empty transcript."""
+    if r.get("outcome") != "gave_up":
+        return False
+    if r.get("final_source") == "status_message_placeholder":
+        return True
+    return not r.get("steps") and empty_reply(run, stem, r.get("protocol", ""), r.get("episode", ""), r.get("repeat", 1))
 
 
 def empty_count(st):

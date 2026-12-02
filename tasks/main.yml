@@ -99,6 +99,7 @@
     - bench_recipe.py
     - recipe_swap.py
     - vbench2.py
+    - stack_gateway.py
   become: true
 
 - name: Install the serving recipes of this site (kept in the inventory, not in the platform)
