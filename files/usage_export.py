@@ -41,6 +41,22 @@ def parse_time(text):
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
+OUTAGE_SLOT_SECONDS = 600
+OUTAGE_MIN_REQUESTS = 5
+OUTAGE_FAILED_SHARE = 0.9
+
+
+def outage_slots(calls):
+    """Slots of OUTAGE_SLOT_SECONDS in which nearly every call failed with a 5xx: the engine was down (a model
+    swap, a restart, a deploy), which is availability, not model behaviour. calls: (when, status, is_5xx, ...)."""
+    per = {}
+    for c in calls:
+        slot = int(c[0].timestamp()) // OUTAGE_SLOT_SECONDS
+        n, f = per.get(slot, (0, 0))
+        per[slot] = (n + 1, f + (1 if c[1] == "failure" and c[2] else 0))
+    return {s for s, (n, f) in per.items() if n >= OUTAGE_MIN_REQUESTS and f >= OUTAGE_FAILED_SHARE * n}
+
+
 STAMP = re.compile(r"^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})")
 SETTLE_SECONDS = 120
 
@@ -121,7 +137,8 @@ def aggregate(rows, cfg):
     """rows: (iso time, model_group, status, prompt, completion, duration_ms, key alias, error code).
 
     Per model the headline figures cover the trailing recent_days of that model's own serving time (default 21),
-    because all-time failed percent mostly counts infrastructure outages; the whole record is kept under all_time."""
+    with the engine-down slots (see outage_slots) left out and reported under "outage"; all_time keeps the whole
+    record and its own outage count."""
     runaway_at = cfg.get("runaway_tokens", 32000)
     recent_days = int(cfg.get("recent_days", 21))
     per_model = {}
@@ -131,13 +148,22 @@ def aggregate(rows, cfg):
             continue
         is_5xx = str(code).isdigit() and int(code) >= 500
         per_model.setdefault(attribute(when, cfg), []).append((when, status, is_5xx, int(prompt), int(completion), int(ms) / 1000.0))
+    down = outage_slots([c for calls in per_model.values() for c in calls])
     out = {}
     for model, calls in sorted(per_model.items()):
-        last = max(c[0] for c in calls)
-        recent = [c for c in calls if (last - c[0]).total_seconds() <= recent_days * 86400]
+        up = [c for c in calls if int(c[0].timestamp()) // OUTAGE_SLOT_SECONDS not in down]
+        gone = len(calls) - len(up)
+        slots = {int(c[0].timestamp()) // OUTAGE_SLOT_SECONDS for c in calls} & down
+        if not up:
+            continue
+        last = max(c[0] for c in up)
+        recent = [c for c in up if (last - c[0]).total_seconds() <= recent_days * 86400]
+        rslots = {int(c[0].timestamp()) // OUTAGE_SLOT_SECONDS for c in calls if (last - c[0]).total_seconds() <= recent_days * 86400} & down
         entry = _stats(recent, runaway_at)
         entry["recent_days"] = recent_days
+        entry["outage"] = {"minutes": len(rslots) * OUTAGE_SLOT_SECONDS // 60, "requests": sum(1 for c in calls if int(c[0].timestamp()) // OUTAGE_SLOT_SECONDS in rslots)}
         entry["all_time"] = _stats(calls, runaway_at)
+        entry["all_time"]["outage"] = {"minutes": len(slots) * OUTAGE_SLOT_SECONDS // 60, "requests": gone}
         out[model] = entry
     return out
 

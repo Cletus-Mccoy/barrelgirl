@@ -256,6 +256,7 @@ function openEv(r,kind){
   }
   if(kind==='prod'){var p=r.prod;if(!p)return evidence(r.title+': production',[['Status',D.reliability?'No entry for this model in reliability.json':'reliability.json is not present: the usage export (card 1115) has not run'],['Window','–']]);
     var rows4=[['#','Headline'],['Window',p.recent_days?'last '+p.recent_days+' days this model served, since '+fmtWhen(p.since):fmtWhen(p.since)||'–'],['Requests',String(p.requests)],['Failed (5xx)',f1(p.failed_pct)+'%'],['Runaway (32,000+ tokens)',f1(p.runaway_pct)+'%'],['p95 latency',p.p95_s==null?'–':f0(p.p95_s)+' s']];
+    if(p.outage&&p.outage.requests)rows4.push(['Engine down',p.outage.minutes+' min, '+p.outage.requests+' requests not scored (swaps, restarts, deploys)']);
     rows4.push(['#','Runaway by prompt size']);(p.buckets||[]).forEach(function(b){rows4.push([b.label,b.ok?(100*b.runaway/b.ok):0,'bar']);rows4.push(['',b.runaway+' runaway of '+b.ok+' ok calls','mono'])});
     if(p.all_time)rows4.push(['#','All time, outage days included'],['Since',fmtWhen(p.all_time.since)||'?'],['Requests',String(p.all_time.requests)],['Failed (5xx)',f1(p.all_time.failed_pct)+'%'],['Runaway',f1(p.all_time.runaway_pct)+'%']);
     rows4.push(['#','Source'],['Export','LiteLLM usage DB, '+(fmtWhen(D.reliability_generated)||'?')],['Counts','5xx only count as failed; tool-call failures and loops are not recorded by the gateway']);

@@ -205,6 +205,7 @@ def prod_record(rel, model):
             "buckets": buckets, "top_runaway_pct": top_pct, "top_n": top.get("ok") if top else None, "tone": tone,
             # The headline covers the model's trailing recent_days of serving time; all_time keeps the whole record.
             "recent_days": m.get("recent_days"),
+            "outage": m.get("outage") if isinstance(m.get("outage"), dict) else None,
             "all_time": {"since": at.get("since", ""), "requests": at.get("requests"), "failed_pct": num(at.get("failed_pct")),
                          "runaway_pct": num(at.get("runaway_pct"))} if at else None}
 
