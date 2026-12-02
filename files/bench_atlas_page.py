@@ -262,7 +262,7 @@ function scatter(ents){
   return svg;
 }
 function lineChart(vals,labels,color,max,unit){
-  var W=760,H=300,L=52,B=38,T=18,Rr=28,n=vals.length;
+  var W=760,H=322,L=52,B=38,T=40,Rr=28,n=vals.length;
   var svg=S('svg',{viewBox:'0 0 '+W+' '+H,width:'100%',style:'display:block;max-width:900px;margin:0 auto'});
   function X(i){return n>1?L+(W-L-Rr)*i/(n-1):(L+W-Rr)/2}function Y(v){return T+(H-T-B)*(1-v/max)}
   for(var k=0;k<=4;k++){var v=max*k/4;svg.appendChild(S('line',{x1:L,x2:W-Rr,y1:Y(v),y2:Y(v),stroke:'var(--line)'}));svg.appendChild(S('text',{x:L-8,y:Y(v)+4,'text-anchor':'end',text:f0(v)}))}
