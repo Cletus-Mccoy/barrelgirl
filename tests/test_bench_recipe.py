@@ -70,6 +70,34 @@ class RecipeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             br.render_serve_sh(r, "#!/bin/bash\necho nothing\n")
 
+    def test_restore_runs_once_on_sigterm(self):
+        import os, signal, subprocess, time
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d, "restored")
+            code = ("import sys, time; sys.path.insert(0, %r); import bench_recipe as br\n"
+                    "br.install_restore_handlers(lambda: open(%r, 'a').write('x'))\n"
+                    "print('ready', flush=True); time.sleep(30)\n") % (str(ROLE / "barrelgirl"), str(marker))
+            p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+            self.assertEqual(p.stdout.readline().strip(), "ready")
+            p.send_signal(signal.SIGTERM)
+            rc = p.wait(timeout=10)
+            self.assertEqual(rc, 128 + signal.SIGTERM)
+            self.assertEqual(marker.read_text(), "x")   # the atexit hook did not run it a second time
+
+    def test_restore_handlers_wait_for_started(self):
+        calls = []
+        once = br.install_restore_handlers(lambda: calls.append(1), started=lambda: False, _signal=type("S", (), {})())
+        once("test"); self.assertEqual(calls, [])
+
+    def test_git_commit_falls_back_to_the_deploy_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            rp = Path(d, "r.yml"); rp.write_text(RECIPES[0].read_text())
+            self.assertIsNone(br.git_commit(str(rp))["commit"])
+            Path(d, "GIT_COMMIT").write_text("0123456789abcdef0123456789abcdef01234567 dirty\n")
+            g = br.git_commit(str(rp))
+            self.assertEqual((g["commit"], g["modified_since_commit"]), ("0123456789abcdef0123456789abcdef01234567", True))
+            self.assertIn("GIT_COMMIT", g["source"])
+
     def test_swap_dry_run_touches_nothing_but_the_results_dir(self):
         import subprocess
         with tempfile.TemporaryDirectory() as d:

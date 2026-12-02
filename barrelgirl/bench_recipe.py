@@ -108,14 +108,53 @@ def render_serve_sh(r, current):
     return "\n".join(head).rstrip("\n") + "\n" + " \\\n  ".join(parts) + "\n"
 
 
+def install_restore_handlers(restore, started=lambda: True, _signal=None):
+    """Run restore exactly once when the process ends: on a normal exit, on an uncaught error and on SIGTERM, SIGHUP
+    or SIGINT (systemctl stop, a lost terminal, Ctrl-C). Without the signal handlers a stopped unit left the trial
+    engine serving and production down (card 1092). started() says whether there is anything to restore yet."""
+    import atexit
+    import signal as _sig
+    sig = _signal or _sig
+    state = {"done": False}
+
+    def once(reason=""):
+        if state["done"] or not started():
+            return
+        state["done"] = True
+        if reason:
+            print("restoring production on %s" % reason, flush=True)
+        restore()
+
+    def on_signal(signum, _frame):
+        once("signal %d" % signum)
+        raise SystemExit(128 + signum)
+
+    atexit.register(once)
+    for name in ("SIGTERM", "SIGHUP", "SIGINT"):
+        if hasattr(sig, name):
+            sig.signal(getattr(sig, name), on_signal)
+    return once
+
+
 def git_commit(path):
+    """Where the recipe comes from in git. Inside a checkout: the last commit touching the file. On a host, where
+    the recipes directory is a plain copy, the deploy writes GIT_COMMIT next to the recipes ("<sha>" or
+    "<sha> dirty", the inventory commit at deploy time), and that is what gets stamped (card 1091)."""
+    d = os.path.dirname(os.path.abspath(path))
     try:
-        d = os.path.dirname(os.path.abspath(path))
         out = subprocess.run(["git", "-C", d, "log", "-1", "--format=%H", "--", os.path.abspath(path)], capture_output=True, text=True, timeout=10).stdout.strip()
         dirty = subprocess.run(["git", "-C", d, "status", "--porcelain", "--", os.path.abspath(path)], capture_output=True, text=True, timeout=10).stdout.strip()
-        return {"commit": out or None, "modified_since_commit": bool(dirty)}
+        if out:
+            return {"commit": out, "modified_since_commit": bool(dirty), "source": "git"}
     except Exception:
-        return {"commit": None, "modified_since_commit": None}
+        pass
+    try:
+        words = open(os.path.join(d, "GIT_COMMIT")).read().split()
+        if words:
+            return {"commit": words[0], "modified_since_commit": "dirty" in words[1:], "source": "GIT_COMMIT file (inventory commit at deploy)"}
+    except OSError:
+        pass
+    return {"commit": None, "modified_since_commit": None, "source": "unknown (no git checkout, no GIT_COMMIT file)"}
 
 
 def stamp(recipe_path, out_dir, live=None, bench=None):

@@ -101,8 +101,7 @@ def restore():
         sh("cd %s && docker compose up -d --force-recreate" % shlex.quote(compose_dir))
 
 
-import atexit
-atexit.register(lambda: restore() if started else None)
+br.install_restore_handlers(restore, started=lambda: started)   # exit, error, SIGTERM, SIGHUP, SIGINT: restore once
 print("=== %s %s (%s)" % (a.label, recipe["id"], time.strftime("%T")), flush=True)
 idle_before = busy() == 0
 cname = recipe["serve"].get("container_name", "vllm")
