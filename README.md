@@ -51,3 +51,7 @@ Serving recipes (which engine flags make a model "the standard") are site data a
 - `tests/`: unit tests and fixtures
 - `docs/`: protocol, recipe format, the deployment role's notes
 - `assets/`: logo and banner
+
+## Licence
+
+Apache License 2.0, see `LICENSE`.

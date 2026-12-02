@@ -16,8 +16,8 @@ CSS = """
 body{background:var(--bg);color:var(--ink);font:14px/1.45 var(--sans);margin:0}
 .app{display:grid;grid-template-columns:230px minmax(0,1fr);min-height:100vh}
 .rail{background:var(--panel);border-right:1px solid var(--line);padding:22px 14px;display:flex;flex-direction:column;gap:3px;position:sticky;top:0;height:100vh;overflow:auto}
-.brand{font-weight:700;font-size:17px;padding:0 10px 14px}
-.brand small{display:block;font-weight:500;color:var(--mute);font-size:11px;letter-spacing:.6px;text-transform:uppercase;margin-top:2px}
+.brand{display:flex;align-items:center;gap:10px;padding:0 6px 14px}.brand .mark{width:40px;height:40px;border-radius:10px;flex:none}.brand b{display:block;font-weight:700;font-size:18px;line-height:1.1;letter-spacing:-.2px}
+.brand small{display:block;font-weight:500;color:var(--mute);font-size:11px;letter-spacing:.2px;margin-top:3px}.foot .sub{font-family:var(--mono);font-size:10.5px}
 .rail a{display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:7px;color:var(--ink);text-decoration:none;font-weight:500}
 .rail a:hover{background:var(--panel2)}
 .rail a[aria-current="page"]{background:var(--accent);color:var(--accent-ink)}
@@ -459,11 +459,11 @@ renderAll();
 """
 
 SHELL = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="icon" href="logo.jpg">
+<link rel="icon" type="image/svg+xml" href="favicon.svg"><link rel="apple-touch-icon" href="mark.png">
 <title>barrelgirl</title><style>__CSS__</style></head><body>
-<div class="app"><nav class="rail" aria-label="Sections"><div class="brand">barrelgirl<small>__SUB__</small></div>
+<div class="app"><nav class="rail" aria-label="Sections"><div class="brand"><img class="mark" src="mark.png" alt="" width="40" height="40"><div><b>barrelgirl</b><small>fastest clean run wins</small></div></div>
 <a href="#verdict">Verdict</a><a href="#compare">Compare</a><h6>Models</h6><div id="modelnav"></div><h6>Evidence</h6><a href="#log">Run log</a><a href="#method">How to read this</a>
-<div class="foot">Every number opens its evidence on the right.</div></nav>
+<div class="foot">Every number opens its evidence on the right.<br><span class="sub">__SUB__</span></div></nav>
 <main><section class="view" id="v-verdict"></section><section class="view" id="v-compare"></section><section class="view" id="v-model"></section><section class="view" id="v-log"></section><section class="view" id="v-method"></section></main></div>
 <aside class="drawer" id="drawer" aria-label="Evidence"><button class="x" id="dx" aria-label="Close">×</button><div id="dbody"></div></aside>
 <script type="application/json" id="atlas-data">__DATA__</script>

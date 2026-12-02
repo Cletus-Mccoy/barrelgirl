@@ -454,6 +454,8 @@ def main():
     write_sqlite(root, runs)
     (root / "metrics.txt").write_text(prometheus_text(runs))
     (root / "index.html").write_text(render(runs))
+    for asset in sorted((Path(__file__).resolve().parent / "static").glob("*")):  # favicon and brand mark the page links to
+        (root / asset.name).write_bytes(asset.read_bytes())
     (root / "history.json").write_text(json.dumps(
         [{"run": r["dir"], "when": r["when"], "label": r["label"], "meta": r["meta"], "rows": r["rows"]}
          for r in runs], indent=1))
