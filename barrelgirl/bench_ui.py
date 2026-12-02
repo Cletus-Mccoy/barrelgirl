@@ -1,4 +1,4 @@
-"""The LLM bench page (called by history.py): model identity per run, then Bench Atlas.
+"""The LLM bench page (called by history.py): model identity per run, then the barrelgirl page.
 
 The views live in bench_atlas.py (data) and bench_atlas_page.py (page). This module keeps the part that decides WHICH model a result
 belongs to. A model is identified per run, never by the alias alone: a gateway alias such as "chat" can point at a different model next

@@ -1,4 +1,4 @@
-"""Bench Atlas data layer: result folders in, one JSON-serialisable dict out (rendered by bench_atlas_page.py, used by bench_ui.render).
+"""barrelgirl data layer: result folders in, one JSON-serialisable dict out (rendered by bench_atlas_page.py, used by bench_ui.render).
 
 One unit per model and recipe variant (an "entity", from bench_ladder.entities, plus entities for models that only have speed runs).
 Every entity carries the same five numbers, so any two models line up:

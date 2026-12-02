@@ -1,6 +1,0 @@
-{{ {"container": service_config.usage_export.container | default("litellm-db"),
-    "route": service_config.usage_export.route | default("chat"),
-    "default_model": service_config.usage_export.default_model,
-    "windows": service_config.usage_export.windows | default([]),
-    "exclude": service_config.usage_export.exclude | default([]),
-    "runaway_tokens": service_config.usage_export.runaway_tokens | default(32000)} | to_nice_json }}

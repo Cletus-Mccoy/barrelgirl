@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Tests for llm-bench recipes: the example recipe validates, hashing is stable, the manifest records drift."""
+import copy, json, sys, tempfile, unittest
+from pathlib import Path
+
+ROLE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROLE / "barrelgirl"))
+import bench_recipe as br  # noqa: E402
+
+RECIPES = sorted((ROLE / "tests/fixtures").glob("*.yml"))
+
+
+class RecipeTests(unittest.TestCase):
+    def test_committed_recipes_validate(self):
+        self.assertTrue(RECIPES)
+        for p in RECIPES:
+            self.assertEqual(br.validate(br.load(str(p))), [], p.name)
+
+    def test_ids_match_file_names_and_are_unique(self):
+        ids = [br.load(str(p))["id"] for p in RECIPES]
+        self.assertEqual(len(ids), len(set(ids)))
+        for p in RECIPES:
+            self.assertEqual(p.stem, br.load(str(p))["id"])
+
+    def test_primary_name_must_be_real_model(self):
+        r = br.load(str(RECIPES[0])); r["serve"]["served_names"].reverse()
+        self.assertTrue(any("primary name" in e for e in br.validate(r)))
+
+    def test_hash_ignores_key_order_but_sees_changes(self):
+        r = br.load(str(RECIPES[0])); a = br.recipe_hash(r)
+        self.assertEqual(a, br.recipe_hash(dict(reversed(list(r.items())))))
+        r2 = copy.deepcopy(r); r2["serve"]["args"].append("--foo")
+        self.assertNotEqual(a, br.recipe_hash(r2))
+
+    def test_docker_run_has_name_aliases_and_spec_config(self):
+        cmd = br.docker_run(br.load(str(RECIPES[0])))
+        self.assertIn("--served-model-name thinkingmachines/Inkling-2-Mini inkling-2-mini", cmd)
+        self.assertIn("--speculative-config", cmd)
+        self.assertNotIn("secret", cmd.lower())
+
+    def test_stamp_records_drift(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = br.stamp(str(RECIPES[0]), d, live={"vllm_version": "0.0.1", "engine_idle": False}, bench={"suite": "vbench2"})
+            self.assertFalse(m["clean"]); self.assertEqual(len(m["drift"]), 2)
+            self.assertEqual(json.loads(Path(d, "manifest.json").read_text())["recipe_sha256"], br.recipe_hash(br.load(str(RECIPES[0]))))
+            self.assertTrue(Path(d, "recipe.json").exists())
+            ok = br.stamp(str(RECIPES[0]), d, live={"vllm_version": "0.34.1rc1.dev337", "engine_idle": True})
+            self.assertTrue(ok["clean"])
+
+    def test_launch_and_source_are_validated(self):
+        r = br.load(str(RECIPES[0])); r["engine"]["launch"] = "ssh"
+        self.assertTrue(any("engine.launch" in e for e in br.validate(r)))
+        r = br.load(str(RECIPES[0])); r["model"].pop("weights_path_on_host")
+        self.assertTrue(any("weights_path_on_host" in e for e in br.validate(r)))
+
+    def test_docker_run_never_carries_the_key_value(self):
+        cmd = br.docker_run(br.load(str(RECIPES[0])))
+        self.assertIn("-e VLLM_API_KEY ", cmd + " ")
+        self.assertNotIn("VLLM_API_KEY=", cmd)
+
+    def test_serve_sh_keeps_the_secret_export_and_builds_the_exec_line(self):
+        r = br.load(str(RECIPES[0])); r["model"]["source"] = "hf"
+        cur = '#!/usr/bin/env bash\nset -euo pipefail\n\nexport VLLM_API_KEY="$(cat /run/secrets/vllm_api_key)"\nexec vllm serve "old" \\\n  --port 8000\n'
+        text = br.render_serve_sh(r, cur)
+        self.assertIn('export VLLM_API_KEY="$(cat /run/secrets/vllm_api_key)"', text)
+        self.assertIn('exec vllm serve "thinkingmachines/Inkling-2-Mini"', text)
+        self.assertIn("--served-model-name thinkingmachines/Inkling-2-Mini inkling-2-mini", text)
+        self.assertIn("--max-model-len 262144", text)
+        self.assertIn("--speculative-config", text); self.assertNotIn('"old"', text)
+        with self.assertRaises(ValueError):
+            br.render_serve_sh(r, "#!/bin/bash\necho nothing\n")
+
+    def test_swap_dry_run_touches_nothing_but_the_results_dir(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            rd = Path(d, "recipes"); rd.mkdir(); (rd / "example-recipe.yml").write_text(RECIPES[0].read_text())
+            p = subprocess.run([sys.executable, str(ROLE / "barrelgirl/recipe_swap.py"), "example-recipe", "--label", "t", "--dry-run", "--recipes-dir", str(rd),
+                                "--service-dir", d, "--results", d + "/out"], capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("docker run", p.stdout); self.assertIn("launch=docker-run", p.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

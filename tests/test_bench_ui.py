@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""Tests for the llm-bench history page (model resolution, grouping, routes, escaping)."""
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+FILES = Path(__file__).resolve().parents[1] / "barrelgirl"
+sys.path.insert(0, str(FILES))
+import bench_atlas  # noqa: E402
+import bench_atlas_page  # noqa: E402
+import bench_ladder  # noqa: E402
+import bench_ui  # noqa: E402
+import history  # noqa: E402
+
+
+def row(target, model, streams, tok, single=10.0, ttft=300.0):
+    return {"target": target, "model": model, "streams": streams, "ok": 5, "err": 0, "ttft_p50_ms": ttft, "ttft_p95_ms": ttft,
+            "itl_p50_ms": 20, "itl_p95_ms": 30, "latency_p50_s": 2, "latency_p95_s": 3, "stream_tok_s": single, "total_out_tok_s": tok}
+
+
+def run(dirname, epoch, meta=None, rows=None, agents=None, label=""):
+    return {"dir": dirname, "when": dirname[:8], "epoch": epoch, "label": label, "meta": meta or {}, "rows": rows or [],
+            "agents": agents or []}
+
+
+def agent_rep(model_id, passed=True):
+    runs = [{"protocol": p, "episode": "e", "passed": passed, "looped": False, "steps": 3, "format_errors": 0,
+             "completion_tokens": 10, "prompt_tokens": 20, "seconds": 5.0, "outcome": "solved", "repeat": 1,
+             "max_same_call": 1, "stuck_streak": 1} for p in ("native", "json")]
+    return {"target": "gateway", "model": "chat", "params": {"guard": "none", "thinking": "off", "repeats": 1},
+            "engine_before": {"model_id": model_id}, "runs": runs}
+
+
+RUNS = [
+    # no meta.json: alias unknown, the nearest map (the next run's) names it, marked inferred
+    run("20260101-000000-old", 100, rows=[row("gateway", "chat", 1, 50), row("gateway", "chat", 8, 120)]),
+    run("20260102-000000-a", 200, meta={"model_names": {"chat": "Org/Alpha (vllm)"}},
+        rows=[row("gateway", "chat", 1, 60, 12), row("nemo", "Org_Alpha", 1, 70, 14)]),
+    # the same alias now points at another model, and 'auto' resolves through the engine
+    run("20260103-000000-b", 300, meta={"model_names": {"chat": "auto (vllm)"}, "settings": {"engine": {"served_model": "Org/Beta"}}},
+        rows=[row("gateway", "chat", 1, 90, 20)], agents=[agent_rep("Org/Beta")]),
+]
+
+
+class Resolve(unittest.TestCase):
+    def test_alias_is_resolved_per_run(self):
+        models = bench_ui.build_models(RUNS, history)
+        self.assertEqual(set(models), {"org-alpha", "org-beta"})
+        self.assertEqual({p["dir"] for p in models["org-beta"].points}, {"20260103-000000-b"})
+
+    def test_direct_id_joins_the_alias_of_the_same_model(self):
+        alpha = bench_ui.build_models(RUNS, history)["org-alpha"]
+        self.assertEqual({p["target"] for p in alpha.points}, {"gateway", "nemo"})
+
+    def test_old_run_without_map_is_inferred(self):
+        alpha = bench_ui.build_models(RUNS, history)["org-alpha"]
+        old = [p for p in alpha.points if p["dir"].endswith("old")]
+        self.assertTrue(old and all(p["inferred"] for p in old))
+
+    def test_engine_model_wins_for_agents(self):
+        beta = bench_ui.build_models(RUNS, history)["org-beta"]
+        self.assertEqual(len(beta.setups), 1)
+
+    def test_org_split_from_directory_safe_id(self):
+        m = bench_ui.Model("x")
+        m.note_name("nvidia_NVIDIA-Nemotron")
+        self.assertEqual((m.org, m.title), ("nvidia", "NVIDIA-Nemotron"))
+
+
+def a2a_rep(agent, passed=True):
+    r = agent_rep("")
+    r.update({"target": f"{agent}-a2a", "model": agent, "params": {"protocol": "a2a", "guard": "loop_breaker", "repeats": 1}, "engine_before": {}})
+    for x in r["runs"]:
+        x["protocol"] = "a2a"; x["passed"] = passed
+    base = r["runs"][0]
+    r["runs"] = [dict(base, episode=e, repeat=1) for e in ("control_ok", "empty_search", "blocked")]
+    return r
+
+
+A2A_RUNS = [
+    run("20260110-000000-a2a-hermes", 400, meta={"model_names": {"chat": "auto (vllm)"}, "settings": {"engine": {"served_model": "Org/Gamma"}}}, agents=[a2a_rep("hermes", passed=False)]),
+    run("20260111-000000-a2a-zero", 500, meta={"model_names": {"chat": "auto (vllm)"}, "settings": {"engine": {"served_model": "Org/Gamma"}}}, agents=[a2a_rep("agent-zero")]),
+    # no engine capture of its own: the nearest run that has one names the model, marked inferred
+    run("20260111-010000-a2a-claw", 510, meta={"model_names": {"chat": "auto (vllm)"}}, agents=[a2a_rep("openclaw")]),
+]
+
+
+class A2A(unittest.TestCase):
+    def test_a2a_runs_group_under_the_engine_model_not_the_agent(self):
+        models = bench_ui.build_models(A2A_RUNS, history)
+        self.assertEqual(set(models), {"org-gamma"})
+        self.assertEqual(sorted(s["agent"] for s in models["org-gamma"].setups), ["agent-zero", "hermes", "openclaw"])
+
+    def test_model_inferred_from_the_nearest_engine_capture(self):
+        setups = {s["agent"]: s for s in bench_ui.build_models(A2A_RUNS, history)["org-gamma"].setups}
+        self.assertFalse(setups["hermes"]["inferred"] or setups["agent-zero"]["inferred"])
+        self.assertTrue(setups["openclaw"]["inferred"])
+
+    def test_report_with_the_engine_model_as_name_is_still_the_agent(self):
+        rep = a2a_rep("agent-zero")
+        rep["model"] = "Org/Gamma"
+        r = run("20260112-000000-a2a-z", 600, meta={"settings": {"engine": {"served_model": "Org/Gamma"}}}, agents=[rep])
+        self.assertEqual(bench_ui.build_models([r], history)["org-gamma"].setups[0]["agent"], "agent-zero")
+
+
+class Sqlite(unittest.TestCase):
+    def test_real_model_is_stored_for_grafana(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            history.write_sqlite(root, RUNS)
+            db = sqlite3.connect(root / "bench.sqlite")
+            got = {r[0]: r[1] for r in db.execute("SELECT run, group_concat(DISTINCT real_model) FROM results GROUP BY run")}
+            self.assertEqual(got["20260103-000000-b"], "Beta")
+            self.assertEqual(got["20260102-000000-a"], "Alpha")  # the gateway alias and the direct id are one model
+            agents = db.execute("SELECT DISTINCT real_model FROM agent_results").fetchall()
+            self.assertEqual(agents, [("Beta",)])
+
+
+def atlas_data(page):
+    return json.loads(re.search(r'id="atlas-data">(.*?)</script>', page, re.S).group(1))
+
+
+class Page(unittest.TestCase):
+    def test_views_and_no_external_assets(self):
+        page = history.render(RUNS)
+        for vid in ("v-verdict", "v-compare", "v-model", "v-log", "v-method"):
+            self.assertIn(f'id="{vid}"', page)
+        for gone in ("v-home", "v-ladder", "v-coverage", "v-runs", "v-help"):
+            self.assertNotIn(f'id="{gone}"', page)
+        self.assertNotIn("http://", page.replace("http://www.w3.org", ""))
+        self.assertNotIn("https://", page)
+
+    def test_text_from_results_cannot_close_the_data_block(self):
+        evil = [run("20260104-000000-x", 400, rows=[row("t", "</script><script>alert(1)</script>", 1, 5)])]
+        page = history.render(evil)
+        self.assertEqual(page.count("</script><script>alert(1)"), 0)
+        self.assertNotIn("innerHTML", page)
+        self.assertEqual(len(atlas_data(page)["runs"]), 1)
+
+    def test_empty(self):
+        self.assertEqual(atlas_data(history.render([]))["modes"]["std"]["ents"], [])
+
+
+def vbench_run(dirname, epoch, model, single16, agg16, single120=None, sidecar=True, thinking="default"):
+    """A run directory that holds a speed-suite file (and its sidecar), as the loader hands it over."""
+    rows = [{"name": f"single-16k-{k}", "mean_decode_tps": single16, "agg_decode_tps": single16} for k in ("cold", "warm-0", "warm-1")]
+    rows += [{"name": f"conc8-16k-{k}", "mean_decode_tps": agg16 / 8, "agg_decode_tps": agg16} for k in ("cold", "warm-0")]
+    if single120:
+        rows += [{"name": "single-120k-warm-0", "mean_decode_tps": single120, "agg_decode_tps": single120}]
+    r = run(dirname, epoch, meta={"model_names": {}})
+    r["vbench"] = [{"label": "speed", "model": model, "thinking_requested": thinking, "results": rows}]
+    if sidecar:
+        r["sidecars"] = [{"model": model, "image": "vllm/vllm-openai:nightly", "vllm": "0.34.1", "weights_sha256_main": "ab" * 32,
+                          "flags": json.dumps(["serve", "/m", "--tool-call-parser", "inkling", "--reasoning-parser", "inkling", "--gpu-memory-utilization", "0.45",
+                                               "--max-num-seqs", "8", "--speculative-config", '{"method":"dspark","num_speculative_tokens":7}']),
+                          "kv_cache_tokens": 595160, "reasoning": "always on"}]
+    return r
+
+
+def a2a_run2(dirname, epoch, model, agent, passed):
+    r = run(dirname, epoch, meta={"model_names": {"chat": "auto (vllm)"}, "settings": {"engine": {"served_model": model, "version": "0.19", "max_model_len": 262144}}},
+            agents=[a2a_rep(agent, passed=passed)])
+    return r
+
+
+# ---- context ladder, stack snapshots, total score, coverage, no-reply label ----------------------------
+
+def ladder_data(model, tool=(1.0, 0.9, 0.6), loop=(0.0, 0.0, 0.2), tokens=(8000, 20000, 60000), contaminated=False, bad=(0.0, 0.1, 0.3)):
+    return {"label": "x", "model": model, "suite": "ladder", "ts": 0, "thinking_requested": "default", "temperature": 0.6, "contaminated": contaminated,
+            "rungs": [{"tokens": t, "actual_prompt_tokens": t + 50, "n": 5, "tool_correct": a, "bad_args": b, "no_call": 0.0, "loop": c, "reasoning_tokens_mean": 100,
+                       "completion_tokens_mean": 150, "ttft_mean": 1.5, "wall_mean": 9.0, "prefix_hit": 0.5} for t, a, b, c in zip(tokens, tool, bad, loop)]}
+
+
+def stack_json(recipe, hsh, std="STD00000"):
+    return {"gateway": {"route": "chat", "temperature": 0.6, "top_p": 0.95, "top_k": 20, "max_tokens": 32768, "drop_params": [], "config_sha256": "c", "differs_from_git": False},
+            "engine": {"recipe_id": recipe, "recipe_sha256": "r", "default_chat_template_kwargs": {}, "max_model_len": 262144}, "agents": {}, "guard": "loop_breaker",
+            "stack_hash": hsh, "standard_hash": std}
+
+
+def lrun(dirname, epoch, ladder=None, stack=None, agents=None, model="Org/Ink", speed=None):
+    r = run(dirname, epoch, meta={"model_names": {"chat": model}, "settings": {"engine": {"served_model": model}}}, agents=agents or [],
+            rows=[row("gateway", "chat", 1, 50, single=speed)] if speed else [])
+    r.update({"ladder": [ladder] if ladder else [], "stack": stack, "vbench": [], "sidecars": [], "discovery": []})
+    return r
+
+
+def a2a_full(agent, passed=True, extra=None):
+    rep = a2a_rep(agent, passed)
+    rep["engine_before"] = {"model_id": "Org/Ink"}
+    for r in rep["runs"]:
+        r.update(extra or {})
+    return rep
+
+
+class Ladder(unittest.TestCase):
+    def test_variants_are_separate_entities(self):
+        runs = [lrun("20261202-010000-ladder-std", 10, ladder_data("Org/Ink"), stack_json("ink-recipe", "AAAA1111")),
+                lrun("20261202-020000-ladder-low", 20, ladder_data("Org/Ink", tool=(1.0, 1.0, 0.9)), stack_json("ink-recipe-low", "BBBB2222"))]
+        ents = bench_ladder.entities(bench_ui.build_models(runs, history).values())
+        self.assertEqual(sorted(e["variant"] for e in ents), ["", "low"])
+
+    def test_standard_file_wins(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "results"
+            (root / "20261202-010000-x").mkdir(parents=True)
+            (root / "STANDARD-STACK.json").write_text(json.dumps({"stack_hash": "FILEHASH"}))
+            r = lrun("20261202-010000-x", 10, ladder_data("Org/Ink"), stack_json("r", "AAAA1111"))
+            r["path"] = str(root / "20261202-010000-x")
+            data = bench_atlas.build([r], history)
+        self.assertEqual((data["std"], data["runs"][0]["stack"]), ("FILEHASH", "not comparable"))
+
+    def test_loader_reads_ladder_and_stack_files(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            d = root / "20261202-010000-ladder-x"
+            d.mkdir()
+            (d / "ladder-x.json").write_text(json.dumps(ladder_data("Org/Ink")))
+            (d / "stack.json").write_text(json.dumps(stack_json("r", "AAAA1111")))
+            (d / "manifest.json").write_text("{}")
+            old = root / "20261201-010000-speed"
+            old.mkdir()
+            (old / "vbench2-x.json").write_text(json.dumps({"label": "x", "model": "Org/Ink", "results": []}))
+            runs = history.load_runs(root)
+        self.assertEqual({r["dir"]: bool(r["ladder"]) for r in runs}, {"20261201-010000-speed": False, "20261202-010000-ladder-x": True})
+        new = [r for r in runs if r["ladder"]][0]
+        self.assertEqual(bench_ladder.stack_hash(new), "AAAA1111")
+        self.assertIsNone([r for r in runs if not r["ladder"]][0]["stack"])   # an older run: stack unknown, never an error
+
+    def test_empty_reply_and_missing_trace_are_labelled(self):
+        rep = a2a_full("openclaw", passed=False)
+        rep["target"], rep["model"] = "openclaw-a2a", "openclaw"
+        for r in rep["runs"]:
+            r.update({"outcome": "gave_up", "steps": 0, "passed": False, "final_source": "status_message_placeholder", "no_trace": True})
+        page = history.render([lrun("20261202-010000-a2a-claw", 10, None, None, agents=[rep])])
+        cell = atlas_data(page)["modes"]["std"]["ents"][0]["agents"]["grid"][0]
+        self.assertEqual((cell["passed"], cell["empty"], cell["no_trace"]), (0, 1, 1))   # still counts as not passed
+        self.assertIn("no reply text (agent completed empty)", page)
+
+
+# ---- Bench Atlas: the five numbers, comparability, production data, sentences, differences only ---------
+
+def reliability(prod="org_ink", **over):
+    base = {"since": "2026-12-01", "requests": 3000, "failed_5xx": 30, "failed_pct": 1.0, "ok": 2970, "runaway": 3, "runaway_pct": 0.1, "p95_s": 100,
+            "buckets": [{"label": "80k+", "ok": 500, "runaway": 3}]}
+    models = {"org-base": dict(base), "org-ink": dict(base, **over)}
+    return {"generated": "2026-12-02T00:00:00", "windows": [{"from": "2026-11-01", "to": None, "model": "Org/Base", "note": ""}], "models": models}
+
+
+def two_models(root, ink_speed=80.0, base_speed=20.0, ink_pass=True, rel=None):
+    """Two models with speed, agent and ladder results; root is a results directory that may get reliability.json."""
+    runs = [vbench_run("20261202-010000-speed-ink", 10, "Org/Ink", ink_speed, 100.0), vbench_run("20261202-010100-speed-base", 11, "Org/Base", base_speed, 100.0),
+            a2a_run2("20261202-020000-a2a-ink", 20, "Org/Ink", "hermes", ink_pass), a2a_run2("20261202-020100-a2a-base", 21, "Org/Base", "hermes", True),
+            lrun("20261202-030000-ladder-ink", 30, ladder_data("Org/Ink", tool=(1.0, 1.0, 1.0), loop=(0, 0, 0)), None),
+            lrun("20261202-030100-ladder-base", 31, ladder_data("Org/Base", tool=(1.0, 1.0, 1.0), loop=(0, 0, 0)), None, model="Org/Base")]
+    for r in runs:
+        r["path"] = str(root / r["dir"])
+    if rel:
+        (root / "reliability.json").write_text(json.dumps(rel))
+    return runs
+
+
+def build(**kw):
+    with tempfile.TemporaryDirectory() as t:
+        return bench_atlas.build(two_models(Path(t), **kw), history)
+
+
+def by_title(data, mode="std"):
+    return {r["title"]: r for r in data["modes"][mode]["ents"]}
+
+
+class Atlas(unittest.TestCase):
+    def test_five_numbers(self):
+        ink = by_title(build(rel=reliability(failed_pct=4.0)))["Ink"]
+        self.assertEqual((ink["speed"]["x"], ink["speed"]["at"]), (80.0, "16k"))
+        self.assertEqual((ink["agents"]["best"], ink["agents"]["n"]), (100.0, 3))
+        self.assertEqual((ink["ladder"]["best"], ink["ladder"]["min"]), (100.0, 100.0))
+        self.assertEqual(ink["prod"]["failed_pct"], 4.0)
+        self.assertEqual(ink["stack"], {"known": False, "comparable": True, "hash": None, "summary": ""})
+
+    def test_best_and_latest_speed(self):
+        runs = [vbench_run("20261201-010000-a", 10, "Org/Ink", 80.0, 100.0), vbench_run("20261202-010000-b", 20, "Org/Ink", 40.0, 100.0)]
+        speed = by_title(bench_atlas.build(runs, history))["Ink"]["speed"]
+        self.assertEqual((speed["x"], speed["latest_x"], speed["differs"]), (80.0, 40.0, True))
+
+    def test_missing_reliability_is_a_gap_not_an_error(self):
+        data = build()
+        self.assertFalse(data["reliability"])
+        ink = by_title(data)["Ink"]
+        self.assertIsNone(ink["prod"])
+        self.assertIn("production", ink["gaps"])
+        self.assertEqual(data["modes"]["std"]["production"], "")
+        self.assertNotIn("failed", ink["read"]["text"])
+        self.assertNotIn(" against ", ink["read"]["text"])   # no production model known: nothing is compared
+
+    def test_not_comparable_runs_only_with_the_toggle(self):
+        runs = [lrun("20261202-010000-new", 10, ladder_data("Org/Ink", tool=(0.5, 0.5, 0.5), loop=(0, 0, 0)), stack_json("r", "STD00000")),
+                lrun("20261202-020000-odd", 20, ladder_data("Org/Ink", tool=(1.0, 1.0, 1.0), loop=(0, 0, 0)), stack_json("r", "ZZZZ9999"))]
+        data = bench_atlas.build(runs, history)
+        self.assertEqual(data["nc_runs"], 1)
+        self.assertEqual(by_title(data)["Ink"]["ladder"]["best"], 50.0)
+        self.assertEqual(by_title(data, "all")["Ink"]["ladder"]["best"], 100.0)
+        self.assertIn("not comparable", by_title(data, "all")["Ink"]["read"]["text"])
+
+    def test_partial_score_has_its_cell_count_and_missing_is_not_zero(self):
+        data = bench_atlas.build([lrun("20261202-010000-a", 10, ladder_data("Org/Ink"), None),
+                                  lrun("20261202-020000-b", 20, ladder_data("Org/Part", tool=(1.0,), loop=(0,), tokens=(8000,)), None, model="Org/Part")], history)
+        part = by_title(data)["Part"]["ladder"]
+        self.assertEqual((part["n"], part["N"], part["best"], part["complete"]), (1, 3, 100.0, False))
+
+    def test_sentences_follow_the_data(self):
+        a = by_title(build(rel=reliability()))["Ink"]["read"]
+        b = by_title(build(rel=reliability(failed_pct=20.0, buckets=[{"label": "80k+", "ok": 32, "runaway": 5}]), ink_speed=10.0, ink_pass=False))["Ink"]["read"]
+        self.assertIn("4.0x the speed of Base (80 against 20 tok/s at 16k)", a["text"][0].lower() + a["text"][1:])
+        self.assertIn("0.5x the speed of Base", b["text"])
+        self.assertIn("level with Base", a["text"])
+        self.assertIn("agents 0% against 100% (-100 points)", b["text"])
+        self.assertIn("20% failed in production against 1%", b["text"])
+        self.assertIn("small sample, n=32", b["text"])
+        self.assertEqual((a["tone"], b["tone"]), ("steady", "watch"))
+        self.assertIn(["Base decode at 16k", "20 tok/s"], a["facts"])   # every clause names the numbers it used
+
+    def test_production_model_gets_no_comparison(self):
+        base = by_title(build(rel=reliability()))["Base"]
+        self.assertTrue(base["production"])
+        self.assertTrue(base["read"]["text"].startswith("Production model."))
+        self.assertNotIn(" against ", base["read"]["text"])
+
+
+class Differences(unittest.TestCase):
+    """The page's own helpers, run under node (the same code the browser runs)."""
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_differs_and_best(self):
+        script = bench_atlas_page.JS_PURE + ";console.log(JSON.stringify([differs([5,5]),differs([100,101]),differs([5,9]),differs([5,null]),differs([null,null]),bestIndexes([1,3,3],true),bestIndexes([4,2],false),bestIndexes([7,7],true)]))"
+        got = json.loads(subprocess.check_output(["node", "-e", script], text=True))
+        self.assertEqual(got, [False, False, True, True, False, [1, 2], [1], []])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_page_script_parses(self):
+        script = re.findall(r"<script>(.*?)</script>", history.render(RUNS), re.S)[-1]
+        with tempfile.NamedTemporaryFile("w", suffix=".js") as f:
+            f.write(script)
+            f.flush()
+            subprocess.check_call(["node", "--check", f.name])
+
+    def test_compare_rows_have_one_value_per_model(self):
+        data = build(rel=reliability(failed_pct=4.0))
+        rows = {r["l"]: r for r in data["modes"]["std"]["rows"]}
+        self.assertEqual(sorted(rows["Failed requests (%)"]["v"].values()), [1.0, 4.0])
+        self.assertFalse(rows["Failed requests (%)"]["hi"])
+
+
+def ladder2_data(model, tool=(0.9, 0.8), loop=(0.0, 0.1), tokens=(20000, 60000), success=0.6, recovery=0.5, fixture_only=False):
+    return {"label": "x", "model": model, "suite": "ladder2", "version": 2, "ts": 0, "thinking_requested": "default", "temperature": 0.6, "contaminated": False,
+            "agent_prompt": False, "fixture_only": fixture_only, "session_success": success, "recovery": recovery,
+            "sessions": [{"rep": i, "success": i < 3, "turns": 24, "runaway_turns": 0} for i in range(5)],
+            "rungs": [{"tokens": tk, "actual_prompt_tokens": tk + 50, "n": 12, "turns_with_calls": 10, "tool_correct": a, "bad_args": 0.0, "no_call": 0.0, "loop": c,
+                       "reasoning_tokens_mean": 100, "completion_tokens_mean": 150, "ttft_mean": None, "wall_mean": 9.0, "prefix_hit": None} for tk, a, c in zip(tokens, tool, loop)]}
+
+
+class LadderV2(unittest.TestCase):
+    def runs(self):
+        return [vbench_run("20261201-010000-speed-ink", 5, "Org/Ink", 80.0, 100.0),
+                lrun("20261202-010000-ladder-std", 10, ladder_data("Org/Ink", tool=(1.0, 1.0, 1.0), loop=(0, 0, 0)), stack_json("ink", "STD00000")),
+                lrun("20261203-010000-ink-ladder2", 20, ladder2_data("Org/Ink"), stack_json("ink", "STD00000"))]
+
+    def test_v2_rungs_are_their_own_cells_and_do_not_mix_with_v1(self):
+        ents = bench_ladder.entities(bench_ui.build_models(self.runs(), history).values())
+        cells = ents[0]["cells"]
+        self.assertEqual(sorted(c for c in cells if c[0] == "ladder"), [("ladder", 8000), ("ladder", 20000), ("ladder", 60000)])
+        self.assertEqual(sorted(c for c in cells if c[0] == "ladder2"), [("ladder2", 20000), ("ladder2", 60000)])
+        self.assertEqual(cells[("ladder", 20000)][0]["value"], 1.0)                       # v1 stays 100
+        self.assertAlmostEqual(cells[("ladder2", 60000)][0]["value"], 0.8 * 0.9)          # v2 is scored on its own
+        self.assertIn(("ladder2", 20000), bench_ladder.universe(ents))
+
+    def test_record_carries_session_success_and_compare_rows(self):
+        with tempfile.TemporaryDirectory() as t:
+            runs = self.runs()
+            for r in runs:
+                r["path"] = str(Path(t) / r["dir"])
+            data = bench_atlas.build(runs, history)
+        ink = by_title(data)["Ink"]
+        self.assertEqual((ink["ladder"]["best"], ink["ladder2"]["best"]), (100.0, 81.0))
+        self.assertEqual((ink["ladder2"]["session_success"], ink["ladder2"]["recovery"], ink["ladder2"]["sessions"]), (60.0, 50.0, 5))
+        self.assertNotIn("ladder v2 (multi-step)", ink["gaps"])
+        self.assertTrue(any("Ladder v2 session success (%)" in json.dumps(r) for r in data["modes"]["std"]["rows"]))
+        self.assertIn("Ladder v2", bench_atlas_page.JS)
+
+    def test_missing_v2_is_a_gap(self):
+        ink = by_title(build())["Ink"]
+        self.assertIsNone(ink["ladder2"])
+        self.assertIn("ladder v2 (multi-step)", ink["gaps"])
+
+
+if __name__ == "__main__":
+    unittest.main()

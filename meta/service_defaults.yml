@@ -1,5 +1,0 @@
----
-# Role-intrinsic service metadata, folded into each host's service entry by the
-# `with_service_defaults` filter. The inventory entry always overrides these.
-healthcheck:
-  path: /index.html

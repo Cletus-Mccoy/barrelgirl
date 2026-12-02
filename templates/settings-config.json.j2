@@ -1,7 +1,0 @@
-{{ {
-  "engine_url": llm_bench_engine_url_resolved | trim,
-  "engine_key_file": (service_composite_dir ~ '/env/' ~ (service_config.engine_target | default(llm_bench_engine_target)) ~ '.key') if (service_config.engine_target | default(llm_bench_engine_target)) else '',
-  "gateway_url": llm_bench_gateway_target.url,
-  "gateway_key_file": service_composite_dir ~ '/env/' ~ llm_bench_gateway_target.name ~ '.key',
-  "agents": service_config.agent_dirs | default(llm_bench_agent_dirs)
-} | to_nice_json }}

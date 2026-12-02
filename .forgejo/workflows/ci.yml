@@ -1,0 +1,27 @@
+name: ci
+
+# Runs on the homelab runner. The job name `tests` is the required check on main (ci / tests (pull_request)).
+# Jobs reach the forge through FORGE_URL (set by the runner). No deploy credentials belong here: the runner executes PR code.
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  tests:
+    runs-on: homelab-ci
+    steps:
+      - name: Checkout from the forge
+        run: |
+          set -euo pipefail
+          git clone -q "http://x-access-token:${{ github.token }}@${FORGE_URL#http://}/${{ github.repository }}.git" /work
+          cd /work
+          git fetch -q origin "${{ github.ref }}"
+          git checkout -q FETCH_HEAD
+      - name: tests
+        run: |
+          set -euo pipefail
+          cd /work
+          rc=0
+          for t in tests/test_*.py; do python3 "$t" || rc=1; done
+          python3 -m py_compile barrelgirl/*.py
+          exit $rc

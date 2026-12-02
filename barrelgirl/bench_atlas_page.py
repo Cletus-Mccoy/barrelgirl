@@ -1,4 +1,4 @@
-"""Bench Atlas page shell: CSS, the pure helper functions (also run by the tests under node) and the client script.
+"""barrelgirl page shell: CSS, the pure helper functions (also run by the tests under node) and the client script.
 
 The page is one self-contained file, no external assets, light and dark. It is built for 1080p and up (no small-screen work, owner decision).
 Everything the script draws comes from the JSON that bench_atlas.build produces; text from result files is only ever set with textContent."""
@@ -459,9 +459,9 @@ renderAll();
 """
 
 SHELL = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b7a75'/%3E%3Cpath d='M7 24V15m6 9V9m6 15v-7m6 7V12' stroke='white' stroke-width='3.5' stroke-linecap='round' fill='none'/%3E%3C/svg%3E">
-<title>Bench Atlas</title><style>__CSS__</style></head><body>
-<div class="app"><nav class="rail" aria-label="Sections"><div class="brand">Bench Atlas<small>__SUB__</small></div>
+<link rel="icon" href="logo.jpg">
+<title>barrelgirl</title><style>__CSS__</style></head><body>
+<div class="app"><nav class="rail" aria-label="Sections"><div class="brand">barrelgirl<small>__SUB__</small></div>
 <a href="#verdict">Verdict</a><a href="#compare">Compare</a><h6>Models</h6><div id="modelnav"></div><h6>Evidence</h6><a href="#log">Run log</a><a href="#method">How to read this</a>
 <div class="foot">Every number opens its evidence on the right.</div></nav>
 <main><section class="view" id="v-verdict"></section><section class="view" id="v-compare"></section><section class="view" id="v-model"></section><section class="view" id="v-log"></section><section class="view" id="v-method"></section></main></div>
