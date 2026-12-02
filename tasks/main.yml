@@ -100,6 +100,7 @@
     - recipe_swap.py
     - vbench2.py
     - stack_gateway.py
+    - usage_export.py
   become: true
 
 - name: Install the serving recipes of this site (kept in the inventory, not in the platform)
@@ -190,3 +191,39 @@
   become: true
   failed_when: false
   when: (service_config.schedule | default(llm_bench_schedule)) | length == 0
+
+# --- Production reliability export (card 1115) --------------------------------
+# Reads the LiteLLM usage database on this host and writes reliability.json beside the
+# result folders (counts and timings only). The attribution windows live in the site
+# inventory under usage_export; the role does nothing when that key is absent.
+- name: Render the usage export config (attribution windows come from the inventory)
+  ansible.builtin.template:
+    src: usage-export-config.json.j2
+    dest: "{{ service_composite_dir }}/usage-export-config.json"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0644'
+  become: true
+  when: service_config.usage_export is defined
+
+- name: Install the usage export service and timer
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - llm-bench-usage-export.service
+    - llm-bench-usage-export.timer
+  become: true
+  when: service_config.usage_export is defined
+
+- name: Enable the usage export timer
+  ansible.builtin.systemd:
+    name: llm-bench-usage-export.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+  become: true
+  when: service_config.usage_export is defined

@@ -1,0 +1,8 @@
+# Managed by Ansible - changes will be overwritten on next deploy
+[Unit]
+Description=Export production reliability from the LiteLLM usage database for the bench UI
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 {{ service_composite_dir }}/usage_export.py {{ service_composite_dir }}/usage-export-config.json {{ service_composite_dir }}/{{ llm_bench_results_subdir }}/reliability.json

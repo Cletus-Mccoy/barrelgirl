@@ -1,0 +1,11 @@
+# Managed by Ansible - changes will be overwritten on next deploy
+[Unit]
+Description=Daily production reliability export for the bench UI
+
+[Timer]
+OnCalendar={{ service_config.usage_export.schedule | default('*-*-* 05:10:00') }}
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target
