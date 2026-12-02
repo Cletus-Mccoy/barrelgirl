@@ -5,4 +5,8 @@ After=docker.service
 
 [Service]
 Type=oneshot
+Environment=TZ={{ project_time_zone | default('UTC') }}
+Environment=BENCH_TZ={{ project_time_zone | default('UTC') }}
 ExecStart=/usr/bin/python3 {{ service_composite_dir }}/usage_export.py {{ service_composite_dir }}/usage-export-config.json {{ service_composite_dir }}/{{ llm_bench_results_subdir }}/reliability.json
+# The page bakes the data in at render time, so rebuild it after every export.
+ExecStartPost=/usr/bin/python3 {{ service_composite_dir }}/history.py {{ service_composite_dir }}/{{ llm_bench_results_subdir }}
