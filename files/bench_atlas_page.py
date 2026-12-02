@@ -394,7 +394,16 @@ function ladderPane(r,el){
   add(el,E('h2',{class:'cardtitle',text:'Right tool call with valid arguments by context size'}));
   if(!r.ladder){add(el,E('p',{class:'note',text:'The context ladder has not been run for '+r.title+'.'}));return}
   var g=r.ladder.rungs;
-  add(el,[lineChart(g.map(function(x){return x.best}),g.map(function(x){return x.label}),col(r),100,'percent'),E('div',{class:'note',text:'n per rung '+g.map(function(x){return x.n}).join(', ')+(r.ladder.ttft_top!=null?'. First token at the top rung '+f1(r.ladder.ttft_top)+' s.':'')+' The ladder tests one tool call after a schema lookup; multi-step long sessions are ladder v2.'})]);
+  add(el,[lineChart(g.map(function(x){return x.best}),g.map(function(x){return x.label}),col(r),100,'percent'),E('div',{class:'note',text:'n per rung '+g.map(function(x){return x.n}).join(', ')+(r.ladder.ttft_top!=null?'. First token at the top rung '+f1(r.ladder.ttft_top)+' s.':'')+' The ladder tests one tool call after a schema lookup; multi-step long sessions are ladder v2 below.'})]);
+  ladder2Pane(r,el);
+}
+function ladder2Pane(r,el){
+  add(el,E('h2',{class:'cardtitle',style:'margin-top:22px',text:'Ladder v2: multi-step session, correct steps by prompt size'}));
+  var l=r.ladder2;
+  if(!l){add(el,E('p',{class:'note',text:'Ladder v2 (a 20 to 40 turn tool session with injected errors) has not been run for '+r.title+'.'}));return}
+  var g=l.rungs;
+  add(el,[lineChart(g.map(function(x){return x.best}),g.map(function(x){return x.label}),col(r),100,'percent'),
+    E('div',{class:'note',text:'Session success '+(l.session_success!=null?f0(l.session_success)+'%':'n/a')+' over '+l.sessions+' sessions'+(l.recovery!=null?', recovery after injected errors '+f0(l.recovery)+'%':'')+(l.turns_mean!=null?', '+f1(l.turns_mean)+' turns per session':'')+(l.runaway_turns?', '+l.runaway_turns+' runaway turns':'')+(l.agent_prompt?', agent-shaped system prompt':'')+(l.fixture_only?'. FIXTURE ONLY: a canned player, not a model.':'.')+' Turns per bucket '+g.map(function(x){return x.n}).join(', ')+'.'})]);
 }
 function prodPane(r,el){
   add(el,E('h2',{class:'cardtitle',text:'What production saw'}));

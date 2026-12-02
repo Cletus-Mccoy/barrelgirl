@@ -102,6 +102,7 @@
     - vbench2.py
     - stack_gateway.py
     - usage_export.py
+    - ladder2.py
   become: true
 
 - name: Install the serving recipes of this site (kept in the inventory, not in the platform)

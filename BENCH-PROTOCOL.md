@@ -15,6 +15,7 @@ Old runs stay readable: a file that is missing is shown as unknown, never as an 
 | `discovery-*.json` | `a2a_discovery.py` | discovery tasks |
 | `manifest.json` | `recipe_swap.py` | recipe, image, version, drift |
 | `ladder-<label>.json` | `ladder.py` | context ladder |
+| `ladder-<label>.json` with `"suite": "ladder2"` (folder `<ts>-<label>-ladder2`) | `ladder2.py` | context ladder v2, multi-step sessions |
 | `stack.json` | `stamp.py` (engine host) with `stack_gateway.py` (gateway host) | stack snapshot |
 | `STANDARD-STACK.json` in the results root (optional) | owner | which stack hash is the standard |
 
@@ -34,6 +35,29 @@ Old runs stay readable: a file that is missing is shown as unknown, never as an 
 * `no_call`: share of tasks where the model made no tool call. `loop`: share of 6-turn rollouts that repeated an identical call.
 * A rung that was not run (above the model context minus 8k, or skipped) is simply absent; the page draws a gap.
 * The model of a ladder is `model`. Which recipe variant it ran on comes from `stack.json` (`engine.recipe_id`).
+
+## ladder v2: ladder-<label>.json with "suite": "ladder2" (card 1116)
+
+Same file name prefix (the loader keys on `ladder-`), same `rungs[]` shape, but a rung is a **prompt-size bucket of turns** of a multi-step
+session (nearest of 8k, 20k, 40k, 60k, 80k, 100k), not a padded single call, and the page keeps v2 in its own cells (`("ladder2", tokens)`) so a
+clean v1 never hides a weak v2. Extra keys:
+
+```
+{"suite": "ladder2", "version": 2, "agent_prompt": bool, "fixture_only": bool (a canned player, not a model),
+ "session_success": 0..1 (final answer states every checkable fact), "recovery": 0..1 (an injected error is followed by a correct call within 2 turns),
+ "sessions": [{"rep": int, "success": bool, "phases_done": int, "turns": int, "facts": {name: bool}, "completion_tokens": int, "reasoning_tokens": int,
+               "wall": seconds, "runaway_turns": int (16k tokens or more in one turn), "max_prompt_tokens": int}],
+ "turn_log": [[{"turn", "phase", "prompt_tokens", "calls": [{"name", "tool", "event"}], "correct", "bad_args", "no_call", "loop", "recovered", "runaway"}]]}
+```
+
+* A rung's `tool_correct` counts tool turns (a call_tool of a tool on the phase's expected-step set, or a search/schema lookup); `no_call` counts
+  answer turns given before any required tool of the phase was called; `loop` counts a turn that repeated an identical call (3 in a row or 4 in
+  total); `bad_args` counts turns with a schema-invalid call. `recovered` per turn is set after an injected error (wrong repository 404, missing
+  required property, one transient 503 at turn 14): true when the same tool is called correctly within two turns.
+* The session is a fixed script of four phases (find the open pull request touching a path, read its head file and last comment, read the vault
+  note and count CRITICAL findings, list open issues and summarise) against a pinned synthetic fixture (`ladder2.Fixture`: 40 issues, 27 pull
+  requests, 120 files, 300 commits, 200 notes, 300 findings; facts never change, order and distractors vary with the repetition seed). The final
+  answer must restate the pull request number and head commit from phase 1, so long-range retrieval counts.
 
 ## stack.json
 
@@ -85,7 +109,23 @@ The ladder runs on the engine host against the engine directly, after a recipe s
 minutes of idle. A held swap (`--hold`) gives up after 3 hours and restores production by itself: start every measurement inside that time.
 
 The ladder is one tool call after a schema lookup (the deferred-tools pattern of the gateway) on top of a padded multi-turn history; it does not
-measure long multi-step sessions. Agent runs through the gateway (`a2a_episodes.py`) share the engine with real users: their outcomes count, their
+measure long multi-step sessions. That is ladder v2:
+
+### Running ladder v2 (card 1116)
+
+`ladder2.py` is installed next to `ladder.py` (engine host `/usr/local/sbin`, after a vllm role deploy; also in the llm-bench composite
+directory on the gateway host for the fixture-only mode). It needs an exclusive engine window: one session prefills 60k to 110k tokens
+(the engine measures the real size) and makes 20 to 40 sequential calls, about 8 to 10 minutes on Inkling or Qwen3.6 and 20 to 25 minutes on the
+27B or Qwen3-Next; five repetitions are about 45 minutes (Inkling, Qwen3.6) and 100 to 125 minutes (27B, Qwen3-Next). `--parallel 2` roughly
+halves that where the KV cache allows. Steps 1 to 3 are the same as the v1 ladder (stack-gw.json, `recipe_swap.py --hold`, `stamp.py`), then:
+
+```
+waitrun.sh 25 ladder2.py <label> /root/bench-results/<label>-ladder2/ladder-<label>.json --model Inferact/Qwen3.8-27B-NVFP4 --real-model <real name> --reps 5
+```
+
+Add `--agent-prompt` for a second run with the agent-shaped 30k-token system prompt (the Agent Zero factor); it is a separate result, label it so.
+Copy the folder to the results root as `<YYYYMMDD>-<HHMMSS>-<label>-ladder2`. Without an engine, `ladder2.py <label> out.json --fixture-only
+[--player good|lost]` replays a canned player through the same scorer and writes the same file (flagged `fixture_only`); CI runs it. Agent runs through the gateway (`a2a_episodes.py`) share the engine with real users: their outcomes count, their
 timings are not exclusive.
 
 ## The standard stack

@@ -159,6 +159,24 @@ def ladder_record(fe, ladder_cells):
             "min": min((r["best"] for r in rungs), default=None), "max_tokens": max((r["tokens"] for r in rungs), default=None), "ttft_top": ttft}
 
 
+def ladder2_record(fe, cells):
+    """Ladder v2 (card 1116): the rung record over its own cells plus what only a multi-step session has: success, recovery, turns."""
+    rec = ladder_record(fe, cells)
+    if not rec:
+        return None
+    files = [l for l in fe["ladders"] if l["data"].get("suite") == "ladder2"]
+    newest = max(files, key=lambda x: x["epoch"]) if files else None
+    d = newest["data"] if newest else {}
+    ss = d.get("sessions") or []
+    rec.update({"session_success": num(100 * d["session_success"]) if d.get("session_success") is not None else None,
+                "recovery": num(100 * d["recovery"]) if d.get("recovery") is not None else None,
+                "sessions": len(ss), "turns_mean": num(sum(s.get("turns", 0) for s in ss) / len(ss)) if ss else None,
+                "runaway_turns": sum(s.get("runaway_turns", 0) for s in ss), "agent_prompt": bool(d.get("agent_prompt")),
+                "fixture_only": bool(d.get("fixture_only")), "when": newest["when"][:10] if newest else None, "dir": newest["dir"] if newest else None})
+    rec["ttft_top"] = None
+    return rec
+
+
 # ---- production reliability (optional file) -----------------------------------------------------------
 
 def load_reliability(runs):
@@ -357,6 +375,7 @@ def entity_record(e, idx, std, include_nc, cells, rel):
     a2a = [c for c in cells if c[0] == "a2a"]
     lcells = [c for c in cells if c[0] == "ladder"]
     sp, ag, lg = speed_record(e, std, include_nc), agent_record(fe, a2a), ladder_record(fe, lcells)
+    l2 = ladder2_record(fe, [c for c in cells if c[0] == "ladder2"])
     pr = prod_record(rel, e["model"])
     st = stack_record(e, std)
     gaps = []
@@ -368,12 +387,14 @@ def entity_record(e, idx, std, include_nc, cells, rel):
         gaps.append(f"agent cells ({ag['n']} of {ag['N']})")
     if not lg:
         gaps.append("context ladder")
+    if not l2:
+        gaps.append("ladder v2 (multi-step)")
     if not pr:
         gaps.append("production")
     m = e["model"]
     return {"id": e["key"], "model": m.key, "title": e["title"], "org": m.org, "variant": e["variant"], "color": idx % 8,
-            "speed": sp, "agents": ag, "ladder": lg, "prod": pr, "stack": st, "gaps": gaps,
-            "empty": not (sp or ag or lg)}
+            "speed": sp, "agents": ag, "ladder": lg, "ladder2": l2, "prod": pr, "stack": st, "gaps": gaps,
+            "empty": not (sp or ag or lg or l2)}
 
 
 def build_mode(ents, std, include_nc, rel):
@@ -382,7 +403,7 @@ def build_mode(ents, std, include_nc, rel):
     cells = lad.universe(fents)
     recs = [entity_record(e, i, std, include_nc, cells, rel) for i, e in enumerate(ents)]
     # models with the most of the five numbers first (rail, pickers, tables), colours handed out in that order
-    recs = sorted((r for r in recs if not r["empty"]), key=lambda r: (-sum(1 for k in ("speed", "agents", "ladder", "prod") if r[k]), r["title"].lower()))
+    recs = sorted((r for r in recs if not r["empty"]), key=lambda r: (-sum(1 for k in ("speed", "agents", "ladder", "ladder2", "prod") if r[k]), r["title"].lower()))
     prod_key, how = production_model(rel, recs)
     reads(recs, prod_key)
     return {"ents": recs, "cells": [list(c) for c in cells], "production": next((r["title"] for r in recs if r["production"]), ""), "production_how": how}
@@ -433,6 +454,9 @@ def compare_rows(recs):
     rows += [row("Context", "Ladder score (best)", True, lambda r: r["ladder"]["best"], 0),
              row("Context", "Lowest rung (%)", True, lambda r: r["ladder"]["min"], 0),
              row("Context", "First token at the top rung (s)", False, lambda r: r["ladder"]["ttft_top"]),
+             row("Context", "Ladder v2 score (best)", True, lambda r: r["ladder2"]["best"], 0),
+             row("Context", "Ladder v2 session success (%)", True, lambda r: r["ladder2"]["session_success"], 0),
+             row("Context", "Ladder v2 recovery after errors (%)", True, lambda r: r["ladder2"]["recovery"], 0),
              row("Production", "Failed requests (%)", False, lambda r: r["prod"]["failed_pct"]),
              row("Production", "Runaway generations (%)", False, lambda r: r["prod"]["runaway_pct"]),
              row("Production", "Runaway at 80k and over (%)", False, lambda r: r["prod"]["top_runaway_pct"])]

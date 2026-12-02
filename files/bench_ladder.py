@@ -4,6 +4,7 @@ Pure functions over the result data. The file formats are documented in BENCH-PR
 CELLS, the same cells for every model:
   ("a2a", agent, episode)   Agent Zero, Hermes, OpenClaw x control, empty search, blocked      value = pass rate x (1 - loop rate)
   ("ladder", tokens)        one cell per context rung of the ladder suite                      value = tool-correct rate x (1 - loop rate)
+  ("ladder2", tokens)       one cell per prompt-size bucket of ladder v2 (multi-step sessions)  value = tool-correct rate x (1 - loop rate)
 A missing cell is missing: it is never counted as zero and never averaged away."""
 import copy
 import json
@@ -147,12 +148,13 @@ def entities(models):
         for lad in getattr(m, "ladders", []):
             e = ent(variant_name(tag_of(lad["run"]), tags))
             e["ladders"].append(lad)
+            fam = "ladder2" if lad["data"].get("suite") == "ladder2" else "ladder"
             for rg in lad["data"].get("rungs", []):
                 tk = rg.get("tokens")
-                if not isinstance(tk, int):
+                if not isinstance(tk, int) or rg.get("tool_correct") is None:
                     continue
                 tc, lp = rg.get("tool_correct") or 0, rg.get("loop") or 0
-                e["cells"].setdefault(("ladder", tk), []).append({
+                e["cells"].setdefault((fam, tk), []).append({
                     "epoch": lad["epoch"], "when": lad["when"], "value": tc * (1 - lp), "pass": tc, "loop": lp, "n": rg.get("n", 0), "run": lad["run"],
                     "bad_args": rg.get("bad_args"), "empty": 0, "seconds": rg.get("wall_mean"), "hash": stack_hash(lad["run"]),
                     "contaminated": bool(lad["data"].get("contaminated"))})
@@ -164,7 +166,7 @@ def entities(models):
 
 
 def universe(ents):
-    agents, eps, rungs = [a for a, _ in AGENTS], [e for e, _ in EPISODES], set()
+    agents, eps, rungs, rungs2 = [a for a, _ in AGENTS], [e for e, _ in EPISODES], set(), set()
     for e in ents:
         for c in e["cells"]:
             if c[0] == "a2a":
@@ -172,9 +174,11 @@ def universe(ents):
                     agents.append(c[1])
                 if c[2] not in eps:
                     eps.append(c[2])
+            elif c[0] == "ladder2":
+                rungs2.add(c[1])
             else:
                 rungs.add(c[1])
-    return [("a2a", a, ep) for a in agents for ep in eps] + [("ladder", t) for t in sorted(rungs)]
+    return [("a2a", a, ep) for a in agents for ep in eps] + [("ladder", t) for t in sorted(rungs)] + [("ladder2", t) for t in sorted(rungs2)]
 
 
 def pick_best(entries):
