@@ -2,7 +2,7 @@
 """Export production reliability per model from the LiteLLM usage database.
 
 Writes reliability.json next to the benchmark result folders so the bench UI can show a
-Production column (card 1115). Counts and timings only: no prompts, no responses, no keys.
+Production column and knows which model serves production (card 1115). Counts and timings only: no prompts, no responses, no keys.
 
 The gateway alias hides which engine served a call, so the site declares attribution windows
 (a model name for a time range) in the inventory; calls outside every window belong to
@@ -109,7 +109,11 @@ def main(argv):
     if len(argv) != 3:
         raise SystemExit(__doc__)
     cfg = json.load(open(argv[1]))
-    report = {"generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    now = datetime.now(timezone.utc)
+    report = {"generated": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+              # The model serving production right now: the open window if one covers now, else the default.
+              # The bench UI uses it as the base every other model is compared against.
+              "production": attribute(now, cfg),
               "windows": cfg.get("windows", []), "models": aggregate(fetch(cfg), cfg)}
     tmp = argv[2] + ".tmp"
     with open(tmp, "w") as handle:
