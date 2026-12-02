@@ -4,6 +4,8 @@ name: ci
 # Jobs reach the forge through FORGE_URL (set by the runner). No deploy credentials belong here: the runner executes PR code.
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 jobs:
@@ -25,3 +27,53 @@ jobs:
           for t in tests/test_*.py; do python3 "$t" || rc=1; done
           python3 -m py_compile barrelgirl/*.py
           exit $rc
+
+  # The image as a forge package: built on every PR and push, pushed only from main (a pull_request run executes
+  # untrusted code and holds no push credential). The job token publishes packages of this repo; FORGE_REGISTRY is
+  # the forge's plain host port the dind trusts. Tags: the commit sha, and latest on main. The source label links
+  # the package to this repo, which keeps it private.
+  image:
+    runs-on: homelab-ci
+    container:
+      image: docker:29.10.1-cli
+    env:
+      DOCKER_HOST: tcp://172.17.0.1:2375
+    steps:
+      - name: Fetch the source archive
+        run: |
+          set -euo pipefail
+          mkdir -p /work
+          wget -qO- --header="Authorization: token ${{ github.token }}" \
+            "${FORGE_URL}/api/v1/repos/${{ github.repository }}/archive/${{ github.sha }}.tar.gz" \
+            | tar xz --strip-components=1 -C /work
+      - name: Build
+        run: |
+          set -euo pipefail
+          IMG="${FORGE_REGISTRY}/${{ github.repository }}"
+          docker build \
+            --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
+            --label "org.opencontainers.image.revision=${{ github.sha }}" \
+            -t "${IMG}:${{ github.sha }}" /work
+      - name: Push to the forge registry (main only)
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          IMG="${FORGE_REGISTRY}/${{ github.repository }}"
+          echo "${{ github.token }}" | docker login "${FORGE_REGISTRY}" -u "${{ github.actor }}" --password-stdin
+          docker push "${IMG}:${{ github.sha }}"
+          docker tag "${IMG}:${{ github.sha }}" "${IMG}:latest"
+          docker push "${IMG}:latest"
+          docker image inspect --format 'digest {{ index .RepoDigests 0 }}' "${IMG}:${{ github.sha }}"
+      # Dormant: the public copy on Docker Hub, only from main and only once the repo variable PUBLISH_DOCKERHUB is
+      # true (owner decision: no public image before the licence and a first release). Credentials are repo secrets.
+      - name: Push to Docker Hub (main only, when PUBLISH_DOCKERHUB is true)
+        if: github.event_name == 'push' && vars.PUBLISH_DOCKERHUB == 'true'
+        run: |
+          set -euo pipefail
+          IMG="${FORGE_REGISTRY}/${{ github.repository }}"
+          HUB="docker.io/${{ secrets.DOCKERHUB_USERNAME }}/barrelgirl"
+          echo "${{ secrets.DOCKERHUB_TOKEN }}" | docker login docker.io -u "${{ secrets.DOCKERHUB_USERNAME }}" --password-stdin
+          docker tag "${IMG}:${{ github.sha }}" "${HUB}:${{ github.sha }}"
+          docker tag "${IMG}:${{ github.sha }}" "${HUB}:latest"
+          docker push "${HUB}:${{ github.sha }}"
+          docker push "${HUB}:latest"
