@@ -288,6 +288,13 @@ class Atlas(unittest.TestCase):
         speed = by_title(bench_atlas.build(runs, history))["Ink"]["speed"]
         self.assertEqual((speed["x"], speed["latest_x"], speed["differs"]), (80.0, 40.0, True))
 
+    def test_variant_gets_its_own_production_entry_not_the_base(self):
+        rel = {"models": {"org-ink": {"requests": 82, "failed_pct": 2.4, "runaway_pct": 6.2, "since": "2026-12-01"},
+                          "org-ink--low": {"requests": 353, "failed_pct": 0.0, "runaway_pct": 0.8, "since": "2026-12-01"}}}
+        self.assertEqual(bench_atlas.prod_record(rel, "org-ink")["requests"], 82)
+        self.assertEqual(bench_atlas.prod_record(rel, "org-ink--low")["requests"], 353)
+        self.assertIsNone(bench_atlas.prod_record(rel, "org-ink--medium"))
+
     def test_missing_reliability_is_a_gap_not_an_error(self):
         data = build()
         self.assertFalse(data["reliability"])

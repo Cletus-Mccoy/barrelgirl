@@ -191,8 +191,10 @@ def load_reliability(runs):
     return None
 
 
-def prod_record(rel, model):
-    m = ((rel or {}).get("models") or {}).get(model.key)
+def prod_record(rel, key):
+    """The production entry of one entity: reliability.json is keyed like the page's entity ids (base model key, plus
+    --<variant> for a recipe variant), so a variant never inherits the base model's figures (card 1115)."""
+    m = ((rel or {}).get("models") or {}).get(key)
     if not isinstance(m, dict) or not m.get("requests"):
         return None
     failed, runaway = m.get("failed_pct"), m.get("runaway_pct")
@@ -377,7 +379,7 @@ def entity_record(e, idx, std, include_nc, cells, rel):
     lcells = [c for c in cells if c[0] == "ladder"]
     sp, ag, lg = speed_record(e, std, include_nc), agent_record(fe, a2a), ladder_record(fe, lcells)
     l2 = ladder2_record(fe, [c for c in cells if c[0] == "ladder2"])
-    pr = prod_record(rel, e["model"])
+    pr = prod_record(rel, e["key"])
     st = stack_record(e, std)
     gaps = []
     if not sp:
