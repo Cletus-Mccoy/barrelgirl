@@ -182,8 +182,13 @@ def prod_record(rel, model):
     top = next((b for b in buckets if b.get("label") == RUNAWAY_BUCKET), None)
     top_pct = round(100 * top["runaway"] / top["ok"], 1) if top and top.get("ok") else None
     tone = "good" if (failed or 0) <= 2 and (runaway or 0) <= 2 else "warn"
+    at = m.get("all_time") if isinstance(m.get("all_time"), dict) else None
     return {"requests": m["requests"], "failed_pct": num(failed), "runaway_pct": num(runaway), "since": m.get("since", ""), "p95_s": num(m.get("p95_s")),
-            "buckets": buckets, "top_runaway_pct": top_pct, "top_n": top.get("ok") if top else None, "tone": tone}
+            "buckets": buckets, "top_runaway_pct": top_pct, "top_n": top.get("ok") if top else None, "tone": tone,
+            # The headline covers the model's trailing recent_days of serving time; all_time keeps the whole record.
+            "recent_days": m.get("recent_days"),
+            "all_time": {"since": at.get("since", ""), "requests": at.get("requests"), "failed_pct": num(at.get("failed_pct")),
+                         "runaway_pct": num(at.get("runaway_pct"))} if at else None}
 
 
 # ---- stack -----------------------------------------------------------------------------------------

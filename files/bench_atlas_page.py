@@ -65,9 +65,16 @@ tr:last-child td{border-bottom:0}
 .drawer.open{transform:none}
 .drawer h3{margin:0 0 2px;font-size:17px;padding-right:36px}
 .drawer .x{position:absolute;top:14px;right:14px;border:0;background:var(--panel2);color:var(--ink);border-radius:7px;width:30px;height:30px;cursor:pointer;font-size:16px}
-.kv{display:grid;grid-template-columns:130px 1fr;gap:6px 10px;font-size:12.5px;margin:12px 0}
-.kv dt{color:var(--mute)}.kv dd{margin:0;font-family:var(--mono);font-size:12px;word-break:break-word}
-.links{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.kv{display:grid;grid-template-columns:132px 1fr;gap:7px 12px;font-size:12.5px;margin:12px 0;align-items:baseline}
+.kv dt{color:var(--mute)}.kv dd{margin:0;word-break:break-word}
+.kv dd.num{font-family:var(--mono);font-size:12px;font-variant-numeric:tabular-nums}
+.kv dd.mono{font-family:var(--mono);font-size:11.5px;color:var(--mute)}
+.kv .grp{grid-column:1/-1;font-size:10.5px;letter-spacing:.8px;text-transform:uppercase;color:var(--mute);font-weight:600;margin-top:8px;padding-top:9px;border-top:1px solid var(--line)}
+.kv .grp:first-child{margin-top:0;padding-top:0;border-top:0}
+.kv .mbar{display:inline-flex;align-items:center;gap:8px}.kv .mbar i{display:inline-block;height:6px;width:90px;border-radius:3px;background:var(--panel2);overflow:hidden;vertical-align:middle}.kv .mbar i b{display:block;height:100%;background:var(--accent)}
+.links{display:flex;flex-direction:column;gap:9px;margin-top:14px;padding-top:10px;border-top:1px solid var(--line)}
+.links .lk{display:flex;flex-direction:column;gap:1px}.links .sub{font:11px var(--mono);color:var(--mute)}
+.links .lkh{font-size:10.5px;letter-spacing:.8px;text-transform:uppercase;color:var(--mute);font-weight:600}
 .links a,.links button{color:var(--accent);background:none;border:0;padding:0;font:inherit;cursor:pointer;text-align:left;text-decoration:underline}
 .msg{border:1px solid var(--line);border-radius:10px;margin:.5rem 0;background:var(--panel2)}
 .msg .r{padding:.2rem .7rem;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute);border-bottom:1px solid var(--line)}
@@ -138,11 +145,22 @@ function linkEl(l){
   if(l.k==='r'){return E('button',{type:'button',text:l.l,onclick:function(){runEvidence(l.p)}})}
   return E('span',{text:l.l});
 }
+function kvRow(r){
+  if(r[0]==='#')return [E('div',{class:'grp',text:r[1]})];
+  var v=r[1],kind=r[2];
+  if(kind==='bar'){var pct=Math.max(0,Math.min(100,+v||0));return [E('dt',{text:r[0]}),E('dd',{class:'mbar'},E('i',{},E('b',{style:'width:'+pct+'%'})),E('span',{class:'num',text:f0(pct)+'%'}))]}
+  if(kind==='chip')return [E('dt',{text:r[0]}),E('dd',{},E('span',{class:'chip '+(r[3]||''),text:v}),r[4]?E('span',{class:'mono',style:'margin-left:8px',text:r[4]}):null)];
+  if(kind==='mono')return [E('dt',{text:r[0]}),E('dd',{class:'mono',text:v})];
+  var num=/^[\d.,%+\-–\s×·a-z/()]*\d[\d.,%+\-–\s×·a-z/()]*$/i.test(String(v))&&String(v).length<=28;
+  return [E('dt',{text:r[0]}),E('dd',{class:num?'num':'',text:v})];
+}
 function evidence(title,rows,links,sub){
   dbody.textContent='';
+  var real=(links||[]).filter(function(l){return l.k!=='x'}),notes=(links||[]).filter(function(l){return l.k==='x'});
   add(dbody,[E('h3',{text:title}),E('div',{class:'note',style:'text-align:left;margin:2px 0 8px',text:sub||'Evidence for this number'}),
-    E('dl',{class:'kv'},rows.map(function(r){return [E('dt',{text:r[0]}),E('dd',{text:r[1]})]})),
-    links&&links.length?E('div',{class:'links'},links.map(linkEl)):null]);
+    E('dl',{class:'kv'},rows.map(kvRow)),
+    real.length?E('div',{class:'links'},[E('div',{class:'lkh',text:real.length>1?'Runs behind this number':'Run behind this number'})].concat(real.map(function(l){return E('div',{class:'lk'},linkEl(l),l.s?E('span',{class:'sub',text:l.s}):null)}))):null,
+    notes.length?E('div',{class:'note',style:'text-align:left;margin-top:10px'},notes.map(function(l){return E('div',{text:l.l})})):null]);
   openDrawer();
 }
 function showFile(l){
@@ -170,11 +188,20 @@ function runEvidence(dir){
   evidence(r.label||r.dir,[['Folder',r.dir],['When',r.when],['Suites',r.suites.join(', ')||'–'],['Models',r.models.join(', ')||'–'],['Stack',r.stack+(r.hash?' ('+r.hash.slice(0,8)+')':'')]],links,'Run');
 }
 function stackRows(r){
-  var s=r.stack;
-  if(!s.known)return [['Stack','unknown (older run without stack.json)']];
-  return [['Stack hash',(s.hash||'').slice(0,12)+(s.comparable?' (standard, comparable)':' (NOT comparable to the standard)')],['Standard',D.std?D.std.slice(0,12)+' · '+D.std_src:'none known'],['Settings',s.summary||'–']];
+  var s=r.stack,out=[['#','Stack of the newest run']];
+  if(!s.known)return out.concat([['Stack','unknown (older run without stack.json)']]);
+  out.push(['Comparable',s.comparable?'yes, the standard stack':'no, differs from the standard','chip',s.comparable?'good':'warn',(s.hash||'').slice(0,12)]);
+  if(!s.comparable)out.push(['Standard hash',(D.std?D.std.slice(0,12):'none known')+(D.std_src?' · '+D.std_src:''),'mono']);
+  String(s.summary||'').split(' | ').forEach(function(part){var i=part.indexOf(':');if(i<0)return;var k=part.slice(0,i).trim(),v=part.slice(i+1).trim().replace(/, /g,' · ');out.push([k.charAt(0).toUpperCase()+k.slice(1),v])});
+  return out;
 }
-function runLink(dir,label){return {k:'r',p:dir,l:label||('Run folder '+dir)}}
+function fmtWhen(v){v=String(v||'');var m=v.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/);return m?m[1]+' '+m[2]:v}
+function runLink(dir,label){
+  var run=D.runs.filter(function(x){return x.dir===dir})[0];
+  var what=run?((run.suites||[]).join(', ')||'run'):'run',when=run?fmtWhen(run.when):'';
+  var l=label||(what.charAt(0).toUpperCase()+what.slice(1)+(when?' · '+when:''));
+  return {k:'r',p:dir,l:l,s:dir};
+}
 
 /* ---------- number cells ---------- */
 function speedCell(r){
@@ -208,26 +235,31 @@ function openEv(r,kind){
     Object.keys(b.dec).forEach(function(k){if(b.dec[k]!=null)rows.push(['Decode '+k,f1(b.dec[k])+' tok/s'+(b.ttft[k]!=null?' · first token '+f1(b.ttft[k])+' s':'')])});
     if(b.conc8!=null)rows.push(['8 requests at once',f1(b.conc8)+' tok/s total']);
     if(b.thinking)rows.push(['Thinking',b.thinking]);
-    if(s.differs)rows.push(['Latest run',f1(s.latest_x)+' tok/s on '+lt.when.slice(0,10)+(s.latest_hash_differs?' (different stack)':'')]);
-    return evidence(r.title+': speed',rows.concat(stackRows(r)),[runLink(b.dir,'Best run '+b.dir)].concat(s.differs?[runLink(lt.dir,'Latest run '+lt.dir)]:[]));
+    if(s.differs)rows.push(['Latest run',f1(s.latest_x)+' tok/s on '+fmtWhen(lt.when)+(s.latest_hash_differs?' (different stack)':'')]);
+    rows.splice(2,0,['#','Decode by context, best run']);
+    var lk=[runLink(b.dir)];lk[0].l='Best run · '+lk[0].l;if(s.differs){var l2=runLink(lt.dir);l2.l='Latest run · '+l2.l;lk.push(l2)}
+    return evidence(r.title+': speed',rows.concat(stackRows(r)),lk);
   }
   if(kind==='agents'){var a=r.agents,rows2=[['Score (best)',f1(a.best)+'%'],['Score (latest)',f1(a.latest)+'%'],['Cells',a.n+' of '+a.N+(a.partial?' · includes a partial run':'')]];
-    Object.keys(a.by_agent).forEach(function(k){rows2.push([k,f0(a.by_agent[k])+'%'])});
+    rows2.push(['#','Pass rate by agent']);Object.keys(a.by_agent).forEach(function(k){rows2.push([k,a.by_agent[k],'bar'])});
     if(a.empty)rows2.push(['No reply text',a.empty+' runs completed without answer text (counted as not passed)']);
     var dirs={};a.grid.forEach(function(g){dirs[g.dir]=1});
     return evidence(r.title+': agents',rows2.concat(stackRows(r)),Object.keys(dirs).map(function(d){return runLink(d)}).concat([{k:'x',l:'Per episode cells with transcripts are in the Agents pane of the model page.'}]));
   }
   if(kind==='ladder'){var l=r.ladder,rows3=[['Score (best)',f1(l.best)+'%'],['Score (latest)',f1(l.latest)+'%'],['Rungs',l.n+' of '+l.N]];
-    l.rungs.forEach(function(g){rows3.push([g.label,f0(g.best)+'% tool correct (n='+g.n+(g.bad_args?', bad args '+f0(g.bad_args)+'%':'')+')'])});
+    rows3.push(['#','Tool correct by context size']);l.rungs.forEach(function(g){rows3.push([g.label,g.best,'bar'])});
+    var ba=l.rungs.filter(function(g){return g.bad_args});if(ba.length)rows3.push(['Bad arguments',ba.map(function(g){return g.label+' '+f0(g.bad_args)+'%'}).join(' · ')]);
+    rows3.push(['Repetitions per rung',String(l.rungs[0]?l.rungs[0].n:'–')]);
     if(l.ttft_top!=null)rows3.push(['First token at the top rung',f1(l.ttft_top)+' s']);
     var d3={};l.rungs.forEach(function(g){d3[g.dir]=1});
     return evidence(r.title+': context ladder',rows3.concat(stackRows(r)),Object.keys(d3).map(function(d){return runLink(d)}));
   }
   if(kind==='prod'){var p=r.prod;if(!p)return evidence(r.title+': production',[['Status',D.reliability?'No entry for this model in reliability.json':'reliability.json is not present: the usage export (card 1115) has not run'],['Window','–']]);
-    var rows4=[['Source','LiteLLM usage DB, exported '+(D.reliability_generated||'?')],['Since',p.since||'–'],['Requests',String(p.requests)],['Failed (5xx)',f1(p.failed_pct)+'%'],['Runaway (32,000+ tokens)',f1(p.runaway_pct)+'%'],['p95 latency',p.p95_s==null?'–':f0(p.p95_s)+' s']];
-    if(p.top_runaway_pct!=null)rows4.push(['Runaway at 80k and over',f1(p.top_runaway_pct)+'% of '+p.top_n+' ok calls']);
-    (p.buckets||[]).forEach(function(b){rows4.push(['Prompt '+b.label,b.runaway+' runaway of '+b.ok+' ok'])});
-    (D.windows||[]).forEach(function(w){if(w.model&&r.title.toLowerCase().indexOf(String(w.model).toLowerCase().split('/').pop())>=0)rows4.push(['Window',(w.from||'')+' to '+(w.to||'now')+(w.note?' · '+w.note:'')])});
+    var rows4=[['#','Headline'],['Window',p.recent_days?'last '+p.recent_days+' days this model served, since '+fmtWhen(p.since):fmtWhen(p.since)||'–'],['Requests',String(p.requests)],['Failed (5xx)',f1(p.failed_pct)+'%'],['Runaway (32,000+ tokens)',f1(p.runaway_pct)+'%'],['p95 latency',p.p95_s==null?'–':f0(p.p95_s)+' s']];
+    rows4.push(['#','Runaway by prompt size']);(p.buckets||[]).forEach(function(b){rows4.push([b.label,b.ok?(100*b.runaway/b.ok):0,'bar']);rows4.push(['',b.runaway+' runaway of '+b.ok+' ok calls','mono'])});
+    if(p.all_time)rows4.push(['#','All time, outage days included'],['Since',fmtWhen(p.all_time.since)||'?'],['Requests',String(p.all_time.requests)],['Failed (5xx)',f1(p.all_time.failed_pct)+'%'],['Runaway',f1(p.all_time.runaway_pct)+'%']);
+    rows4.push(['#','Source'],['Export','LiteLLM usage DB, '+(fmtWhen(D.reliability_generated)||'?')],['Counts','5xx only count as failed; tool-call failures and loops are not recorded by the gateway']);
+    (D.windows||[]).forEach(function(w){if(w.model&&r.title.toLowerCase().indexOf(String(w.model).toLowerCase().split('/').pop())>=0)rows4.push(['Served',fmtWhen(w.from)+' to '+(w.to?fmtWhen(w.to):'now')+(w.note?' · '+w.note:'')])});
     return evidence(r.title+': production',rows4);
   }
   evidence(r.title+': stack',stackRows(r));
@@ -369,7 +401,7 @@ function prodPane(r,el){
   var p=r.prod;if(!p){add(el,E('p',{class:'note',text:D.reliability?r.title+' has no production traffic in the usage export.':'The usage export (card 1115) has not produced reliability.json yet.'}));return}
   var t=function(k,v){return E('div',{class:'card',style:'text-align:center'},E('div',{style:'font-size:11px;text-transform:uppercase;color:var(--mute)',text:k}),E('div',{style:'font:500 28px var(--mono)',text:v}))};
   add(el,[E('div',{class:'five',style:'grid-template-columns:repeat(4,minmax(0,1fr))'},t('Requests',String(p.requests)),t('Failed (5xx)',f1(p.failed_pct)+'%'),t('Runaway',f1(p.runaway_pct)+'%'),t('p95 latency',p.p95_s==null?'–':f0(p.p95_s)+' s')),
-    E('div',{class:'note',text:'Since '+(p.since||'?')+'. Runaway = a successful call that generated 32,000 tokens or more. '+(p.buckets||[]).map(function(b){return b.label+': '+b.runaway+' of '+b.ok}).join(' · ')+'. Tool-call failures and loops are not recorded by the gateway.'})]);
+    E('div',{class:'note',text:(p.recent_days?'Last '+p.recent_days+' days this model served, since ':'Since ')+(p.since||'?')+(p.all_time?'; all time since '+(p.all_time.since||'?')+': '+f1(p.all_time.failed_pct)+'% failed of '+String(p.all_time.requests)+', outage days included':'')+'. Runaway = a successful call that generated 32,000 tokens or more. '+(p.buckets||[]).map(function(b){return b.label+': '+b.runaway+' of '+b.ok}).join(' · ')+'. Tool-call failures and loops are not recorded by the gateway.'})]);
 }
 
 /* ---------- Run log and method ---------- */

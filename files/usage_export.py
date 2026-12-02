@@ -13,7 +13,7 @@ usage_export.py CONFIG.json OUT.json
 CONFIG: {"container": "litellm-db", "route": "chat", "default_model": "<slug>",
          "windows": [{"from": ISO, "to": ISO, "model": "<slug>", "note": str}],
          "exclude": [{"from": ISO, "to": ISO, "note": str}],
-         "runaway_tokens": 32000}
+         "runaway_tokens": 32000, "recent_days": 21}
 """
 import csv
 import io
@@ -55,43 +55,51 @@ def p95(values):
     return ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))]
 
 
+def _stats(rows, runaway_at):
+    """rows: (when, status, is_5xx, prompt, completion, seconds). Counts over one set of calls."""
+    m = {"since": min(r[0] for r in rows).strftime("%Y-%m-%dT%H:%M:%SZ"), "requests": len(rows), "failed_5xx": 0,
+         "failed_other": 0, "ok": 0, "runaway": 0, "dur": [], "buckets": {b[0]: [0, 0] for b in BUCKETS}}
+    for _when, status, is_5xx, prompt, completion, seconds in rows:
+        if status == "failure":
+            m["failed_5xx" if is_5xx else "failed_other"] += 1
+            continue
+        m["ok"] += 1
+        m["dur"].append(seconds)
+        big = completion >= runaway_at
+        m["runaway"] += big
+        for label, low, high in BUCKETS:
+            if low <= prompt < high:
+                m["buckets"][label][0] += 1
+                m["buckets"][label][1] += big
+    pct = lambda n, d: round(100.0 * n / d, 2) if d else 0.0  # noqa: E731
+    return {"since": m["since"], "requests": m["requests"], "failed_5xx": m["failed_5xx"], "failed_other": m["failed_other"],
+            "failed_pct": pct(m["failed_5xx"], m["requests"]), "ok": m["ok"], "runaway": m["runaway"],
+            "runaway_pct": pct(m["runaway"], m["ok"]), "p95_s": round(p95(m["dur"]), 1) if m["dur"] else None,
+            "buckets": [{"label": k, "ok": v[0], "runaway": v[1]} for k, v in m["buckets"].items()]}
+
+
 def aggregate(rows, cfg):
-    """rows: (iso time, model_group, status, prompt, completion, duration_ms, key alias, error code)."""
+    """rows: (iso time, model_group, status, prompt, completion, duration_ms, key alias, error code).
+
+    Per model the headline figures cover the trailing recent_days of that model's own serving time (default 21),
+    because all-time failed percent mostly counts infrastructure outages; the whole record is kept under all_time."""
     runaway_at = cfg.get("runaway_tokens", 32000)
-    acc = {}
+    recent_days = int(cfg.get("recent_days", 21))
+    per_model = {}
     for iso, _group, status, prompt, completion, ms, alias, code in rows:
         when = parse_time(iso)
         if alias == "-" or _inside(when, cfg.get("exclude", [])):
             continue
-        model = attribute(when, cfg)
-        m = acc.setdefault(model, {"since": iso, "requests": 0, "failed_5xx": 0, "failed_other": 0, "ok": 0,
-                                   "runaway": 0, "dur": [], "buckets": {b[0]: [0, 0] for b in BUCKETS}})
-        m["since"] = min(m["since"], iso)
-        m["requests"] += 1
-        if status == "failure":
-            if str(code).isdigit() and int(code) >= 500:
-                m["failed_5xx"] += 1
-            else:
-                m["failed_other"] += 1
-            continue
-        m["ok"] += 1
-        m["dur"].append(int(ms) / 1000.0)
-        big = int(completion) >= runaway_at
-        m["runaway"] += big
-        for label, low, high in BUCKETS:
-            if low <= int(prompt) < high:
-                m["buckets"][label][0] += 1
-                m["buckets"][label][1] += big
+        is_5xx = str(code).isdigit() and int(code) >= 500
+        per_model.setdefault(attribute(when, cfg), []).append((when, status, is_5xx, int(prompt), int(completion), int(ms) / 1000.0))
     out = {}
-    for model, m in sorted(acc.items()):
-        pct = lambda n, d: round(100.0 * n / d, 2) if d else 0.0  # noqa: E731
-        out[model] = {
-            "since": m["since"], "requests": m["requests"], "failed_5xx": m["failed_5xx"],
-            "failed_other": m["failed_other"], "failed_pct": pct(m["failed_5xx"], m["requests"]),
-            "ok": m["ok"], "runaway": m["runaway"], "runaway_pct": pct(m["runaway"], m["ok"]),
-            "p95_s": round(p95(m["dur"]), 1) if m["dur"] else None,
-            "buckets": [{"label": k, "ok": v[0], "runaway": v[1]} for k, v in m["buckets"].items()],
-        }
+    for model, calls in sorted(per_model.items()):
+        last = max(c[0] for c in calls)
+        recent = [c for c in calls if (last - c[0]).total_seconds() <= recent_days * 86400]
+        entry = _stats(recent, runaway_at)
+        entry["recent_days"] = recent_days
+        entry["all_time"] = _stats(calls, runaway_at)
+        out[model] = entry
     return out
 
 
