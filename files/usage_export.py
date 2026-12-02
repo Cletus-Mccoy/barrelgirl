@@ -7,7 +7,9 @@ Production column and knows which model serves production (card 1115). Counts an
 The gateway alias hides which engine served a call, so the site declares attribution windows
 (a model name for a time range) in the inventory; calls outside every window belong to
 default_model. Requests made by the master key (alias "-") are left out (benchmark sweeps,
-admin), and so are the exclude windows (benchmark A2A runs that went through consumer keys).
+admin), and so are the exclude windows: the ones declared in CONFIG plus one per benchmark result
+folder next to OUT (folder stamp to its last written file plus two minutes), because agent benches
+go through the consumer keys and swap the engine to other models for hours.
 
 usage_export.py CONFIG.json OUT.json
 CONFIG: {"container": "litellm-db", "route": "chat", "default_model": "<slug>",
@@ -18,9 +20,11 @@ CONFIG: {"container": "litellm-db", "route": "chat", "default_model": "<slug>",
 import csv
 import io
 import json
+import os
+import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 BUCKETS = (("<20k", 0, 20000), ("20-80k", 20000, 80000), ("80k+", 80000, 10**12))
 SQL = """COPY (
@@ -35,6 +39,41 @@ SQL = """COPY (
 def parse_time(text):
     when = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+STAMP = re.compile(r"^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})")
+SETTLE_SECONDS = 120
+
+
+def auto_exclude(results_dir):
+    """One exclude window per benchmark run folder: its name stamp (local time of this host, like the folder
+    names history.py makes) to the newest file inside it plus SETTLE_SECONDS. Folders without files are skipped."""
+    out = []
+    try:
+        names = sorted(os.listdir(results_dir))
+    except OSError:
+        return out
+    for name in names:
+        m = STAMP.match(name)
+        path = os.path.join(results_dir, name)
+        if not m or not os.path.isdir(path):
+            continue
+        start = datetime(*(int(x) for x in m.groups())).astimezone()
+        newest = 0.0
+        for root, _dirs, files in os.walk(path):
+            for f in files:
+                try:
+                    newest = max(newest, os.stat(os.path.join(root, f)).st_mtime)
+                except OSError:
+                    pass
+        if not newest:
+            continue
+        end = datetime.fromtimestamp(newest, timezone.utc) + timedelta(seconds=SETTLE_SECONDS)
+        if end < start:
+            continue
+        out.append({"from": start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "to": end.strftime("%Y-%m-%dT%H:%M:%SZ"), "note": "bench run " + name})
+    return out
 
 
 def _inside(when, spans):
@@ -117,8 +156,10 @@ def main(argv):
     if len(argv) != 3:
         raise SystemExit(__doc__)
     cfg = json.load(open(argv[1]))
+    auto = auto_exclude(cfg.get("results_dir") or os.path.dirname(os.path.abspath(argv[2])))
+    cfg["exclude"] = list(cfg.get("exclude", [])) + auto
     now = datetime.now(timezone.utc)
-    report = {"generated": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    report = {"generated": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "excluded_bench_runs": len(auto),
               # The model serving production right now: the open window if one covers now, else the default.
               # The bench UI uses it as the base every other model is compared against.
               "production": attribute(now, cfg),
@@ -126,9 +167,8 @@ def main(argv):
     tmp = argv[2] + ".tmp"
     with open(tmp, "w") as handle:
         json.dump(report, handle, indent=1)
-    import os
     os.replace(tmp, argv[2])
-    print("usage export: %d models -> %s" % (len(report["models"]), argv[2]))
+    print("usage export: %d models, %d bench runs excluded -> %s" % (len(report["models"]), len(auto), argv[2]))
 
 
 if __name__ == "__main__":
