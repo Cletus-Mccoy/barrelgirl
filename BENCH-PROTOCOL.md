@@ -1,6 +1,6 @@
 # Bench protocol: result files the page reads
 
-The history page (`history.py` with `bench_ui.py`, `bench_charts.py`, `bench_ladder.py`) renders a results directory. Every run is a
+The history page (`history.py` with `bench_ui.py`, `bench_atlas.py`, `bench_atlas_page.py`, `bench_ladder.py`) renders a results directory. Every run is a
 directory named `<YYYYMMDD>-<HHMMSS>-<label>`. This file is the contract between the bench scripts that write results and the page.
 Old runs stay readable: a file that is missing is shown as unknown, never as an error.
 
@@ -94,16 +94,16 @@ A run is comparable when its `stack_hash` equals the `standard_hash`: gateway sa
 max_tokens 32768, `reasoning_effort` dropped), the `loop_breaker` guard, and no default chat template kwargs on the engine. `stamp.py` and
 `stack_gateway.py` hold these constants; change them together with `vars/model_config.yml`.
 
-## The total agent score (Compare tab)
+## The agent score (Verdict, Compare and Model views)
 
 A score is built from cells, the same cells for every model:
 
 * `agent x episode` for Agent Zero, Hermes, OpenClaw and control, empty search, blocked: value = pass rate x (1 - loop rate).
 * one cell per ladder rung: value = tool-correct rate x (1 - loop rate).
 
-The dot is the mean of the BEST value per cell, the ring is the mean of the LATEST value per cell, and the arrow between them is the change.
-A cell nobody measured is missing: it is never counted as zero. A model with fewer cells than the others is drawn hollow with an
-`n/N cells` badge. The scripted chat test is not an agent product and is not part of the score. The x axis is single-stream decode speed
-(toggle: agent episodes per hour). Agent runs use the `loop_breaker` guard, so loop rates are measured with it on.
+The agent score is the mean of the BEST value per cell; a small hollow dot on a dashed line under it shows the mean of the LATEST value per cell.
+A cell nobody measured is missing: it is never counted as zero, and a model with fewer cells than the others says `n of N cells`. A partial run
+(`params.partial` in its agent file) is flagged. The scripted chat test is not an agent product and is not part of the score. The x axis of the
+Verdict chart is decode speed of one request. Agent runs use the `loop_breaker` guard, so loop rates are measured with it on.
 
-The Coverage tab lists the latest result per cell: repetitions, pass, loop, date, stack hash, bad args and no-reply-text counts.
+The Still to run strip and the Agents pane list the missing and the latest result per cell: repetitions, pass, loop, date, stack hash, bad args and no-reply-text counts.

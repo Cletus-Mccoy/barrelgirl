@@ -1,0 +1,462 @@
+"""Bench Atlas data layer: result folders in, one JSON-serialisable dict out (rendered by bench_atlas_page.py, used by bench_ui.render).
+
+One unit per model and recipe variant (an "entity", from bench_ladder.entities, plus entities for models that only have speed runs).
+Every entity carries the same five numbers, so any two models line up:
+  speed       decode tok/s of one request at 1k context (speed suite, else GuideLLM single stream), best run and latest run
+  agents      mean over the agent cells (agent x episode) of pass x (1 - loop), best per cell, latest per cell
+  context     the same for the ladder rungs
+  production  failed and runaway percent from reliability.json (optional, written by the usage export of card 1115)
+  stack       the newest stack snapshot and whether it is the standard stack
+Not-comparable results (stack hash differs from the standard) are left out of the numbers unless include_nc is set; the page embeds both
+datasets and a toggle picks one. Nothing is invented: a missing number is None and the page draws a gap.
+"""
+import json
+import re
+from collections import Counter
+from pathlib import Path
+
+import bench_ladder as lad
+import bench_ui as ui
+
+SIZES = ("1k", "16k", "80k", "120k")
+RUNAWAY_BUCKET = "80k+"
+
+
+def ok_stack(hash_, std):
+    """True when a result may be compared: its stack is the standard one, or nothing is known (old runs) or no standard exists."""
+    return not hash_ or not std or hash_ == std
+
+
+def num(v, nd=1):
+    return None if v is None else round(float(v), nd)
+
+
+# ---- entities --------------------------------------------------------------------------------------
+
+def all_entities(models):
+    """lad.entities plus an empty entity for every model and variant that only has speed runs, so no benched model is missing."""
+    ents = lad.entities(models)
+    have = {e["key"] for e in ents}
+    for m in models:
+        tags = {lad.tag_of(r) for r in m.runs.values()} - {""}
+        variants = {lad.variant_name(lad.tag_of(x["run"]), tags) for x in list(m.points) + list(m.vbench)} or {""}
+        for vn in sorted(variants):
+            key = m.key + ("--" + vn if vn else "")
+            if key in have:
+                continue
+            ents.append({"model": m, "variant": vn, "tags": tags, "cells": {}, "ladders": [], "stacks": [], "key": key,
+                         "title": m.title + (f" · {vn}" if vn else "")})
+            have.add(key)
+    return sorted(ents, key=lambda e: (e["model"].title.lower(), e["variant"]))
+
+
+def filtered(e, std, include_nc):
+    keep = (lambda x: True) if include_nc else (lambda x: ok_stack(x.get("hash"), std))
+    cells = {c: [x for x in es if keep(x)] for c, es in e["cells"].items()}
+    return dict(e, cells={c: es for c, es in cells.items() if es},
+                ladders=[l for l in e["ladders"] if include_nc or ok_stack(lad.stack_hash(l["run"]), std)])
+
+
+# ---- speed -----------------------------------------------------------------------------------------
+
+def vb_summary(v):
+    dec = {s: num(ui.vbench_decode(v, s)) for s in SIZES}
+    ttft = {s: num(ui.vbench_ttft(v, s)) for s in SIZES}
+    return {"dec": dec, "ttft": ttft, "conc8": num(ui.vbench_decode(v, "1k", conc=True) or ui.vbench_decode(v, "16k", conc=True)),
+            "dir": v["dir"], "when": v["when"], "epoch": v["epoch"], "hash": lad.stack_hash(v["run"]), "thinking": v.get("thinking") or "",
+            "src": "speed suite"}
+
+
+def gl_summary(p):
+    return {"dec": {"1k": num(p["single"])}, "ttft": {"1k": num((p["ttft"] or 0) / 1000) if p["ttft"] is not None else None}, "conc8": None,
+            "dir": p["dir"], "when": p["when"], "epoch": p["epoch"], "hash": lad.stack_hash(p["run"]), "thinking": "", "src": "GuideLLM single stream"}
+
+
+def headline(s):
+    for size in SIZES:
+        if s["dec"].get(size) is not None:
+            return s["dec"][size], size
+    return None, ""
+
+
+def speed_record(e, std, include_nc):
+    sub = lad.sub_model(e["model"], e["variant"], e["tags"])
+    keep = lambda run: include_nc or ok_stack(lad.stack_hash(run), std)
+    sums = [vb_summary(v) for v in sub.vbench if keep(v["run"])]
+    if not sums:
+        sums = [gl_summary(p) for p in sub.points if p["single"] is not None and keep(p["run"])]
+    sums = [s for s in sums if headline(s)[0] is not None]
+    if not sums:
+        return None
+    best = max(sums, key=lambda s: (headline(s)[0], s["epoch"]))
+    latest = max(sums, key=lambda s: s["epoch"])
+    x, at = headline(best)
+    lx, _ = headline(latest)
+    return {"x": x, "at": at, "best": best, "latest": latest, "latest_x": lx,
+            "differs": latest["dir"] != best["dir"] and lx is not None and abs(lx - x) >= 0.05 * x,
+            "latest_hash_differs": bool(latest["hash"] and best["hash"] and latest["hash"] != best["hash"])}
+
+
+# ---- agents and context ----------------------------------------------------------------------------
+
+def outcome_text(outcomes):
+    return ", ".join(f"{k} {v}" for k, v in sorted(outcomes.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+def transcript_links(entry, agent, ep, cap=5):
+    run, stem = entry["run"], entry.get("stem") or ""
+    root = Path(run["path"]) / "transcripts" if run.get("path") else None
+    if root is not None and not (root / stem).is_dir():   # a rebuilt report may name the directory after the agent
+        stem = stem.split("__")[0] + "__" + agent
+    base = root / stem if root is not None else None
+    links = []
+    for rep in entry.get("repeats", [])[:cap]:
+        rel = f'{run["dir"]}/transcripts/{stem}/a2a-{ep}-{rep}.json'
+        if base is None or (base / f"a2a-{ep}-{rep}.json").exists():
+            links.append({"k": "t", "p": rel, "l": f"{ep} repetition {rep}"})
+    return links
+
+
+def agent_record(fe, a2a_cells):
+    sc = lad.score(fe, a2a_cells)
+    if not sc:
+        return None
+    grid, per_agent = [], {}
+    for c in a2a_cells:
+        es = fe["cells"].get(c)
+        if not es:
+            continue
+        b, l = lad.pick_best(es), lad.pick_latest(es)
+        per_agent.setdefault(c[1], []).append(b["value"])
+        grid.append({"agent": c[1], "ep": c[2], "passed": b["passed"], "n": b["n"], "loop": round(100 * b["loop"]), "mode": outcome_text(b["outcomes"]),
+                     "when": b["when"][:10], "dir": b["run"]["dir"], "hash": b["hash"], "partial": b["partial"], "empty": b["empty"], "no_trace": b["no_trace"],
+                     "latest": None if l is b else {"passed": l["passed"], "n": l["n"], "when": l["when"][:10]},
+                     "links": transcript_links(b, c[1], c[2])})
+    return {"best": num(sc["best"]), "latest": num(sc["latest"]), "n": sc["n"], "N": sc["N"], "complete": sc["complete"],
+            "partial": any(g["partial"] for g in grid), "empty": sum(g["empty"] for g in grid),
+            "by_agent": {a: num(100 * sum(v) / len(v)) for a, v in per_agent.items()},
+            "grid": grid}
+
+
+def ladder_record(fe, ladder_cells):
+    sc = lad.score(fe, ladder_cells)
+    if not sc:
+        return None
+    rungs = []
+    for c in ladder_cells:
+        es = fe["cells"].get(c)
+        if not es:
+            continue
+        b, l = lad.pick_best(es), lad.pick_latest(es)
+        rungs.append({"tokens": c[1], "label": lad.rung_label(c[1]), "best": num(100 * b["value"]), "latest": num(100 * l["value"]), "n": b["n"],
+                      "bad_args": num(None if b["bad_args"] is None else 100 * b["bad_args"]), "when": b["when"][:10], "dir": b["run"]["dir"], "hash": b["hash"]})
+    ttft = None
+    if fe["ladders"]:
+        newest = max(fe["ladders"], key=lambda x: x["epoch"])
+        big = max((r for r in newest["data"].get("rungs", []) if isinstance(r.get("tokens"), int)), key=lambda r: r["tokens"], default=None)
+        ttft = num(big.get("ttft_mean")) if big else None
+    return {"best": num(sc["best"]), "latest": num(sc["latest"]), "n": sc["n"], "N": sc["N"], "complete": sc["complete"], "rungs": rungs,
+            "min": min((r["best"] for r in rungs), default=None), "max_tokens": max((r["tokens"] for r in rungs), default=None), "ttft_top": ttft}
+
+
+# ---- production reliability (optional file) -----------------------------------------------------------
+
+def load_reliability(runs):
+    """reliability.json next to the result folders, or None when the export has not run (the page then shows gaps)."""
+    for r in runs:
+        if r.get("path"):
+            try:
+                d = json.loads((Path(r["path"]).parent / "reliability.json").read_text())
+                return d if isinstance(d, dict) else None
+            except (OSError, ValueError):
+                return None
+    return None
+
+
+def prod_record(rel, model):
+    m = ((rel or {}).get("models") or {}).get(model.key)
+    if not isinstance(m, dict) or not m.get("requests"):
+        return None
+    failed, runaway = m.get("failed_pct"), m.get("runaway_pct")
+    buckets = m.get("buckets") or []
+    top = next((b for b in buckets if b.get("label") == RUNAWAY_BUCKET), None)
+    top_pct = round(100 * top["runaway"] / top["ok"], 1) if top and top.get("ok") else None
+    tone = "good" if (failed or 0) <= 2 and (runaway or 0) <= 2 else "warn"
+    return {"requests": m["requests"], "failed_pct": num(failed), "runaway_pct": num(runaway), "since": m.get("since", ""), "p95_s": num(m.get("p95_s")),
+            "buckets": buckets, "top_runaway_pct": top_pct, "top_n": top.get("ok") if top else None, "tone": tone}
+
+
+# ---- stack -----------------------------------------------------------------------------------------
+
+def stack_record(e, std):
+    runs = [x["run"] for es in e["cells"].values() for x in es] + [l["run"] for l in e["ladders"]]
+    sub = lad.sub_model(e["model"], e["variant"], e["tags"])
+    runs += [v["run"] for v in sub.vbench] + [p["run"] for p in sub.points]
+    runs = [r for r in runs if lad.stack_of(r)]
+    if not runs:
+        return {"known": False, "comparable": True, "hash": None, "summary": ""}
+    newest = max(runs, key=lambda r: r["epoch"])
+    hs = lad.stack_hash(newest)
+    return {"known": True, "comparable": ok_stack(hs, std), "hash": hs, "summary": lad.stack_summary(lad.stack_of(newest)), "dir": newest["dir"]}
+
+
+# ---- reads: one sentence set per model, computed by fixed rules against the production model ---------------
+#
+# No hand-written per-model prose. Each clause is built from numbers of the two records and returns the facts it
+# used, so the page can show them. A clause whose numbers are missing is left out.
+
+AGENT_DELTA = 5       # points of agent score that count as better or worse
+LADDER_DELTA = 5      # points on the lowest ladder rung
+FAILED_DELTA = 3      # points of failed production requests
+RUNAWAY_TOP = 5       # percent runaway at 80k and over that is flagged
+SMALL_N = 100         # successful calls in a bucket below this: small sample
+SMALL_REPS = 3        # agent repetitions in a cell below this: small sample
+
+
+def production_model(rel, recs):
+    """(model key, how it was determined). Only reliability.json knows what production served; without it there is none."""
+    keys = {r["model"] for r in recs}
+    rel = rel or {}
+    named = ui.slug(rel["production"]) if rel.get("production") else None
+    if named in keys:
+        return named, "named in reliability.json"
+    still_open = [w for w in rel.get("windows") or [] if w.get("model") and not w.get("to") and ui.slug(w["model"]) in keys]
+    if still_open:
+        return ui.slug(max(still_open, key=lambda w: str(w.get("from") or ""))["model"]), "open serving window in reliability.json"
+    served = {k: v.get("requests") or 0 for k, v in (rel.get("models") or {}).items() if k in keys}
+    if served:
+        return max(served, key=served.get), "most production requests in reliability.json"
+    return None, ""
+
+
+def small_agent_sample(a):
+    return a["partial"] or any(g["n"] < SMALL_REPS for g in a["grid"])
+
+
+def speed_clause(r, base):
+    s = r["speed"]
+    if not s:
+        return None
+    if base is None:
+        return {"text": f"{s['x']:g} tok/s at {s['at']}", "facts": [[f"{r['title']} decode at {s['at']}", f"{s['x']:g} tok/s"]]}
+    b = base["speed"]
+    if not b:
+        return None
+    size = next((k for k in SIZES if s["best"]["dec"].get(k) and b["best"]["dec"].get(k)), None)
+    if not size:
+        return None
+    mine, theirs = s["best"]["dec"][size], b["best"]["dec"][size]
+    ratio = mine / theirs
+    word = "about the same speed as" if 0.9 <= ratio <= 1.1 else f"{ratio:.1f}x the speed of"
+    return {"text": f"{word} {base['title']} ({mine:g} against {theirs:g} tok/s at {size})",
+            "facts": [[f"{r['title']} decode at {size}", f"{mine:g} tok/s"], [f"{base['title']} decode at {size}", f"{theirs:g} tok/s"]]}
+
+
+def agent_clause(r, base, flags):
+    a = r["agents"]
+    if not a:
+        return None
+    facts = [[f"{r['title']} agent score", f"{a['best']:.0f}% over {a['n']} of {a['N']} cells"]]
+    notes = []
+    if small_agent_sample(a):
+        notes.append("small sample")
+    if not a["complete"]:
+        notes.append(f"{a['n']} of {a['N']} cells")
+    if base is None or not base["agents"]:
+        text = f"agents {a['best']:.0f}%"
+    else:
+        b = base["agents"]
+        d = round(a["best"]) - round(b["best"])
+        facts.append([f"{base['title']} agent score", f"{b['best']:.0f}% over {b['n']} of {b['N']} cells"])
+        text = f"agents {a['best']:.0f}% against {b['best']:.0f}% ({d:+d} points)" if d else f"agents {a['best']:.0f}%, level with {base['title']}"
+        if d <= -AGENT_DELTA:
+            flags.append("agents")
+    return {"text": text + (f" [{', '.join(notes)}]" if notes else ""), "facts": facts}
+
+
+def ladder_clause(r, base, flags):
+    g = r["ladder"]
+    if not g or g["min"] is None:
+        return None
+    low = min(g["rungs"], key=lambda x: x["best"])
+    flat = all(x["best"] == g["min"] for x in g["rungs"])
+    facts = [[f"{r['title']} lowest ladder rung", f"{g['min']:.0f}% at {low['label']} ({g['n']} of {g['N']} rungs)"]]
+    text = f"ladder {g['min']:.0f}% on every rung it ran" if flat else f"ladder lowest rung {g['min']:.0f}% at {low['label']}"
+    if base is not None and base["ladder"] and base["ladder"]["min"] is not None:
+        b = base["ladder"]
+        facts.append([f"{base['title']} lowest ladder rung", f"{b['min']:.0f}% ({b['n']} of {b['N']} rungs)"])
+        text += f" against {b['min']:.0f}%"
+        if g["min"] < b["min"] - LADDER_DELTA:
+            flags.append("ladder")
+    elif g["min"] < 90:
+        flags.append("ladder")
+    return {"text": text, "facts": facts}
+
+
+def prod_clauses(r, base, flags):
+    p = r["prod"]
+    if not p:
+        return []
+    b = base["prod"] if base is not None else None
+    out = []
+    if p["failed_pct"] is not None:
+        facts = [[f"{r['title']} failed requests", f"{p['failed_pct']:g}% of {p['requests']}"]]
+        text = f"{p['failed_pct']:g}% failed in production"
+        if b and b["failed_pct"] is not None:
+            facts.append([f"{base['title']} failed requests", f"{b['failed_pct']:g}% of {b['requests']}"])
+            text += f" against {b['failed_pct']:g}%"
+            if p["failed_pct"] > b["failed_pct"] + FAILED_DELTA:
+                flags.append("failed")
+        if p["requests"] < SMALL_N:
+            text += f" [small sample, n={p['requests']}]"
+        out.append({"text": text, "facts": facts})
+    if p["top_runaway_pct"] is not None:
+        facts = [[f"{r['title']} runaway at 80k and over", f"{p['top_runaway_pct']:g}% of {p['top_n']} ok calls"]]
+        text = f"{p['top_runaway_pct']:g}% runaway at 80k and over"
+        if b and b["top_runaway_pct"] is not None:
+            facts.append([f"{base['title']} runaway at 80k and over", f"{b['top_runaway_pct']:g}% of {b['top_n']} ok calls"])
+            text += f" against {b['top_runaway_pct']:g}%"
+        if p["top_runaway_pct"] >= RUNAWAY_TOP and (not b or b["top_runaway_pct"] is None or p["top_runaway_pct"] > b["top_runaway_pct"]):
+            flags.append("runaway")
+        if p["top_n"] < SMALL_N:
+            text += f" [small sample, n={p['top_n']}]"
+        out.append({"text": text, "facts": facts})
+    return out
+
+
+def reads(recs, prod_key):
+    """Attach r["read"] = {text, tone, facts, base} to every record. prod_key: the production model, or None."""
+    candidates = [r for r in recs if r["model"] == prod_key]
+    base_rec = next((r for r in candidates if not r["variant"]), candidates[0] if candidates else None)
+    for r in recs:
+        is_base = base_rec is not None and r["id"] == base_rec["id"]
+        base = None if is_base else base_rec
+        flags = []
+        clauses = [speed_clause(r, base), agent_clause(r, base, flags), ladder_clause(r, base, flags)] + prod_clauses(r, base, flags)
+        clauses = [c for c in clauses if c]
+        text = "; ".join(c["text"] for c in clauses)
+        text = text[:1].upper() + text[1:] + "." if text else ""
+        if is_base:
+            text = ("Production model. " + text).strip()
+        if not r["stack"]["comparable"]:
+            text = (text + " Newest run is on a non-standard stack, not comparable.").strip()
+        r["production"] = is_base
+        r["read"] = {"text": text or "Nothing measured yet.", "tone": "watch" if flags else "steady" if r["agents"] and r["ladder"] else "",
+                     "facts": [f for c in clauses for f in c["facts"]], "base": base["title"] if base else ""}
+
+
+# ---- the record of one entity -----------------------------------------------------------------------
+
+def entity_record(e, idx, std, include_nc, cells, rel):
+    fe = filtered(e, std, include_nc)
+    a2a = [c for c in cells if c[0] == "a2a"]
+    lcells = [c for c in cells if c[0] == "ladder"]
+    sp, ag, lg = speed_record(e, std, include_nc), agent_record(fe, a2a), ladder_record(fe, lcells)
+    pr = prod_record(rel, e["model"])
+    st = stack_record(e, std)
+    gaps = []
+    if not sp:
+        gaps.append("speed")
+    if not ag:
+        gaps.append("agents")
+    elif not ag["complete"]:
+        gaps.append(f"agent cells ({ag['n']} of {ag['N']})")
+    if not lg:
+        gaps.append("context ladder")
+    if not pr:
+        gaps.append("production")
+    m = e["model"]
+    return {"id": e["key"], "model": m.key, "title": e["title"], "org": m.org, "variant": e["variant"], "color": idx % 8,
+            "speed": sp, "agents": ag, "ladder": lg, "prod": pr, "stack": st, "gaps": gaps,
+            "empty": not (sp or ag or lg)}
+
+
+def build_mode(ents, std, include_nc, rel):
+    """One dataset of the page: with or without the results that are not comparable."""
+    fents = [filtered(e, std, include_nc) for e in ents]
+    cells = lad.universe(fents)
+    recs = [entity_record(e, i, std, include_nc, cells, rel) for i, e in enumerate(ents)]
+    # models with the most of the five numbers first (rail, pickers, tables), colours handed out in that order
+    recs = sorted((r for r in recs if not r["empty"]), key=lambda r: (-sum(1 for k in ("speed", "agents", "ladder", "prod") if r[k]), r["title"].lower()))
+    prod_key, how = production_model(rel, recs)
+    reads(recs, prod_key)
+    return {"ents": recs, "cells": [list(c) for c in cells], "production": next((r["title"] for r in recs if r["production"]), ""), "production_how": how}
+
+
+# ---- run log ------------------------------------------------------------------------------------------
+
+def run_log(runs, models, std):
+    by_dir = {}
+    for m in models:
+        for d in m.runs:
+            by_dir.setdefault(d, set()).add(m.title)
+    out = []
+    for r in sorted(runs, key=lambda r: r["epoch"], reverse=True):
+        suites = [k for k, v in (("speed", r["rows"] or r.get("vbench")), ("agents", r.get("agents")), ("ladder", r.get("ladder")), ("discovery", r.get("discovery"))) if v]
+        hs = lad.stack_hash(r)
+        out.append({"dir": r["dir"], "when": r["when"], "label": r["label"], "suites": suites, "models": sorted(by_dir.get(r["dir"], [])),
+                    "stack": "unknown" if not hs else "comparable" if ok_stack(hs, std) else "not comparable", "hash": hs or "",
+                    "summary": bool(r.get("path") and (Path(r["path"]) / "summary.md").exists())})
+    return out
+
+
+# ---- compare rows ---------------------------------------------------------------------------------------
+
+def compare_rows(recs):
+    """One row per measure, one number per entity (None = not run). hi: higher is better. The page decides which rows differ for the picked models."""
+    def row(g, label, hi, get, digits=1):
+        vals = {}
+        for r in recs:
+            try:
+                v = get(r)
+            except (KeyError, TypeError):
+                v = None
+            vals[r["id"]] = None if v is None else round(v, digits)
+        return {"g": g, "l": label, "hi": hi, "v": vals, "d": digits}
+    rows = [row("Speed", "Decode at 1k (tok/s)", True, lambda r: r["speed"]["best"]["dec"]["1k"]),
+            row("Speed", "Decode at 16k (tok/s)", True, lambda r: r["speed"]["best"]["dec"]["16k"]),
+            row("Speed", "Decode at 80k (tok/s)", True, lambda r: r["speed"]["best"]["dec"]["80k"]),
+            row("Speed", "First token at 80k (s)", False, lambda r: r["speed"]["best"]["ttft"]["80k"]),
+            row("Agents", "Agent score (best)", True, lambda r: r["agents"]["best"], 0)]
+    agents = sorted({a for r in recs if r["agents"] for a in r["agents"]["by_agent"]})
+    for a in agents:
+        rows.append(row("Agents", dict(lad.AGENTS).get(a, a), True, lambda r, a=a: r["agents"]["by_agent"][a], 0))
+    eps = [e for e, _ in lad.EPISODES]
+    for ep in eps:
+        rows.append(row("Agents", f"Episode {ep} (pass rate over agents)", True,
+                        lambda r, ep=ep: _ep_rate(r, ep), 0))
+    rows += [row("Context", "Ladder score (best)", True, lambda r: r["ladder"]["best"], 0),
+             row("Context", "Lowest rung (%)", True, lambda r: r["ladder"]["min"], 0),
+             row("Context", "First token at the top rung (s)", False, lambda r: r["ladder"]["ttft_top"]),
+             row("Production", "Failed requests (%)", False, lambda r: r["prod"]["failed_pct"]),
+             row("Production", "Runaway generations (%)", False, lambda r: r["prod"]["runaway_pct"]),
+             row("Production", "Runaway at 80k and over (%)", False, lambda r: r["prod"]["top_runaway_pct"])]
+    return [r for r in rows if any(v is not None for v in r["v"].values())]
+
+
+def _ep_rate(r, ep):
+    cells = [g for g in r["agents"]["grid"] if g["ep"] == ep]
+    n = sum(g["n"] for g in cells)
+    return 100 * sum(g["passed"] for g in cells) / n if n else None
+
+
+# ---- entry point ----------------------------------------------------------------------------------------
+
+def build(runs, h):
+    lad.configure(runs)
+    std = lad._STD["hash"]
+    models = sorted(ui.build_models(runs, h).values(), key=lambda m: m.title.lower())
+    ents = all_entities(models)
+    rel = load_reliability(runs)
+    out = {"std": std, "std_src": lad._STD["source"], "reliability": bool(rel), "reliability_generated": (rel or {}).get("generated", ""),
+           "windows": (rel or {}).get("windows", []), "modes": {}, "runs": run_log(runs, models, std), "latest": runs[-1]["when"] if runs else ""}
+    for key, nc in (("std", False), ("all", True)):
+        mode = build_mode(ents, std, nc, rel)
+        mode["rows"] = compare_rows(mode["ents"])
+        out["modes"][key] = mode
+    out["nc_runs"] = sum(1 for r in out["runs"] if r["stack"] == "not comparable")
+    return out
+
+
+def to_json(data):
+    return re.sub(r"</", "<\\/", json.dumps(data, separators=(",", ":"), ensure_ascii=False))

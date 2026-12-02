@@ -1,0 +1,433 @@
+"""Bench Atlas page shell: CSS, the pure helper functions (also run by the tests under node) and the client script.
+
+The page is one self-contained file, no external assets, light and dark. It is built for 1080p and up (no small-screen work, owner decision).
+Everything the script draws comes from the JSON that bench_atlas.build produces; text from result files is only ever set with textContent."""
+import html
+
+CSS = """
+:root{--bg:#f3f4f1;--panel:#fff;--panel2:#eceee9;--ink:#15191c;--mute:#5f6a70;--line:#d9ddd6;--accent:#0b7a75;--accent-ink:#fff;
+--good:#1f8a4c;--warn:#b7791f;--bad:#c2402f;--c0:#0b7a75;--c1:#c2602f;--c2:#6b5bd6;--c3:#b0861f;--c4:#b1387a;--c5:#7a8590;--c6:#2f6fd6;--c7:#5a7d1f;
+--sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1417;--panel:#161d21;--panel2:#1d262b;--ink:#e8edee;--mute:#8d9aa0;--line:#2a353b;
+--accent:#3cc4bb;--accent-ink:#06201e;--good:#4cc47f;--warn:#e0a94a;--bad:#f06a59;--c0:#3cc4bb;--c1:#f08a55;--c2:#9a8cff;--c3:#e0be55;--c4:#ff7ab8;--c5:#9aa6ae;--c6:#6ea8ff;--c7:#a8cf5a;color-scheme:dark}}
+:root[data-theme="dark"]{--c6:#6ea8ff;--c7:#a8cf5a;--bg:#0f1417;--panel:#161d21;--panel2:#1d262b;--ink:#e8edee;--mute:#8d9aa0;--line:#2a353b;
+--accent:#3cc4bb;--accent-ink:#06201e;--good:#4cc47f;--warn:#e0a94a;--bad:#f06a59;--c0:#3cc4bb;--c1:#f08a55;--c2:#9a8cff;--c3:#e0be55;--c4:#ff7ab8;--c5:#9aa6ae;color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font:14px/1.45 var(--sans);margin:0}
+.app{display:grid;grid-template-columns:230px minmax(0,1fr);min-height:100vh}
+.rail{background:var(--panel);border-right:1px solid var(--line);padding:22px 14px;display:flex;flex-direction:column;gap:3px;position:sticky;top:0;height:100vh;overflow:auto}
+.brand{font-weight:700;font-size:17px;padding:0 10px 14px}
+.brand small{display:block;font-weight:500;color:var(--mute);font-size:11px;letter-spacing:.6px;text-transform:uppercase;margin-top:2px}
+.rail a{display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:7px;color:var(--ink);text-decoration:none;font-weight:500}
+.rail a:hover{background:var(--panel2)}
+.rail a[aria-current="page"]{background:var(--accent);color:var(--accent-ink)}
+.rail h6{margin:16px 10px 4px;font-size:10.5px;letter-spacing:.9px;text-transform:uppercase;color:var(--mute);font-weight:600}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block;flex:none}
+.rail .foot{margin-top:auto;padding:10px;font-size:11.5px;color:var(--mute)}
+main{padding:26px 34px 60px;min-width:0}
+h1{font-size:24px;margin:0 0 4px;font-weight:700;text-align:center}
+h2{font-size:18px;margin:0 0 8px;text-align:center}
+.lead{color:var(--mute);margin:0 auto 20px;text-align:center;max-width:80ch}
+.banner{background:var(--panel2);border:1px dashed var(--line);border-radius:8px;padding:8px 14px;color:var(--mute);font-size:12.5px;text-align:center;margin:0 auto 18px;max-width:130ch}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;min-width:0}
+.row{display:grid;gap:18px}.top{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}
+.cardtitle{font-size:11.5px;letter-spacing:.8px;text-transform:uppercase;color:var(--mute);font-weight:600;text-align:center;margin:0 0 10px}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:center;padding:9px 8px;border-bottom:1px solid var(--line)}
+th{font-size:11px;letter-spacing:.7px;text-transform:uppercase;color:var(--mute);font-weight:600}
+td.name{text-align:left;font-weight:600;white-space:nowrap}
+tr:last-child td{border-bottom:0}
+.cell{display:inline-flex;flex-direction:column;align-items:center;gap:2px;padding:5px 10px;border-radius:8px;cursor:pointer;border:1px solid transparent;min-width:96px;background:none;color:inherit;font:inherit}
+.cell:hover{border-color:var(--accent);background:var(--panel2)}
+.cell .v{font:500 17px var(--mono);font-variant-numeric:tabular-nums}
+.cell .s{font-size:11px;color:var(--mute);max-width:150px}
+.cell.gap{opacity:.6}.cell.gap .v{font-size:13px;color:var(--mute)}
+.gapbg{background:repeating-linear-gradient(135deg,transparent 0 6px,var(--panel2) 6px 7px)}
+.chip{display:inline-block;font-size:10.5px;border-radius:999px;padding:1px 7px;border:1px solid var(--line);color:var(--mute);white-space:nowrap}
+.chip.good{color:var(--good);border-color:var(--good)}.chip.warn{color:var(--warn);border-color:var(--warn)}.chip.bad{color:var(--bad);border-color:var(--bad)}
+.cover{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+.gapitem{background:var(--panel2);border-radius:999px;padding:4px 12px;font-size:12px}
+.bar{height:6px;border-radius:3px;background:var(--panel2);overflow:hidden;width:100%;margin-top:3px}.bar i{display:block;height:100%;background:var(--accent)}
+.toolbar{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin:0 0 16px;align-items:center}
+.pill{border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:6px 13px;border-radius:999px;cursor:pointer;font:500 13px var(--sans);display:inline-flex;gap:7px;align-items:center}
+.pill[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.pill:focus-visible,.cell:focus-visible,.rail a:focus-visible,.tab:focus-visible,.hc:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tabs{display:flex;gap:4px;justify-content:center;margin:0 auto 16px;background:var(--panel2);padding:4px;border-radius:10px;width:max-content}
+.tab{border:0;background:none;color:var(--mute);padding:7px 18px;border-radius:7px;font:600 13px var(--sans);cursor:pointer}
+.tab[aria-selected="true"]{background:var(--panel);color:var(--ink);box-shadow:0 1px 2px #0003}
+.five{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-bottom:18px}
+.five .card{padding:14px;text-align:center}
+.tile{display:flex;flex-direction:column;align-items:center;gap:2px;cursor:pointer;color:inherit;font:inherit;width:100%}
+.tile:hover{border-color:var(--accent)}
+.tile .k{font-size:11px;letter-spacing:.7px;text-transform:uppercase;color:var(--mute);font-weight:600}
+.tile .big{font:500 28px var(--mono);margin:4px 0 2px}.tile .s{font-size:11px;color:var(--mute)}
+.drawer{position:fixed;top:0;right:0;height:100vh;width:460px;background:var(--panel);border-left:1px solid var(--line);box-shadow:-12px 0 40px #0004;padding:22px 22px 30px;overflow:auto;transform:translateX(105%);transition:transform .22s ease;z-index:30}
+.drawer.open{transform:none}
+.drawer h3{margin:0 0 2px;font-size:17px;padding-right:36px}
+.drawer .x{position:absolute;top:14px;right:14px;border:0;background:var(--panel2);color:var(--ink);border-radius:7px;width:30px;height:30px;cursor:pointer;font-size:16px}
+.kv{display:grid;grid-template-columns:130px 1fr;gap:6px 10px;font-size:12.5px;margin:12px 0}
+.kv dt{color:var(--mute)}.kv dd{margin:0;font-family:var(--mono);font-size:12px;word-break:break-word}
+.links{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.links a,.links button{color:var(--accent);background:none;border:0;padding:0;font:inherit;cursor:pointer;text-align:left;text-decoration:underline}
+.msg{border:1px solid var(--line);border-radius:10px;margin:.5rem 0;background:var(--panel2)}
+.msg .r{padding:.2rem .7rem;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute);border-bottom:1px solid var(--line)}
+.msg pre{margin:0;padding:.5rem .7rem;white-space:pre-wrap;word-break:break-word;font:12px var(--mono);max-height:320px;overflow:auto}
+.view{display:none}.view.on{display:block}
+.legend{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;font-size:12px;color:var(--mute);margin-top:8px}
+.legend span{display:inline-flex;gap:6px;align-items:center}
+svg text{font-family:var(--sans);fill:var(--mute);font-size:11px}
+.heat{display:grid;grid-template-columns:110px repeat(3,minmax(0,1fr));gap:8px;align-items:stretch}
+.heat .h{font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:var(--mute);text-align:center;align-self:end;font-weight:600}
+.heat .r{align-self:center;font-weight:600}
+.hc{border-radius:9px;padding:12px 6px;text-align:center;border:2px solid var(--line);cursor:pointer;background:var(--panel2);color:var(--ink);font:inherit}
+.hc b{display:block;font:500 20px var(--mono)}.hc span{font-size:11px;color:var(--mute)}.hc.none{opacity:.5;cursor:default;border-style:dashed}
+.note{font-size:12px;color:var(--mute);text-align:center;margin-top:10px}
+.say{text-align:center}.say b{font-weight:700}.say div{color:var(--mute);max-width:60ch;margin:2px auto 0}
+.method{max-width:84ch;margin:0 auto}.method h3{margin:20px 0 4px}.method p{margin:0 0 8px;color:var(--mute)}
+input[type=search]{padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--ink);width:320px;font:inherit}
+@media (prefers-reduced-motion:reduce){.drawer{transition:none}}
+"""
+
+# Pure helpers, kept free of the DOM so the tests run them under node (scripts/checks/test_bench_ui.py).
+JS_PURE = """
+function differs(vals){
+  var n=vals.filter(function(v){return v!=null});
+  if(!n.length)return false;
+  if(n.length<vals.length)return true;
+  var hi=Math.max.apply(null,n),lo=Math.min.apply(null,n);
+  return (hi-lo)>Math.max(0.5,0.02*Math.abs(hi));
+}
+function bestIndexes(vals,hi){
+  var n=vals.filter(function(v){return v!=null});
+  if(n.length<2)return [];
+  var b=hi?Math.max.apply(null,n):Math.min.apply(null,n);
+  if(Math.max.apply(null,n)===Math.min.apply(null,n))return [];
+  var out=[];vals.forEach(function(v,i){if(v===b)out.push(i)});return out;
+}
+function niceMax(v){var m=Math.pow(10,Math.floor(Math.log10(Math.max(v,1))));var s=[1,1.5,2,2.5,3,4,5,6,8,10];for(var i=0;i<s.length;i++)if(v<=s[i]*m)return s[i]*m;return 10*m}
+"""
+
+JS = r"""
+(function(){
+'use strict';
+var D=JSON.parse(document.getElementById('atlas-data').textContent);
+var NC=false,DIFF=true,SEL=null,PANE='speed',NS='http://www.w3.org/2000/svg';
+function $(s,r){return (r||document).querySelector(s)}
+function add(e,c){if(c==null||c===false)return;if(Array.isArray(c))c.forEach(function(x){add(e,x)});else e.appendChild(typeof c==='object'?c:document.createTextNode(String(c)))}
+function E(tag,p){var e=document.createElement(tag);p=p||{};for(var k in p){var v=p[k];if(v==null||v===false)continue;
+  if(k==='class')e.className=v;else if(k==='text')e.textContent=v;else if(k.slice(0,2)==='on')e.addEventListener(k.slice(2),v);else if(k==='style')e.style.cssText=v;else e.setAttribute(k,v===true?'':v)}
+  for(var i=2;i<arguments.length;i++)add(e,arguments[i]);return e}
+function S(tag,p){var e=document.createElementNS(NS,tag);p=p||{};for(var k in p){if(p[k]==null)continue;if(k==='text')e.textContent=p[k];else e.setAttribute(k,p[k])}
+  for(var i=2;i<arguments.length;i++)add(e,arguments[i]);return e}
+function f1(v){return v==null?'–':String(Math.round(v*10)/10)}
+function f0(v){return v==null?'–':String(Math.round(v))}
+function M(){return D.modes[NC?'all':'std']}
+function byId(id){var a=M().ents.filter(function(r){return r.id===id});return a[0]||D.modes.all.ents.filter(function(r){return r.id===id})[0]}
+function col(r){return 'var(--c'+r.color+')'}
+function gapCell(what,r){return E('button',{class:'cell gap gapbg',title:'Not run yet: '+what,onclick:function(){evidence((r?r.title+': ':'')+'not run yet',[['Status','No result for '+what],['Next step','Scheduled in the next bench pass']])}},E('span',{class:'v',text:'not run'}),E('span',{class:'s',text:what}))}
+__PURE__
+
+/* ---------- evidence drawer ---------- */
+var drawer=$('#drawer'),dbody=$('#dbody');
+function openDrawer(){drawer.classList.add('open')}
+function closeDrawer(){drawer.classList.remove('open')}
+$('#dx').addEventListener('click',closeDrawer);
+document.addEventListener('keydown',function(e){if(e.key==='Escape')closeDrawer()});
+function linkEl(l){
+  if(l.k==='t'||l.k==='f'){return E('button',{type:'button',text:l.l,onclick:function(){showFile(l)}})}
+  if(l.k==='r'){return E('button',{type:'button',text:l.l,onclick:function(){runEvidence(l.p)}})}
+  return E('span',{text:l.l});
+}
+function evidence(title,rows,links,sub){
+  dbody.textContent='';
+  add(dbody,[E('h3',{text:title}),E('div',{class:'note',style:'text-align:left;margin:2px 0 8px',text:sub||'Evidence for this number'}),
+    E('dl',{class:'kv'},rows.map(function(r){return [E('dt',{text:r[0]}),E('dd',{text:r[1]})]})),
+    links&&links.length?E('div',{class:'links'},links.map(linkEl)):null]);
+  openDrawer();
+}
+function showFile(l){
+  dbody.textContent='';add(dbody,[E('h3',{text:l.l}),E('div',{class:'note',style:'text-align:left',text:l.p})]);
+  var st=E('p',{class:'note',text:'Loading…'});dbody.appendChild(st);openDrawer();
+  fetch(l.p,{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return l.k==='t'?r.json():r.text()}).then(function(data){
+    st.remove();
+    if(l.k==='f'){dbody.appendChild(E('pre',{style:'white-space:pre-wrap;font:12px var(--mono)',text:data}));return}
+    var res=data.result||{},kv=[];
+    [['outcome',res.outcome],['steps',res.steps],['max same call',res.max_same_call],['stuck streak',res.stuck_streak],['format errors',res.format_errors],['out tokens',res.completion_tokens],['seconds',res.seconds],['final from',res.final_source],['trace',res.no_trace?'none (steps not measured)':undefined]].forEach(function(p){if(p[1]!==undefined&&p[1]!==null&&p[1]!=='')kv.push([p[0],String(p[1])])});
+    dbody.appendChild(E('dl',{class:'kv'},kv.map(function(r){return [E('dt',{text:r[0]}),E('dd',{text:r[1]})]})));
+    (data.messages||[]).forEach(function(m){
+      var body=typeof m.content==='string'?m.content:JSON.stringify(m.content,null,1),extra={};
+      Object.keys(m).forEach(function(k){if(k!=='role'&&k!=='content')extra[k]=m[k]});
+      if(Object.keys(extra).length)body+=(body?'\n\n':'')+JSON.stringify(extra,null,1);
+      dbody.appendChild(E('div',{class:'msg'},E('div',{class:'r',text:m.role||'?'}),E('pre',{text:(body||'').replace(/^\s+/,'')})));
+    });
+    if(data.final){dbody.appendChild(E('h3',{text:'Final'}));dbody.appendChild(E('pre',{style:'white-space:pre-wrap;font:12px var(--mono)',text:JSON.stringify(data.final,null,1)}))}
+  }).catch(function(e){st.textContent='Could not load '+l.p+' ('+e.message+').'});
+}
+function runEvidence(dir){
+  var r=D.runs.filter(function(x){return x.dir===dir})[0];
+  if(!r){evidence('Run '+dir,[['Folder',dir]]);return}
+  var links=[];if(r.summary)links.push({k:'f',p:r.dir+'/summary.md',l:'Open summary.md'});
+  evidence(r.label||r.dir,[['Folder',r.dir],['When',r.when],['Suites',r.suites.join(', ')||'–'],['Models',r.models.join(', ')||'–'],['Stack',r.stack+(r.hash?' ('+r.hash.slice(0,8)+')':'')]],links,'Run');
+}
+function stackRows(r){
+  var s=r.stack;
+  if(!s.known)return [['Stack','unknown (older run without stack.json)']];
+  return [['Stack hash',(s.hash||'').slice(0,12)+(s.comparable?' (standard, comparable)':' (NOT comparable to the standard)')],['Standard',D.std?D.std.slice(0,12)+' · '+D.std_src:'none known'],['Settings',s.summary||'–']];
+}
+function runLink(dir,label){return {k:'r',p:dir,l:label||('Run folder '+dir)}}
+
+/* ---------- number cells ---------- */
+function speedCell(r){
+  var s=r.speed;if(!s)return gapCell('speed',r);
+  var sub=s.differs?('latest '+f1(s.latest_x)+(s.latest_hash_differs?' · stack differs':' · other run')):('tok/s at '+s.at);
+  return E('button',{class:'cell',title:'Decode speed of one request at '+s.at+' context, best run'+(s.differs?'; the latest run measured '+f1(s.latest_x):''),onclick:function(){openEv(r,'speed')}},E('span',{class:'v',text:f1(s.x)}),E('span',{class:'s',text:sub}));
+}
+function agentsCell(r){
+  var a=r.agents;if(!a)return gapCell('agents',r);
+  var d=a.latest-a.best,parts=[];
+  if(a.partial||!a.complete)parts.push(a.partial?'partial run':a.n+' of '+a.N+' cells');
+  if(Math.abs(d)>=1)parts.push('latest '+f0(a.latest)+'% ('+(d>0?'+':'')+f0(d)+')');
+  var tip='Mean pass rate (loops counted against) over '+a.n+' agent cells. '+Object.keys(a.by_agent).map(function(k){return k+' '+f0(a.by_agent[k])+'%'}).join(', ');
+  return E('button',{class:'cell',title:tip,onclick:function(){openEv(r,'agents')}},E('span',{class:'v',text:f0(a.best)+'%'}),E('span',{class:'s',text:parts.join(' · ')||'all agents and episodes'}),E('span',{class:'bar'},E('i',{style:'width:'+a.best+'%'})));
+}
+function ladderCell(r){
+  var l=r.ladder;if(!l)return gapCell('context ladder',r);
+  var d=l.latest-l.best;
+  return E('button',{class:'cell',title:'Tool-correct rate over '+l.n+' context rungs',onclick:function(){openEv(r,'ladder')}},E('span',{class:'v',text:f0(l.best)+'%'}),E('span',{class:'s',text:'to '+(l.max_tokens/1000)+'k'+(Math.abs(d)>=1?' · latest '+f0(l.latest)+'%':'')}),E('span',{class:'bar'},E('i',{style:'width:'+l.best+'%'})));
+}
+function prodCell(r){
+  var p=r.prod;if(!p)return E('button',{class:'cell gap gapbg',title:'No production data: reliability.json has no entry for this model',onclick:function(){openEv(r,'prod')}},E('span',{class:'v',text:'no data'}),E('span',{class:'s',text:D.reliability?'not served in production':'usage export not running'}));
+  return E('button',{class:'cell',title:'Failed (5xx) share of production requests',onclick:function(){openEv(r,'prod')}},E('span',{class:'v',text:f1(p.failed_pct)+'%'}),E('span',{class:'s'},'failed · ',E('span',{class:'chip '+((p.runaway_pct||0)<=2?'good':'warn'),text:f1(p.runaway_pct)+'% runaway'})));
+}
+function stackCell(r){
+  var s=r.stack,cls=!s.known?'':s.comparable?'good':'warn',txt=!s.known?'unknown':s.comparable?'comparable':'not comparable';
+  return E('button',{class:'cell',title:'Stack snapshot of the newest run',onclick:function(){openEv(r,'stack')}},E('span',{class:'chip '+cls,text:txt}),E('span',{class:'s',text:s.hash?s.hash.slice(0,8):''}));
+}
+function openEv(r,kind){
+  if(kind==='speed'){var s=r.speed,b=s.best,lt=s.latest,rows=[['Model',r.title],['Speed at '+s.at,f1(s.x)+' tok/s (best run, '+b.src+')']];
+    Object.keys(b.dec).forEach(function(k){if(b.dec[k]!=null)rows.push(['Decode '+k,f1(b.dec[k])+' tok/s'+(b.ttft[k]!=null?' · first token '+f1(b.ttft[k])+' s':'')])});
+    if(b.conc8!=null)rows.push(['8 requests at once',f1(b.conc8)+' tok/s total']);
+    if(b.thinking)rows.push(['Thinking',b.thinking]);
+    if(s.differs)rows.push(['Latest run',f1(s.latest_x)+' tok/s on '+lt.when.slice(0,10)+(s.latest_hash_differs?' (different stack)':'')]);
+    return evidence(r.title+': speed',rows.concat(stackRows(r)),[runLink(b.dir,'Best run '+b.dir)].concat(s.differs?[runLink(lt.dir,'Latest run '+lt.dir)]:[]));
+  }
+  if(kind==='agents'){var a=r.agents,rows2=[['Score (best)',f1(a.best)+'%'],['Score (latest)',f1(a.latest)+'%'],['Cells',a.n+' of '+a.N+(a.partial?' · includes a partial run':'')]];
+    Object.keys(a.by_agent).forEach(function(k){rows2.push([k,f0(a.by_agent[k])+'%'])});
+    if(a.empty)rows2.push(['No reply text',a.empty+' runs completed without answer text (counted as not passed)']);
+    var dirs={};a.grid.forEach(function(g){dirs[g.dir]=1});
+    return evidence(r.title+': agents',rows2.concat(stackRows(r)),Object.keys(dirs).map(function(d){return runLink(d)}).concat([{k:'x',l:'Per episode cells with transcripts are in the Agents pane of the model page.'}]));
+  }
+  if(kind==='ladder'){var l=r.ladder,rows3=[['Score (best)',f1(l.best)+'%'],['Score (latest)',f1(l.latest)+'%'],['Rungs',l.n+' of '+l.N]];
+    l.rungs.forEach(function(g){rows3.push([g.label,f0(g.best)+'% tool correct (n='+g.n+(g.bad_args?', bad args '+f0(g.bad_args)+'%':'')+')'])});
+    if(l.ttft_top!=null)rows3.push(['First token at the top rung',f1(l.ttft_top)+' s']);
+    var d3={};l.rungs.forEach(function(g){d3[g.dir]=1});
+    return evidence(r.title+': context ladder',rows3.concat(stackRows(r)),Object.keys(d3).map(function(d){return runLink(d)}));
+  }
+  if(kind==='prod'){var p=r.prod;if(!p)return evidence(r.title+': production',[['Status',D.reliability?'No entry for this model in reliability.json':'reliability.json is not present: the usage export (card 1115) has not run'],['Window','–']]);
+    var rows4=[['Source','LiteLLM usage DB, exported '+(D.reliability_generated||'?')],['Since',p.since||'–'],['Requests',String(p.requests)],['Failed (5xx)',f1(p.failed_pct)+'%'],['Runaway (32,000+ tokens)',f1(p.runaway_pct)+'%'],['p95 latency',p.p95_s==null?'–':f0(p.p95_s)+' s']];
+    if(p.top_runaway_pct!=null)rows4.push(['Runaway at 80k and over',f1(p.top_runaway_pct)+'% of '+p.top_n+' ok calls']);
+    (p.buckets||[]).forEach(function(b){rows4.push(['Prompt '+b.label,b.runaway+' runaway of '+b.ok+' ok'])});
+    (D.windows||[]).forEach(function(w){if(w.model&&r.title.toLowerCase().indexOf(String(w.model).toLowerCase().split('/').pop())>=0)rows4.push(['Window',(w.from||'')+' to '+(w.to||'now')+(w.note?' · '+w.note:'')])});
+    return evidence(r.title+': production',rows4);
+  }
+  evidence(r.title+': stack',stackRows(r));
+}
+
+function openRead(r){
+  evidence(r.title+': what the data says',r.read.facts.length?r.read.facts:[['Status','Nothing measured yet']],[],'The numbers the sentence is built from, by fixed rules');
+}
+
+/* ---------- charts ---------- */
+function scatter(ents){
+  var pts=ents.filter(function(r){return r.speed&&r.agents}),W=700,H=400,L=56,B=46,T=20,Rr=24;
+  var svg=S('svg',{viewBox:'0 0 '+W+' '+H,width:'100%',role:'img','aria-label':'Decode speed against agent score'});
+  if(!pts.length){svg.appendChild(S('text',{x:W/2,y:H/2,'text-anchor':'middle',text:'No model has both a speed and an agent result yet'}));return svg}
+  var xmax=niceMax(Math.max.apply(null,pts.map(function(r){return r.speed.x}))*1.12),ys=pts.map(function(r){return r.agents.best}),ymin=Math.max(0,10*Math.floor((Math.min.apply(null,ys)-10)/10)),ymax=100;
+  function X(v){return L+(W-L-Rr)*v/xmax}function Y(v){return T+(H-T-B)*(1-(v-ymin)/(ymax-ymin))}
+  for(var v=ymin;v<=ymax;v+=10){svg.appendChild(S('line',{x1:L,x2:W-Rr,y1:Y(v),y2:Y(v),stroke:'var(--line)'}));svg.appendChild(S('text',{x:L-8,y:Y(v)+4,'text-anchor':'end',text:v+'%'}))}
+  for(var i=0;i<=5;i++){var xv=xmax*i/5;svg.appendChild(S('line',{y1:T,y2:H-B,x1:X(xv),x2:X(xv),stroke:'var(--line)','stroke-dasharray':'2 4'}));svg.appendChild(S('text',{x:X(xv),y:H-B+18,'text-anchor':'middle',text:f0(xv)}))}
+  svg.appendChild(S('text',{x:(L+W-Rr)/2,y:H-6,'text-anchor':'middle',text:'Decode tok/s, one request, higher is faster'}));
+  svg.appendChild(S('text',{transform:'translate(14 '+((T+H-B)/2)+') rotate(-90)','text-anchor':'middle',text:'Agent score'}));
+  var placed=[];
+  pts.forEach(function(r){
+    var cx=X(r.speed.x),cy=Y(r.agents.best),ring=r.prod?(r.prod.tone==='good'?'var(--good)':'var(--warn)'):'var(--mute)',ly=cy-27;
+    placed.forEach(function(p){if(Math.abs(p[0]-cx)<110&&Math.abs(p[1]-ly)<14)ly=p[1]+(ly<=p[1]?-15:15)});placed.push([cx,ly]);
+    var g=S('g',{style:'cursor:pointer'},S('title',{text:r.title+': '+f1(r.speed.x)+' tok/s, agents '+f0(r.agents.best)+'%'+(r.prod?', production failed '+f1(r.prod.failed_pct)+'%':', no production data')}),
+      S('circle',{cx:cx,cy:cy,r:20,fill:'none',stroke:ring,'stroke-width':3,'stroke-dasharray':r.prod?null:'3 4'}),
+      S('circle',{cx:cx,cy:cy,r:12,fill:col(r),'fill-opacity':r.agents.partial?.45:1}),
+      S('text',{x:cx,y:ly,'text-anchor':'middle',style:'fill:var(--ink);font-weight:600',text:r.title}));
+    if(r.agents.latest!=null&&Math.abs(r.agents.latest-r.agents.best)>=1){g.appendChild(S('line',{x1:cx,x2:cx,y1:cy,y2:Y(r.agents.latest),stroke:'var(--mute)','stroke-dasharray':'3 3'}));g.appendChild(S('circle',{cx:cx,cy:Y(r.agents.latest),r:5,fill:'var(--panel)',stroke:col(r),'stroke-width':2}))}
+    g.addEventListener('click',function(){location.hash='m-'+r.id});svg.appendChild(g);
+  });
+  return svg;
+}
+function lineChart(vals,labels,color,max,unit){
+  var W=760,H=300,L=52,B=38,T=18,Rr=28,n=vals.length;
+  var svg=S('svg',{viewBox:'0 0 '+W+' '+H,width:'100%',style:'display:block;max-width:900px;margin:0 auto'});
+  function X(i){return n>1?L+(W-L-Rr)*i/(n-1):(L+W-Rr)/2}function Y(v){return T+(H-T-B)*(1-v/max)}
+  for(var k=0;k<=4;k++){var v=max*k/4;svg.appendChild(S('line',{x1:L,x2:W-Rr,y1:Y(v),y2:Y(v),stroke:'var(--line)'}));svg.appendChild(S('text',{x:L-8,y:Y(v)+4,'text-anchor':'end',text:f0(v)}))}
+  var d='',pen=false;vals.forEach(function(v,i){if(v==null){pen=false;return}d+=(pen?'L':'M')+X(i)+' '+Y(v)+' ';pen=true});
+  svg.appendChild(S('path',{d:d,fill:'none',stroke:color,'stroke-width':2.5}));
+  vals.forEach(function(v,i){svg.appendChild(S('text',{x:X(i),y:H-12,'text-anchor':'middle',text:labels[i]}));if(v==null)return;svg.appendChild(S('circle',{cx:X(i),cy:Y(v),r:4.5,fill:color}));svg.appendChild(S('text',{x:X(i),y:Y(v)-11,'text-anchor':'middle',style:'fill:var(--ink);font-weight:600',text:f1(v)}))});
+  svg.appendChild(S('text',{x:4,y:12,text:unit}));return svg;
+}
+
+/* ---------- Verdict ---------- */
+function renderVerdict(){
+  var v=$('#v-verdict');v.textContent='';var ents=M().ents;
+  add(v,[E('h1',{text:'Which model should serve production?'}),E('p',{class:'lead',text:'Speed against agent score, with production reliability as the ring around each dot. Open any number for the runs behind it.'}),ncBar()]);
+  var sc=E('div'),says=E('div',{style:'display:grid;gap:12px'});
+  sc.appendChild(scatter(ents));
+  sc.appendChild(E('div',{class:'legend'},E('span',{},E('i',{class:'dot',style:'border:3px solid var(--good)'}),'Ring green: failed and runaway under 2 percent'),E('span',{},E('i',{class:'dot',style:'border:3px solid var(--warn)'}),'Ring amber: watch'),E('span',{},E('i',{class:'dot',style:'border:2px dashed var(--mute)'}),'No production data'),E('span',{},'Hollow dot at the end of a dashed line: latest result, when it differs from the best')));
+  var base=M().production;
+  says.appendChild(E('div',{class:'note',style:'margin:0',text:base?'Compared with '+base+' (production: '+M().production_how+'). Click a sentence for its numbers.':'No production model known (needs reliability.json), so nothing is compared. Click a sentence for its numbers.'}));
+  var judged=ents.filter(function(r){return r.agents||r.ladder||r.prod}),speedOnly=ents.filter(function(r){return judged.indexOf(r)<0});
+  judged.forEach(function(r){var t=r.read.tone;says.appendChild(E('div',{class:'say'},E('b',{},r.title+' ',r.production?E('span',{class:'chip good',text:'production'}):null,' ',t?E('span',{class:'chip '+(t==='steady'?'good':'warn'),text:t}):null),E('button',{class:'cell',style:'display:block;margin:0 auto;min-width:0;max-width:62ch;color:var(--mute)',onclick:function(){openRead(r)},text:r.read.text})))});
+  if(speedOnly.length)says.appendChild(E('div',{class:'note',text:'Speed only, nothing to judge yet: '+speedOnly.map(function(r){return r.title}).join(', ')+'.'}));
+  if(!ents.length)says.appendChild(E('p',{class:'note',text:'No benchmark results yet.'}));
+  add(v,E('div',{class:'row top'},E('div',{class:'card'},E('h2',{class:'cardtitle',text:'Speed against agent score'}),sc),E('div',{class:'card'},E('h2',{class:'cardtitle',text:'What the data says'}),says)));
+  var rows=ents.slice().sort(function(a,b){return (b.agents?b.agents.best:-1)-(a.agents?a.agents.best:-1)});
+  var tb=E('tbody');rows.forEach(function(r){tb.appendChild(E('tr',{},E('td',{class:'name'},E('i',{class:'dot',style:'background:'+col(r)+';margin-right:8px'}),E('a',{href:'#m-'+r.id,style:'color:inherit;text-decoration:none',text:r.title})),E('td',{},speedCell(r)),E('td',{},agentsCell(r)),E('td',{},ladderCell(r)),E('td',{},prodCell(r)),E('td',{},stackCell(r))))});
+  add(v,E('div',{class:'card',style:'margin-top:18px'},E('h2',{class:'cardtitle',text:'The five numbers per model'}),E('table',{},E('thead',{},E('tr',{},E('th',{style:'text-align:left',text:'Model'}),E('th',{title:'Decode tok/s of one request',text:'Speed'}),E('th',{title:'Mean over agents and episodes of pass rate, loops counted against',text:'Agents'}),E('th',{title:'Right tool call with valid arguments over growing context',text:'Context ladder'}),E('th',{title:'Failed share of production requests, runaway generations',text:'Production'}),E('th',{text:'Stack'}))),tb)));
+  var gaps=ents.filter(function(r){return r.gaps.length});
+  add(v,E('div',{class:'card',style:'margin-top:18px'},E('h2',{class:'cardtitle',text:'Still to run'}),E('div',{class:'cover'},gaps.length?gaps.map(function(r){return E('div',{class:'gapitem'},E('b',{text:r.title}),': '+r.gaps.join(', '))}):E('span',{class:'note',text:'Every model has every number.'}))));
+}
+function ncBar(){
+  var n=D.nc_runs;
+  return E('div',{class:'toolbar'},E('button',{class:'pill',id:'nc','aria-pressed':NC?'true':'false',title:'Results whose stack differs from the standard stack (sampling, effort default, guard) are left out unless you switch this on',onclick:function(){NC=!NC;SEL=null;renderAll()}},'Show not-comparable runs'+(n?' ('+n+')':'')),
+    E('span',{class:'note',style:'margin:0',text:D.std?'Standard stack '+D.std.slice(0,8)+' · '+D.std_src:'No standard stack known yet'}));
+}
+
+/* ---------- Compare ---------- */
+function renderCompare(){
+  var v=$('#v-compare');v.textContent='';var ents=M().ents;
+  if(!SEL){var pr=ents.filter(function(r){return r.production}),rest=ents.filter(function(r){return !r.production&&r.agents}).sort(function(a,b){return b.agents.best-a.agents.best});SEL=pr.concat(rest,ents.filter(function(r){return !r.production&&!r.agents})).slice(0,pr.length?3:2).map(function(r){return r.id})}
+  SEL=SEL.filter(function(id){return ents.some(function(r){return r.id===id})});
+  add(v,[E('h1',{text:'Compare'}),E('p',{class:'lead',text:'Pick two to four models. Rows where everything is equal are hidden.'}),ncBar()]);
+  var pick=E('div',{class:'toolbar'});
+  ents.forEach(function(r){pick.appendChild(E('button',{class:'pill','aria-pressed':SEL.indexOf(r.id)>=0?'true':'false',onclick:function(){var i=SEL.indexOf(r.id);if(i>=0){if(SEL.length>2)SEL.splice(i,1)}else if(SEL.length<4)SEL.push(r.id);renderCompare()}},E('i',{class:'dot',style:'background:'+col(r)}),r.title))});
+  add(v,[pick,E('div',{class:'toolbar'},E('button',{class:'pill','aria-pressed':DIFF?'true':'false',onclick:function(){DIFF=!DIFF;renderCompare()}},'Differences only'))]);
+  var ms=SEL.map(function(id){return ents.filter(function(r){return r.id===id})[0]}),tb=E('tbody'),last=null;
+  M().rows.forEach(function(row){
+    var vals=ms.map(function(m){var x=row.v[m.id];return x==null?null:x});
+    if(vals.every(function(x){return x==null}))return;
+    if(DIFF&&!differs(vals))return;
+    if(row.g!==last){tb.appendChild(E('tr',{},E('td',{colspan:ms.length+1,style:'text-align:left;font-size:11px;letter-spacing:.8px;text-transform:uppercase;color:var(--mute);font-weight:700;background:var(--panel2)',text:row.g})));last=row.g}
+    var best=bestIndexes(vals,row.hi),mx=Math.max.apply(null,vals.filter(function(x){return x!=null}).concat([1]));
+    var tr=E('tr',{},E('td',{class:'name',style:'font-weight:500',text:row.l}));
+    vals.forEach(function(x,i){
+      if(x==null){tr.appendChild(E('td',{class:'gapbg',style:'color:var(--mute)',text:'not run'}));return}
+      var isb=best.indexOf(i)>=0;
+      tr.appendChild(E('td',{},E('div',{style:'font:'+(isb?600:400)+' 16px var(--mono)'},f1(x),isb?[' ',E('span',{class:'chip good',text:'best'})]:null),E('div',{class:'bar',style:'max-width:150px;margin-inline:auto'},E('i',{style:'width:'+Math.max(2,100*x/mx)+'%;background:'+col(ms[i])}))));
+    });
+    tb.appendChild(tr);
+  });
+  var th=E('tr',{},E('th',{style:'width:260px'}));ms.forEach(function(m){th.appendChild(E('th',{},E('i',{class:'dot',style:'background:'+col(m)+';margin-right:6px'}),m.title))});
+  add(v,E('div',{class:'card'},tb.children.length?E('table',{},E('thead',{},th),tb):E('p',{class:'note',text:DIFF?'These models do not differ on any measure both have. Switch Differences only off to see every row.':'No numbers for these models yet.'})));
+}
+
+/* ---------- Model ---------- */
+function tile(k,r,cellFn,sub){return E('div',{class:'card'},E('div',{class:'k tile',style:'font-size:11px;letter-spacing:.7px;text-transform:uppercase;color:var(--mute);font-weight:600',text:k}),cellFn(r))}
+function renderModel(id){
+  var v=$('#v-model');v.textContent='';var r=byId(id);if(!r){location.hash='verdict';return}
+  add(v,[E('h1',{},E('i',{class:'dot',style:'background:'+col(r)+';margin-right:10px'}),r.title),E('p',{class:'lead',text:r.read.text}),ncBar()]);
+  add(v,E('div',{class:'five'},tile('Speed',r,speedCell),tile('Agents',r,agentsCell),tile('Context',r,ladderCell),tile('Production',r,prodCell),tile('Stack',r,stackCell)));
+  var tabs=E('div',{class:'tabs',role:'tablist'});['speed','agents','context','production'].forEach(function(p){tabs.appendChild(E('button',{class:'tab',role:'tab','aria-selected':p===PANE?'true':'false',text:p[0].toUpperCase()+p.slice(1),onclick:function(){PANE=p;renderModel(id)}}))});
+  var pane=E('div',{class:'card'});add(v,[tabs,pane]);
+  ({speed:speedPane,agents:agentsPane,context:ladderPane,production:prodPane})[PANE](r,pane);
+}
+function speedPane(r,el){
+  add(el,E('h2',{class:'cardtitle',text:'Decode speed against context length'}));
+  if(!r.speed){add(el,E('p',{class:'note',text:'No speed run for '+r.title+' yet.'}));return}
+  var b=r.speed.best,sizes=['1k','16k','80k','120k'].filter(function(s){return b.dec[s]!=null});
+  var vals=sizes.map(function(s){return b.dec[s]}),max=niceMax(Math.max.apply(null,vals)*1.1);
+  add(el,[lineChart(vals,sizes,col(r),max,'tok/s'),E('div',{class:'note',text:'Best run '+b.dir+' ('+b.src+'). First token: '+sizes.map(function(s){return b.ttft[s]!=null?s+' '+f1(b.ttft[s])+' s':null}).filter(Boolean).join(', ')+'.'}),
+    E('div',{class:'toolbar',style:'margin-top:10px'},E('button',{class:'pill',onclick:function(){openEv(r,'speed')}},'Open the evidence'))]);
+}
+function agentsPane(r,el){
+  add(el,E('h2',{class:'cardtitle',text:'Pass rate per agent and episode (best run)'}));
+  if(!r.agents){add(el,E('p',{class:'note',text:'No agent runs for '+r.title+' yet.'}));return}
+  var agents=[],eps=[];r.agents.grid.forEach(function(g){if(agents.indexOf(g.agent)<0)agents.push(g.agent);if(eps.indexOf(g.ep)<0)eps.push(g.ep)});
+  var heat=E('div',{class:'heat',style:'grid-template-columns:130px repeat('+eps.length+',minmax(0,1fr))'},E('div'));eps.forEach(function(e){heat.appendChild(E('div',{class:'h',text:e}))});
+  agents.forEach(function(a){heat.appendChild(E('div',{class:'r',title:'Mean '+f0(r.agents.by_agent[a])+'% over its cells',text:a}));
+    eps.forEach(function(e){var g=r.agents.grid.filter(function(x){return x.agent===a&&x.ep===e})[0];
+      if(!g){heat.appendChild(E('div',{class:'hc none'},E('b',{text:'–'}),E('span',{text:'not run'})));return}
+      var rate=g.passed/g.n,c=rate>=.8?'var(--good)':rate>=.5?'var(--warn)':'var(--bad)';
+      heat.appendChild(E('button',{class:'hc',style:'border-color:'+c,title:g.mode+(g.partial?' · partial run':'')+(g.latest?' · latest '+g.latest.passed+'/'+g.latest.n:''),onclick:function(){
+        evidence(r.title+': '+a+' '+e,[['Passed',g.passed+' of '+g.n+(g.partial?' (partial run, cut early)':'')],['Outcomes',g.mode],['Loop rate',g.loop+'%'],['Run',g.dir],['When',g.when]].concat(g.latest?[['Latest run',g.latest.passed+' of '+g.latest.n+' on '+g.latest.when]]:[]).concat(g.empty?[['No reply text',g.empty+' runs completed without answer text']]:[]).concat(stackRows(r)),g.links.concat([runLink(g.dir)]))}},E('b',{text:g.passed+'/'+g.n}),E('span',{text:(g.mode||'–')+(g.empty?' · no reply text (agent completed empty) ×'+g.empty:'')+(g.no_trace?' · no trace':'')})));
+    });});
+  add(el,[heat,E('div',{class:'note',text:'Click a cell for its transcripts. Border: green 80 percent and up, amber 50 to 79, red below. Agent score = mean of pass rate with loops counted against, over these cells.'})]);
+}
+function ladderPane(r,el){
+  add(el,E('h2',{class:'cardtitle',text:'Right tool call with valid arguments by context size'}));
+  if(!r.ladder){add(el,E('p',{class:'note',text:'The context ladder has not been run for '+r.title+'.'}));return}
+  var g=r.ladder.rungs;
+  add(el,[lineChart(g.map(function(x){return x.best}),g.map(function(x){return x.label}),col(r),100,'percent'),E('div',{class:'note',text:'n per rung '+g.map(function(x){return x.n}).join(', ')+(r.ladder.ttft_top!=null?'. First token at the top rung '+f1(r.ladder.ttft_top)+' s.':'')+' The ladder tests one tool call after a schema lookup; multi-step long sessions are ladder v2.'})]);
+}
+function prodPane(r,el){
+  add(el,E('h2',{class:'cardtitle',text:'What production saw'}));
+  var p=r.prod;if(!p){add(el,E('p',{class:'note',text:D.reliability?r.title+' has no production traffic in the usage export.':'The usage export (card 1115) has not produced reliability.json yet.'}));return}
+  var t=function(k,v){return E('div',{class:'card',style:'text-align:center'},E('div',{style:'font-size:11px;text-transform:uppercase;color:var(--mute)',text:k}),E('div',{style:'font:500 28px var(--mono)',text:v}))};
+  add(el,[E('div',{class:'five',style:'grid-template-columns:repeat(4,minmax(0,1fr))'},t('Requests',String(p.requests)),t('Failed (5xx)',f1(p.failed_pct)+'%'),t('Runaway',f1(p.runaway_pct)+'%'),t('p95 latency',p.p95_s==null?'–':f0(p.p95_s)+' s')),
+    E('div',{class:'note',text:'Since '+(p.since||'?')+'. Runaway = a successful call that generated 32,000 tokens or more. '+(p.buckets||[]).map(function(b){return b.label+': '+b.runaway+' of '+b.ok}).join(' · ')+'. Tool-call failures and loops are not recorded by the gateway.'})]);
+}
+
+/* ---------- Run log and method ---------- */
+function renderLog(){
+  var v=$('#v-log');v.textContent='';
+  var q=E('input',{type:'search',placeholder:'Filter runs',id:'q','aria-label':'Filter runs'}),out=E('div',{class:'card'});
+  add(v,[E('h1',{text:'Run log'}),E('p',{class:'lead',text:'Every run behind the numbers. Search by model, suite, label or date.'}),E('div',{class:'toolbar'},q),out]);
+  function draw(){var s=q.value.toLowerCase(),tb=E('tbody');D.runs.filter(function(r){return !s||(r.dir+' '+r.label+' '+r.suites.join(' ')+' '+r.models.join(' ')+' '+r.stack).toLowerCase().indexOf(s)>=0}).forEach(function(r){
+    tb.appendChild(E('tr',{},E('td',{style:'font-family:var(--mono)',text:r.when}),E('td',{class:'name'},E('button',{type:'button',class:'cell',style:'min-width:0;padding:2px 8px',onclick:function(){runEvidence(r.dir)},text:r.label||r.dir})),E('td',{text:r.models.join(', ')||'–'}),E('td',{text:r.suites.join(', ')}),E('td',{},E('span',{class:'chip '+(r.stack==='comparable'?'good':r.stack==='not comparable'?'warn':''),text:r.stack}))))});
+    out.textContent='';out.appendChild(E('table',{},E('thead',{},E('tr',{},E('th',{text:'When'}),E('th',{text:'Run'}),E('th',{text:'Models'}),E('th',{text:'Suites'}),E('th',{text:'Stack'}))),tb))}
+  q.addEventListener('input',draw);draw();
+}
+function renderMethod(){
+  var v=$('#v-method');v.textContent='';
+  var s=function(h,p){return [E('h3',{text:h}),E('p',{text:p})]};
+  add(v,E('div',{class:'method'},E('h1',{text:'How to read this'}),
+    s('Model','One row per real model and recipe variant. A gateway alias such as chat is resolved per run, never taken at face value, so a model that later sits behind the same alias is not mixed in.'),
+    s('Speed','Decode tokens per second of one request at 1k context, from the speed suite (GuideLLM single stream if there is no suite run). The best run is shown; when the latest run is different its number and the reason are shown under it.'),
+    s('Agents','Per agent and episode the cell value is pass rate times one minus the loop rate. The agent score is the mean over the cells a model has, best result per cell. A partial run is flagged and a model with fewer cells than the others says so. A missing cell is missing, never zero.'),
+    s('Context ladder','Does the model still call the right tool with valid arguments when the history grows from 8k to 130k tokens? It is a single call after a schema lookup, so a clean ladder does not prove a model survives a long multi-step session.'),
+    s('Production','Failed (5xx) share of gateway requests and the share of successful calls that ran to 32,000 tokens or more, from the LiteLLM usage database export. Windows that attribute the shared alias to an engine are listed in the evidence. The gateway does not record tool-call failures or loops.'),
+    s('What the data says','Built by fixed rules, no model writes it. Every model is compared with the production model (known from reliability.json): speed ratio at the same context size, agent score difference, lowest ladder rung, failed and runaway share. Under 3 repetitions or 100 calls is marked small sample; a missing number is not mentioned. Watch: agents 5 points or more below production, a ladder rung more than 5 points lower, more than 3 points more failed requests, or 5 percent or more runaway at 80k and over.'),
+    s('Stack and comparable','Every run records the gateway sampling, the engine defaults and the agent guard as a stack hash. Results whose hash differs from the standard are not comparable and stay out of the numbers until Show not-comparable runs is switched on. Older runs without a snapshot count as comparable and say stack unknown.'),
+    s('Where files are','Every number opens its run folder, its stack and, for agent cells, the transcripts. The Run log lists all runs.')));
+}
+
+/* ---------- rail and routing ---------- */
+function renderRail(){
+  var n=$('#modelnav');n.textContent='';
+  M().ents.forEach(function(r){n.appendChild(E('a',{href:'#m-'+r.id},E('i',{class:'dot',style:'background:'+col(r)}),r.title))});
+}
+function nav(){
+  var h=(location.hash||'#verdict').slice(1),key=h.indexOf('m-')===0?'model':h;
+  if(['verdict','compare','model','log','method'].indexOf(key)<0){key='verdict';h='verdict'}
+  [].forEach.call(document.querySelectorAll('.view'),function(x){x.classList.remove('on')});$('#v-'+key).classList.add('on');
+  [].forEach.call(document.querySelectorAll('.rail a'),function(a){a.removeAttribute('aria-current')});
+  var act=document.querySelector('.rail a[href="#'+h+'"]');if(act)act.setAttribute('aria-current','page');
+  if(key==='model')renderModel(h.slice(2));
+  closeDrawer();window.scrollTo(0,0);
+}
+function renderAll(){renderRail();renderVerdict();renderCompare();renderLog();renderMethod();nav()}
+window.addEventListener('hashchange',nav);
+renderAll();
+})();
+"""
+
+SHELL = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b7a75'/%3E%3Cpath d='M7 24V15m6 9V9m6 15v-7m6 7V12' stroke='white' stroke-width='3.5' stroke-linecap='round' fill='none'/%3E%3C/svg%3E">
+<title>Bench Atlas</title><style>__CSS__</style></head><body>
+<div class="app"><nav class="rail" aria-label="Sections"><div class="brand">Bench Atlas<small>__SUB__</small></div>
+<a href="#verdict">Verdict</a><a href="#compare">Compare</a><h6>Models</h6><div id="modelnav"></div><h6>Evidence</h6><a href="#log">Run log</a><a href="#method">How to read this</a>
+<div class="foot">Every number opens its evidence on the right.</div></nav>
+<main><section class="view" id="v-verdict"></section><section class="view" id="v-compare"></section><section class="view" id="v-model"></section><section class="view" id="v-log"></section><section class="view" id="v-method"></section></main></div>
+<aside class="drawer" id="drawer" aria-label="Evidence"><button class="x" id="dx" aria-label="Close">×</button><div id="dbody"></div></aside>
+<script type="application/json" id="atlas-data">__DATA__</script>
+<script>__JS__</script></body></html>"""
+
+
+def page(data_json, sub):
+    js = JS.replace("__PURE__", JS_PURE)
+    return SHELL.replace("__CSS__", CSS).replace("__SUB__", html.escape(sub)).replace("__DATA__", data_json).replace("__JS__", js)

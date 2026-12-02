@@ -88,7 +88,8 @@
     - summarize.py
     - history.py
     - bench_ui.py
-    - bench_charts.py
+    - bench_atlas.py
+    - bench_atlas_page.py
     - bench_ladder.py
     - capture_vllm.py
     - capture_settings.py
