@@ -54,11 +54,11 @@ jobs:
             --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
             --label "org.opencontainers.image.revision=${{ github.sha }}" \
             -t "${IMG}:${{ github.sha }}" /work
-      # Gated: the registry's bearer realm is the forge public HTTPS URL, which docker clients on the CI host cannot
-      # reach yet (DNS and a 443 grant to the proxy host are the owner's call); until then main builds only. Flip the
-      # repo variable PUBLISH_FORGE_PACKAGE to true once a push from the runner works.
+      # Gated by the repo variable PUBLISH_FORGE_PACKAGE (true since 2026-12-03, when the CI host's dind resolved the
+      # forge through the tailnet and the 443 grant to the proxy host went live). Runs on a push to main and on a
+      # manual dispatch of main, never on a pull_request run (untrusted code, no push credential).
       - name: Push to the forge registry (main only, when PUBLISH_FORGE_PACKAGE is true)
-        if: github.event_name == 'push' && vars.PUBLISH_FORGE_PACKAGE == 'true'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.PUBLISH_FORGE_PACKAGE == 'true'
         run: |
           set -euo pipefail
           IMG="${FORGE_REGISTRY}/${{ github.repository }}"
@@ -72,7 +72,7 @@ jobs:
       # Dormant: the public copy on Docker Hub, only from main and only once the repo variable PUBLISH_DOCKERHUB is
       # true (owner decision: no public image before the licence and a first release). Credentials are repo secrets.
       - name: Push to Docker Hub (main only, when PUBLISH_DOCKERHUB is true)
-        if: github.event_name == 'push' && vars.PUBLISH_DOCKERHUB == 'true'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.PUBLISH_DOCKERHUB == 'true'
         run: |
           set -euo pipefail
           IMG="${FORGE_REGISTRY}/${{ github.repository }}"
