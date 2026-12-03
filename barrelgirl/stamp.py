@@ -5,8 +5,11 @@ Copies manifest.json and recipe.json of the recipe_swap run SRC_LABEL into DEST_
 (from stack_gateway.py) merged with the engine half (the live container arguments: default chat template kwargs, max model
 length). stack_hash covers what changes behaviour (gateway sampling, guard, engine default kwargs); standard_hash is the hash
 of the standard stack, so a run whose two hashes differ is not comparable (for example the low reasoning effort variant).
-Never writes keys."""
-import argparse, hashlib, json, os, shutil, subprocess
+Paths: --gw-json and --results, else BENCH_STACK_GW_JSON and BENCH_RESULTS_DIR, else ~/stack-gw.json and ~/bench-results. Never writes keys."""
+import argparse, hashlib, json, os, shutil, subprocess, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bench_recipe as br  # noqa: E402
 
 STANDARD_SAMPLING = {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "max_tokens": 32768, "drop_params": ["reasoning_effort"]}
 STANDARD_GUARD = "loop_breaker"
@@ -44,7 +47,7 @@ def build(gw, name, args, manifest):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("src_label"); ap.add_argument("dest")
-    ap.add_argument("--gw-json", default="/root/stack-gw.json"); ap.add_argument("--results", default="/root/bench-results")
+    ap.add_argument("--gw-json", default=br.stack_gw_json()); ap.add_argument("--results", default=br.results_dir())
     a = ap.parse_args()
     os.makedirs(a.dest, exist_ok=True)
     for f in ("manifest.json", "recipe.json"):

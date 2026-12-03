@@ -8,8 +8,11 @@ the gateway's standard sampling (temperature 0.6, top_p 0.95, top_k 20). The def
 the model sees three tools (search_tools, get_tool_schema, call_tool); the real tool catalogue (20 tools) is behind them.
 History = earlier agent turns (user asks, assistant calls read_file, tool result is stdlib source) padded to the rung, never real data.
 Per rep a rollout of up to 6 model turns; success = a valid call_tool of the intended tool.
-Reads the API key from the vllm secrets file; never prints it."""
+Reads the API key from --key-file, else BENCH_VLLM_KEY_FILE, else the engine's secrets file (bench_recipe.py); never prints it."""
 import argparse, concurrent.futures as cf, glob, hashlib, json, os, random, sys, time, urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bench_recipe as br  # noqa: E402
 
 a = None   # parsed arguments (set by parse), kept global so the helpers stay small
 H = {}
@@ -24,10 +27,9 @@ def parse(argv=None):
     ap.add_argument("--rungs", default="8000,20000,40000,60000,80000,100000,130000")
     ap.add_argument("--reps", type=int, default=5); ap.add_argument("--max-ctx", type=int, default=262144)
     ap.add_argument("--max-turns", type=int, default=6); ap.add_argument("--turn-max-tokens", type=int, default=8192)
-    ap.add_argument("--key-file", default="", help="vllm api key file (default: the vllm secrets file of the composite)")
+    ap.add_argument("--key-file", default="", help="engine api key file (default: BENCH_VLLM_KEY_FILE or the engine's secrets file)")
     a = ap.parse_args(argv)
-    keyfile = a.key_file or glob.glob("/opt/docker/*/services/vllm/secrets/api_key")[0]
-    H = {"Authorization": "Bearer " + open(keyfile).read().strip(), "Content-Type": "application/json"}
+    H = {"Authorization": "Bearer " + br.read_key(a.key_file), "Content-Type": "application/json"}
     return a
 
 

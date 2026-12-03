@@ -18,6 +18,49 @@ STATES = ("captured", "reconstructed")
 LAUNCHES = ("compose-serve", "docker-run")   # compose-serve: rewrite the production serve.sh and recreate; docker-run: a separate container
 
 
+# ---- where the host helpers find the engine, its key, the recipes and the results -------------------------------------
+# Environment first, then discovery of a compose layout (<root>/services/vllm with secrets/api_key), never a site name.
+# A deployment sets the BENCH_* variables; without them the defaults fit one engine host whose helpers run as root.
+def _first(pattern):
+    import glob
+    hits = sorted(glob.glob(pattern))
+    return hits[0] if hits else ""
+
+
+def vllm_service_dir():
+    return os.environ.get("BENCH_VLLM_SERVICE_DIR") or _first("/opt/docker/*/services/vllm") or "/opt/vllm"
+
+
+def vllm_key_file():
+    return os.environ.get("BENCH_VLLM_KEY_FILE") or os.path.join(vllm_service_dir(), "secrets", "api_key")
+
+
+def read_key(path=""):
+    """The engine api key from PATH or the discovered key file. Callers never print it."""
+    path = path or vllm_key_file()
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        raise SystemExit("no engine api key at %s: set BENCH_VLLM_KEY_FILE or pass --key-file" % path)
+
+
+def recipes_dir():
+    return os.environ.get("BENCH_RECIPES_DIR") or "/usr/local/share/llm-bench-recipes"
+
+
+def results_dir():
+    return os.environ.get("BENCH_RESULTS_DIR") or os.path.expanduser("~/bench-results")
+
+
+def gateway_config():
+    return os.environ.get("BENCH_GATEWAY_CONFIG") or _first("/opt/docker/*/services/litellm/litellm-config.yaml") or "/opt/litellm/litellm-config.yaml"
+
+
+def stack_gw_json():
+    return os.environ.get("BENCH_STACK_GW_JSON") or os.path.expanduser("~/stack-gw.json")
+
+
 def load(path):
     with open(path) as f:
         text = f.read()

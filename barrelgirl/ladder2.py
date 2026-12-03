@@ -11,8 +11,11 @@ turns with real tool results of 5k to 15k tokens each, scripted user follow-ups,
 required property, one transient 503) and a final answer that must restate facts seen early in the session. The deferred-tools
 pattern of the gateway is kept (search_tools, get_tool_schema, call_tool), with the standard sampling (temperature 0.6, top_p 0.95,
 top_k 20). The result file has the v1 "rungs" shape (turns bucketed by prompt size) plus "sessions", and "suite": "ladder2".
-Reads the API key from the vllm secrets file; never prints it."""
-import argparse, concurrent.futures as cf, glob, hashlib, json, random, re, sys, time, urllib.request
+Reads the API key from --key-file, else BENCH_VLLM_KEY_FILE, else the engine's secrets file (bench_recipe.py); never prints it."""
+import argparse, concurrent.futures as cf, hashlib, json, os, random, re, sys, time, urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bench_recipe as br  # noqa: E402
 
 a = None
 H = {}
@@ -37,8 +40,7 @@ def parse(argv=None):
     a = ap.parse_args(argv)
     if not a.fixture_only:
         if not a.model: ap.error("--model is required without --fixture-only")
-        keyfile = a.key_file or glob.glob("/opt/docker/*/services/vllm/secrets/api_key")[0]
-        H = {"Authorization": "Bearer " + open(keyfile).read().strip(), "Content-Type": "application/json"}
+        H = {"Authorization": "Bearer " + br.read_key(a.key_file), "Content-Type": "application/json"}
     return a
 
 

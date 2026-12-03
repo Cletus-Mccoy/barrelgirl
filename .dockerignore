@@ -1,0 +1,11 @@
+# The image needs the package and the docs only (Dockerfile COPY); keep the rest out of the build context.
+.git
+.forgejo
+.gitignore
+.dockerignore
+assets
+tests
+README.md
+LICENSE
+**/__pycache__
+**/*.pyc

@@ -3,9 +3,12 @@
 
 Writes the gateway and agent half of the stack snapshot: the effective sampling of the `chat` route of the rendered LiteLLM
 config (temperature, top_p, top_k, max_tokens, dropped parameters), a hash of that file, whether it still matches the standard,
-and the image ids of the agent containers. Copy the output to the engine host (default /root/stack-gw.json) where stamp.py
-merges it with the engine half. Never reads or writes keys."""
-import argparse, hashlib, json, re, subprocess
+and the image ids of the agent containers. Copy the output to the engine host (default ~/stack-gw.json) where stamp.py
+merges it with the engine half. The config path is --config, else BENCH_GATEWAY_CONFIG, else discovery. Never reads or writes keys."""
+import argparse, hashlib, json, os, re, subprocess, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bench_recipe as br  # noqa: E402
 
 STANDARD = (0.6, 0.95, 20, 32768)   # temperature, top_p, top_k, max_tokens of vars/model_config.yml (chat role)
 
@@ -29,7 +32,7 @@ def image_id(container):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="/opt/docker/homelab-ansible/services/litellm/litellm-config.yaml")
+    ap.add_argument("--config", default=br.gateway_config())
     ap.add_argument("--out", default="/tmp/stack-gw.json")
     ap.add_argument("--agents", default="agent-zero,hermes,openclaw", help="agent container names")
     a = ap.parse_args()

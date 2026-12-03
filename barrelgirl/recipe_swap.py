@@ -9,7 +9,8 @@ Runs on the engine host as root. Nothing happens unless the engine is idle (no r
      docker-run starts a separate container; wait for health
   3. record the live facts, run vbench2 with the primary served name, write manifest.json and recipe.json next to the result
   4. with --hold, wait for /tmp/next-release (max 3 h) so agent benches can run from elsewhere, then restore
-Results go to RESULTS/LABEL/ (default /root/bench-results). --dry-run prints the plan and writes the files it would use, touching nothing."""
+Results go to RESULTS/LABEL/ (default ~/bench-results). Paths: flags, else BENCH_RECIPES_DIR, BENCH_VLLM_SERVICE_DIR and
+BENCH_RESULTS_DIR, else discovery (bench_recipe.py). --dry-run prints the plan and writes the files it would use, touching nothing."""
 import argparse, glob, json, os, shlex, subprocess, sys, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -17,9 +18,9 @@ import bench_recipe as br  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("recipe_id"); ap.add_argument("--label", required=True)
-ap.add_argument("--recipes-dir", default="/usr/local/share/llm-bench-recipes")
-ap.add_argument("--service-dir", default="/opt/docker/homelab-ansible/services/vllm")
-ap.add_argument("--results", default="/root/bench-results")
+ap.add_argument("--recipes-dir", default=br.recipes_dir())
+ap.add_argument("--service-dir", default=br.vllm_service_dir())
+ap.add_argument("--results", default=br.results_dir())
 ap.add_argument("--hold", action="store_true"); ap.add_argument("--no-bench", action="store_true"); ap.add_argument("--dry-run", action="store_true")
 ap.add_argument("--rows", default="1k,16k,80k,120k,c8-1k,c8-16k")
 ap.add_argument("--startup-timeout", type=int, default=1800)
@@ -36,7 +37,7 @@ def sh(cmd, check=False):
 
 
 def key():
-    return open(os.path.join(a.service_dir, "secrets/api_key")).read().strip()
+    return br.read_key(os.path.join(a.service_dir, "secrets", "api_key"))
 
 
 def get(path, timeout=8):
@@ -46,8 +47,8 @@ def get(path, timeout=8):
 def busy():
     try:
         return sum(float(l.rsplit(" ", 1)[1]) for l in get("/metrics").splitlines() if l.startswith(("vllm:num_requests_running", "vllm:num_requests_waiting")))
-    except Exception:
-        return 0.0   # no engine answering: nothing to protect
+    except (Exception, SystemExit):
+        return 0.0   # no engine answering (or no key file yet): nothing to protect; the launch itself needs the key and says so
 
 
 def healthy():

@@ -9,17 +9,20 @@ What is fixed, so runs of different models are comparable:
   - the first token is the first streamed content OR reasoning delta (models that think first still get a time to first token);
   - the thinking mode is recorded (requested mode, and the reasoning tokens the engine actually reported);
   - nothing else may use the engine during a run (the caller checks /metrics before and after).
-Reads the API key from the vllm secrets file; never prints it."""
+Reads the API key from --key-file, else BENCH_VLLM_KEY_FILE, else the engine's secrets file (bench_recipe.py); never prints it."""
 import argparse, glob, json, os, random, sys, threading, time, urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bench_recipe as br  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("label"); ap.add_argument("out"); ap.add_argument("--model", required=True)
 ap.add_argument("--thinking", default="default", choices=["default", "off"]); ap.add_argument("--base", default="http://127.0.0.1:8000")
 ap.add_argument("--max-ctx", type=int, default=130000, help="skip rows whose prompt would not fit")
 ap.add_argument("--rows", default="1k,16k,80k,120k,c8-1k,c8-16k", help="comma list of rows to run")
+ap.add_argument("--key-file", default="", help="engine api key file (default: BENCH_VLLM_KEY_FILE or the engine's secrets file)")
 a = ap.parse_args()
-KEY = open(glob.glob("/opt/docker/*/services/vllm/secrets/api_key")[0]).read().strip()
-H = {"Authorization": "Bearer " + KEY, "Content-Type": "application/json"}
+H = {"Authorization": "Bearer " + br.read_key(a.key_file), "Content-Type": "application/json"}
 NONCE = int(time.time())
 
 
