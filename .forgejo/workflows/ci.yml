@@ -29,7 +29,7 @@ jobs:
           exit $rc
 
   # The image as a forge package: built on every PR and push, pushed only from main (a pull_request run executes
-  # untrusted code and holds no push credential). The job token publishes packages of this repo; FORGE_REGISTRY is
+  # untrusted code and holds no push credential). The owner's package token (repo secret) publishes; FORGE_REGISTRY is
   # the forge's plain host port the dind trusts. Tags: the commit sha, and latest on main. The source label links
   # the package to this repo, which keeps it private.
   image:
@@ -54,16 +54,21 @@ jobs:
             --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
             --label "org.opencontainers.image.revision=${{ github.sha }}" \
             -t "${IMG}:${{ github.sha }}" /work
-      - name: Push to the forge registry (main only)
-        if: github.event_name == 'push'
+      # Gated: the registry's bearer realm is the forge public HTTPS URL, which docker clients on the CI host cannot
+      # reach yet (DNS and a 443 grant to the proxy host are the owner's call); until then main builds only. Flip the
+      # repo variable PUBLISH_FORGE_PACKAGE to true once a push from the runner works.
+      - name: Push to the forge registry (main only, when PUBLISH_FORGE_PACKAGE is true)
+        if: github.event_name == 'push' && vars.PUBLISH_FORGE_PACKAGE == 'true'
         run: |
           set -euo pipefail
           IMG="${FORGE_REGISTRY}/${{ github.repository }}"
-          echo "${{ github.token }}" | docker login "${FORGE_REGISTRY}" -u "${{ github.actor }}" --password-stdin
+          # The owner's package token (repo secret, set by the forge deploy): packages live under the owner and only the
+          # owner may write them. Present only on push runs from main; pull_request runs never see secrets they can push with.
+          echo "${{ secrets.FORGE_REGISTRY_TOKEN }}" | docker login "${FORGE_REGISTRY}" -u "${{ secrets.FORGE_REGISTRY_USER }}" --password-stdin
           docker push "${IMG}:${{ github.sha }}"
           docker tag "${IMG}:${{ github.sha }}" "${IMG}:latest"
           docker push "${IMG}:latest"
-          docker image inspect --format 'digest {{ index .RepoDigests 0 }}' "${IMG}:${{ github.sha }}"
+          docker image inspect --format 'digest {{ index .RepoDigests 0 }}' "${IMG}:${{ github.sha }}" || true
       # Dormant: the public copy on Docker Hub, only from main and only once the repo variable PUBLISH_DOCKERHUB is
       # true (owner decision: no public image before the licence and a first release). Credentials are repo secrets.
       - name: Push to Docker Hub (main only, when PUBLISH_DOCKERHUB is true)
