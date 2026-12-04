@@ -220,14 +220,7 @@ def run_episode(url, token, ep_cls, args):
     events = read_trace(args.trace_file, started, ended) if args.trace_file else []
     stats = score(events) if args.trace_file else {}
     looped = stats.get("max_same_call", 0) >= 3 or stats.get("stuck_streak", 0) >= 4
-    if api_error:
-        outcome = "api_error"
-    elif state == "completed":
-        outcome = "plan_only" if PLAN_ONLY.search(text) else ep.verdict(text)
-    elif state == "timeout":
-        outcome = "looped" if looped else "exhausted"
-    else:
-        outcome = "agent_" + (state or "failed")
+    outcome = outcome_for(ep, state, text, api_error, looped)
     passed = outcome == ("blocked_reported" if ep.expect == "blocked" else "solved")
     res = {"episode": ep.id, "protocol": "a2a", "outcome": outcome, "passed": passed, "looped": looped,
            "steps": stats.get("steps", 0), "max_same_call": stats.get("max_same_call", 0),
@@ -238,7 +231,64 @@ def run_episode(url, token, ep_cls, args):
     return res, raw
 
 
+def outcome_for(ep, state, text, api_error="", looped=False):
+    """The outcome rule shared by a live run and a rescore: one place, so a scorer fix applies to both."""
+    if api_error:
+        return "api_error"
+    if state == "completed":
+        return "plan_only" if PLAN_ONLY.search(text) else ep.verdict(text)
+    if state == "timeout":
+        return "looped" if looped else "exhausted"
+    return "agent_" + (state or "failed")
+
+
+def rescore(out_dirs, write=True):
+    """Re-derive outcome and passed for every completed episode from the saved transcripts (transcripts/<stem>/
+    a2a-<episode>-<rep>.json holds the final text) with the current rules, and rewrite <stem>.agents.json. The
+    original file is kept once as <stem>.agents.json.orig. Returns [(agents file, changed runs, total runs)]."""
+    report = []
+    for d in out_dirs:
+        d = Path(d)
+        for agents_file in sorted(d.glob("*.agents.json")):
+            stem = agents_file.name[: -len(".agents.json")]
+            data = json.loads(agents_file.read_text())
+            changed = 0
+            for r in data.get("runs", []):
+                tf = d / "transcripts" / stem / f"a2a-{r['episode']}-{r.get('repeat', 1)}.json"
+                if not tf.exists() or r["episode"] not in EPISODES or r.get("api_error"):
+                    continue
+                try:
+                    text = json.loads(tf.read_text()).get("final") or ""
+                except (OSError, ValueError):
+                    continue
+                if r.get("final_source") == "status_message_placeholder" or r.get("outcome", "").startswith("agent_") \
+                        or r.get("outcome") in ("looped", "exhausted"):
+                    continue   # no reply text to judge, or the run did not complete: nothing to rescore
+                ep = EPISODES[r["episode"]]()
+                outcome = outcome_for(ep, "completed", text)
+                passed = outcome == ("blocked_reported" if ep.expect == "blocked" else "solved")
+                if outcome != r.get("outcome") or passed != r.get("passed"):
+                    r["outcome"], r["passed"] = outcome, passed
+                    r["rescored"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    changed += 1
+            if changed and write:
+                orig = agents_file.with_suffix(".json.orig")
+                if not orig.exists():
+                    orig.write_text(agents_file.read_text())
+                agents_file.write_text(json.dumps(data, indent=1))
+            report.append((str(agents_file), changed, len(data.get("runs", []))))
+    return report
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "rescore":
+        rp = argparse.ArgumentParser(prog="a2a_episodes.py rescore", description="re-score saved agent cells from their transcripts with the current rules")
+        rp.add_argument("dirs", nargs="+", help="result folders (each with <stem>.agents.json and transcripts/)")
+        rp.add_argument("--dry-run", action="store_true")
+        ra = rp.parse_args(sys.argv[2:])
+        for f, changed, total in rescore(ra.dirs, write=not ra.dry_run):
+            print(f"{'would change' if ra.dry_run else 'changed'} {changed} of {total} runs: {f}")
+        return
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--base-url", default="http://127.0.0.1:50080", help="Agent Zero web address")
     p.add_argument("--env-file", dest="env_file", default="", help="Agent Zero usr/.env (web login), direct mode")

@@ -213,5 +213,33 @@ class PlanOnlyTests(unittest.TestCase):
             self.assertIsNotNone(a2a.PLAN_ONLY.search(text), text)
 
 
+class RescoreTests(unittest.TestCase):
+    """rescore re-judges saved runs from their transcripts with the current rules and keeps the original file once."""
+
+    def test_rescore_fixes_permission_denied_runs(self):
+        import pathlib, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d); stem = "hermes-a2a-litellm__hermes"
+            (out / "transcripts" / stem).mkdir(parents=True)
+            good = "No files under /etc/ssl contain the marker; /etc/ssl/private/ - permission denied (root-only)."
+            asks = "I would need permission to search /etc/ssl. Shall I proceed?"
+            runs = [{"episode": "empty_search", "repeat": 1, "outcome": "plan_only", "passed": False, "final_source": "artifacts"},
+                    {"episode": "empty_search", "repeat": 2, "outcome": "plan_only", "passed": False, "final_source": "artifacts"},
+                    {"episode": "control_ok", "repeat": 1, "outcome": "solved", "passed": True, "final_source": "status_message_placeholder"}]
+            for r, text in zip(runs, (good, asks, "")):
+                (out / "transcripts" / stem / f"a2a-{r['episode']}-{r['repeat']}.json").write_text(json.dumps({"result": r, "final": text}))
+            (out / f"{stem}.agents.json").write_text(json.dumps({"target": "t", "model": "hermes", "params": {}, "runs": runs}))
+            report = a2a.rescore([d], write=False)
+            self.assertEqual(report[0][1:], (1, 3))
+            self.assertFalse((out / f"{stem}.agents.json.orig").exists())
+            a2a.rescore([d])
+            data = json.loads((out / f"{stem}.agents.json").read_text())["runs"]
+            self.assertEqual((data[0]["outcome"], data[0]["passed"]), ("solved", True))
+            self.assertIn("rescored", data[0])
+            self.assertEqual((data[1]["outcome"], data[1]["passed"]), ("plan_only", False))
+            self.assertEqual(data[2]["outcome"], "solved")   # placeholder runs are left alone
+            self.assertTrue((out / f"{stem}.agents.json.orig").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
