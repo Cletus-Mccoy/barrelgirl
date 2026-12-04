@@ -200,7 +200,9 @@ def git_commit(path):
     return {"commit": None, "modified_since_commit": None, "source": "unknown (no git checkout, no GIT_COMMIT file)"}
 
 
-def stamp(recipe_path, out_dir, live=None, bench=None):
+def stamp(recipe_path, out_dir, live=None, bench=None, source=None):
+    """source: where the recipe came from when it was not read from a git checkout or a deployed copy, for example
+    {"store": "recipes.sqlite", "version": 3} from recipes.py; it replaces the recipe_git lookup in the manifest."""
     r = load(recipe_path)
     errs = validate(r)
     if errs:
@@ -219,7 +221,8 @@ def stamp(recipe_path, out_dir, live=None, bench=None):
     if live.get("engine_idle") is False:
         drift.append("engine was not idle at the start")
     manifest = {"manifest_schema": 1, "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "recipe_id": r["id"],
-                "recipe_sha256": recipe_hash(r), "recipe_git": git_commit(recipe_path), "recipe_state": r["provenance"]["state"],
+                "recipe_sha256": recipe_hash(r), "recipe_git": source if source else git_commit(recipe_path),
+                "recipe_state": r["provenance"]["state"],
                 "live": live, "bench": bench or {}, "drift": drift, "clean": not drift}
     with open(os.path.join(out_dir, "manifest.json"), "w") as f:
         json.dump(manifest, f, indent=1)

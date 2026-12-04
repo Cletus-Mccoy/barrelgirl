@@ -23,3 +23,24 @@ A variant is a separate recipe file whose id extends the base id; the bench page
 - `<base>-gw65k`: a gateway variant with `--max-model-len=65536`. The gateway chat route asks for `max_tokens` 32768, so a 32k context rejects every agent request (HTTP 400 at 0 steps).
 - `<base>-low`: the base recipe plus `--default-chat-template-kwargs={"reasoning_effort": "low"}` (a default only; a request can still set its own). Its stack hash differs from the standard,
   so it is shown as not comparable on purpose.
+
+## Recipe store (database-first, owner decision 2026-12-04, Homelab card 1198, barrelgirl card 11)
+
+Recipes move from files in the inventory to a store: the tables `recipes` and `recipe_versions` in `bench.sqlite`, written and
+read by `barrelgirl/recipes.py`. `history.py` rebuilds the result tables of that file from the run folders on every page
+render; it carries the two recipe tables over from the previous file (they are primary data, the results are derived) and
+writes `run_recipes` (run, recipe id, recipe sha256, store version, clean) from each run's `manifest.json`, so a result joins
+its recipe version by hash in one database. `bench.sqlite` is already in the scheduled database dumps of the site.
+
+- `recipes`: id, state `draft` / `adopted` / `retired`, current version, host, model, title, timestamps. `recipe_versions`:
+  id, version, hash, the recipe as canonical JSON, note, source, created. Every change is a new version; nothing is deleted.
+  The hash is `bench_recipe.recipe_hash`, the validation `bench_recipe.validate`, the same as for files.
+- `recipes.py import <dir>` brings the old YAML files in once (adopted, with their file path and git commit as source).
+  `add FILE [--draft]` stores a new or changed recipe, `list`, `show ID [--version N]`, `versions ID`, `export ID OUT`,
+  `adopt ID`, `retire ID`, `docker-run ID`. `--db PATH`, else `$BENCH_RECIPES_DB`, else `<results dir>/bench.sqlite`.
+- Launching from the store: `recipes.py show ID > recipe.json` on the bench host, then on the engine host
+  `recipe_swap.py ID --recipe-file recipe.json --recipe-version N ...`. The manifest's `recipe_git` then records the store
+  and the version instead of a git commit; `recipe.json` next to the result keeps the run reproducible when the store is away.
+  An API and the switcher UI replace the copy step later (the model switcher card).
+- The file-based path (`--recipes-dir`) keeps working for sites that still deploy recipe files; the inventory folder of this
+  site is retired once the import has run.

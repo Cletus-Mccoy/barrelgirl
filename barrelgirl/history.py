@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bench_ui  # noqa: E402
+import recipes  # noqa: E402
 from summarize import rows_for  # noqa: E402
 
 RUN_RE = re.compile(r"^(\d{8})-(\d{6})(?:-(.+))?$")
@@ -374,6 +375,7 @@ CREATE TABLE agent_results (run TEXT, started_epoch INTEGER, target TEXT, model 
   guard TEXT, thinking TEXT, episode TEXT, repeat INTEGER, outcome TEXT, passed INTEGER, looped INTEGER,
   steps INTEGER, max_same_call INTEGER, stuck_streak INTEGER, format_errors INTEGER,
   prompt_tokens INTEGER, completion_tokens INTEGER, seconds REAL, real_model TEXT);
+CREATE TABLE run_recipes (run TEXT, recipe_id TEXT, recipe_sha256 TEXT, recipe_version INTEGER, clean INTEGER);
 CREATE INDEX results_time ON results (started_epoch);
 CREATE INDEX settings_run ON run_settings (run);
 CREATE INDEX agent_run ON agent_results (run);
@@ -387,13 +389,50 @@ def as_num(value):
     return None if value in ("", None) else value
 
 
+def carry_over_recipes(db, old_path):
+    """The recipe store lives in bench.sqlite too (recipes.py). The result tables are rebuilt from the run folders,
+    but the recipe tables are primary data: copy them over from the previous file before the new one replaces it."""
+    db.executescript(recipes.SCHEMA)
+    if not Path(old_path).exists():
+        return
+    db.execute("ATTACH DATABASE ? AS old", (str(old_path),))
+    try:
+        have = {r[0] for r in db.execute("SELECT name FROM old.sqlite_master WHERE type = 'table'")}
+        if {"recipes", "recipe_versions"} <= have:
+            db.execute("INSERT INTO recipes SELECT * FROM old.recipes")
+            db.execute("INSERT INTO recipe_versions SELECT * FROM old.recipe_versions")
+        db.commit()
+    finally:
+        db.execute("DETACH DATABASE old")
+
+
+def run_recipe_rows(root, runs):
+    """(run, recipe_id, recipe_sha256, store version or None, clean) from each run's manifest.json (bench_recipe.stamp),
+    so a result joins its recipe version by hash whatever file or commit the recipe came from."""
+    out = []
+    for run in runs:
+        mf = root / run["dir"] / "manifest.json"
+        if not mf.exists():
+            continue
+        try:
+            m = json.loads(mf.read_text())
+        except (ValueError, OSError):
+            continue
+        src = m.get("recipe_git") or {}
+        version = src.get("version") if isinstance(src, dict) else None
+        out.append((run["dir"], m.get("recipe_id"), m.get("recipe_sha256"), version, int(bool(m.get("clean")))))
+    return out
+
+
 def write_sqlite(root, runs):
-    """Rebuild bench.sqlite from the run directories (they stay the source of truth),
-    then swap it in atomically so Grafana never opens a half-written file."""
+    """Rebuild bench.sqlite from the run directories (they stay the source of truth for results), carry the recipe
+    store over from the previous file, then swap it in atomically so Grafana never opens a half-written file."""
     tmp = root / "bench.sqlite.tmp"
     tmp.unlink(missing_ok=True)
     db = sqlite3.connect(tmp)
     db.executescript(SCHEMA)
+    carry_over_recipes(db, root / "bench.sqlite")
+    db.executemany("INSERT INTO run_recipes VALUES (?,?,?,?,?)", run_recipe_rows(root, runs))
     names = name_map(runs)
     # the real model behind each gateway alias or engine id, resolved per run like the web page does
     titles = {}

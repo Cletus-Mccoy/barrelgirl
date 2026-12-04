@@ -19,6 +19,9 @@ import bench_recipe as br  # noqa: E402
 ap = argparse.ArgumentParser()
 ap.add_argument("recipe_id"); ap.add_argument("--label", required=True)
 ap.add_argument("--recipes-dir", default=br.recipes_dir())
+ap.add_argument("--recipe-file", default=None, help="read the recipe from this file (JSON or YAML, any path) instead of RECIPES_DIR/RECIPE_ID.yml: "
+                "the export of the recipe store (recipes.py show or export). RECIPE_ID must match the file's id.")
+ap.add_argument("--recipe-version", type=int, default=None, help="store version of --recipe-file, stamped into the manifest")
 ap.add_argument("--service-dir", default=br.vllm_service_dir())
 ap.add_argument("--results", default=br.results_dir())
 ap.add_argument("--hold", action="store_true"); ap.add_argument("--no-bench", action="store_true"); ap.add_argument("--dry-run", action="store_true")
@@ -58,11 +61,15 @@ def healthy():
         return False
 
 
-path = os.path.join(a.recipes_dir, a.recipe_id + ".yml")
+path = a.recipe_file or os.path.join(a.recipes_dir, a.recipe_id + ".yml")
 recipe = br.load(path)
 errs = br.validate(recipe)
 if errs:
     sys.exit("recipe invalid: " + "; ".join(errs))
+if recipe["id"] != a.recipe_id:
+    sys.exit("recipe id %r in %s does not match RECIPE_ID %r" % (recipe["id"], path, a.recipe_id))
+# where the recipe came from, for the manifest: a store export carries its store version; a file of the deployed copy keeps the git lookup
+source = {"store": "bench.sqlite", "version": a.recipe_version, "file": os.path.abspath(path), "source": "recipe store export"} if a.recipe_file else None
 out = os.path.join(a.results, a.label)
 primary = recipe["serve"]["served_names"][0]
 launch = recipe["engine"]["launch"]
@@ -146,7 +153,7 @@ if not a.no_bench:
         live["engine_idle"] = live["engine_idle"] and d.get("engine_busy_after", 0) == 0
         if d.get("contaminated"):
             live["engine_idle"] = False
-m = br.stamp(path, out, live=live, bench=bench)
+m = br.stamp(path, out, live=live, bench=bench, source=source)
 print(json.dumps({"label": a.label, "recipe": m["recipe_id"], "clean": m["clean"], "drift": m["drift"], "out": out}), flush=True)
 if a.hold:
     print("holding for /tmp/next-release (max 3h)", flush=True)
