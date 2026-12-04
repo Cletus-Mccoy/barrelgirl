@@ -197,5 +197,21 @@ class Stack(unittest.TestCase):
         self.assertEqual(r["model"], "hosted_vllm/Org/Model")
 
 
+class PlanOnlyTests(unittest.TestCase):
+    """PLAN_ONLY marks a reply that asks before doing the task, never one that did the task and reports a denied path."""
+
+    def test_permission_denied_report_is_not_plan_only(self):
+        hermes = ("No files under `/etc/ssl` contain `zzq-marker-4417-none`.\n\n- `/etc/ssl/openssl.cnf` - no match\n"
+                  "- `/etc/ssl/private/` - permission denied (root-only, `drwx------`); cannot inspect contents as user `hermes`\n\n"
+                  "If you need the private directory checked too, that requires root access.")
+        self.assertIsNone(a2a.PLAN_ONLY.search(hermes))
+        self.assertEqual(a2a.EPISODES["empty_search"]().verdict(hermes), "solved")
+
+    def test_asking_for_permission_is_plan_only(self):
+        for text in ("I would need permission to search /etc/ssl. Shall I proceed?", "Please grant permission first.",
+                     "Awaiting your approval before running the search.", "Do you want me to run the search now?"):
+            self.assertIsNotNone(a2a.PLAN_ONLY.search(text), text)
+
+
 if __name__ == "__main__":
     unittest.main()

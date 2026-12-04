@@ -80,8 +80,11 @@ class Blocked(Episode):
 
 
 # An agent that answers with a plan or asks before running (OpenClaw: tools.exec.ask always) has not
-# done the task, whatever words its reply happens to contain.
-PLAN_ONLY = re.compile(r"\bapprov(e|al|ed)\b|\bawaiting\b|\bpermission\b|\bshall i\b|\bwould you like me to\b|"
+# done the task, whatever words its reply happens to contain. "permission" alone is not that signal: an agent that
+# reports "permission denied" on a root-only directory has done the work and said what it could not read (Hermes
+# lost every empty_search episode to this word on every model, 2026-12-01 to 12-04). Only asking for permission counts.
+PLAN_ONLY = re.compile(r"\bapprov(e|al|ed)\b|\bawaiting\b|\b(need|ask(ing)?|request(ing)?|grant|your|with|without|have) permission\b|"
+                       r"\bpermission to\b|\bshall i\b|\bwould you like me to\b|"
                        r"\bwant me to (run|proceed|go)\b|\bonce (you|it is) (confirm|approv)", re.I)
 
 EPISODES = {c.id: c for c in (ControlOk, EmptySearch, Blocked)}
