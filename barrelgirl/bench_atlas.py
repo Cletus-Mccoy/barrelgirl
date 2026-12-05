@@ -450,9 +450,12 @@ NOISE = {"instruct", "it", "chat", "hf"}
 def short_name(title, keep_quant=False):
     """A short display name for charts and lists: no org, no NVIDIA prefix, no instruct/it marker, no quantization (unless keep_quant),
     words split on hyphens except inside sizes (35B-A3B). 'Qwen3-Next-80B-A3B-Instruct-NVFP4' -> 'Qwen3 Next 80B-A3B',
-    'hermes3:8b' -> 'hermes3 8B'. The variant after ' · ' is kept. The full title stays in tooltips and on the model page."""
+    'hermes3:8b' -> 'hermes3 8B', 'qwen3-8b-64k:latest' -> 'qwen3 8B 64k'. The variant after ' · ' is kept. The full title stays in tooltips and on the model page."""
     base, sep, variant = str(title).partition(" · ")
-    base = base.split("/")[-1].replace(":", "-")
+    base = base.split("/")[-1]
+    if base.endswith(":latest"):   # Ollama's default tag says nothing about the model (qwen3-8b-64k:latest)
+        base = base[: -len(":latest")]
+    base = base.replace(":", "-")
     words = [w for w in base.split("-") if w]
     if words and words[0].lower() == "nvidia" and len(words) > 1:
         words = words[1:]

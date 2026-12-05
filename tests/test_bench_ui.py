@@ -456,6 +456,8 @@ class ShortNameTests(unittest.TestCase):
         self.assertEqual(atlas.short_name("NVIDIA-Nemotron-3-Nano-30B-A3B-FP8"), "Nemotron 3 Nano 30B-A3B")
         self.assertEqual(atlas.short_name("Gemma-4-31B-IT-NVFP4"), "Gemma 4 31B")
         self.assertEqual(atlas.short_name("hermes3:8b"), "hermes3 8B")
+        self.assertEqual(atlas.short_name("qwen3-8b-64k:latest"), "qwen3 8B 64k")   # Ollama default tag dropped
+        self.assertEqual(atlas.short_name("ollama/qwen3:8b"), "qwen3 8B")
         self.assertEqual(atlas.short_name("Inkling-2-Mini · medium"), "Inkling 2 Mini · medium")
         recs = [{"title": "Qwen4-35B-A3B-NVFP4"}, {"title": "Qwen4-35B-A3B-FP8"}, {"title": "GLM-4.7-Flash"}]
         atlas.short_names(recs)
