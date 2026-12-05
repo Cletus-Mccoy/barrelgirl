@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Root side of the model switcher (card 15): takes the requests switcher.py spooled and starts or stops a swap.
+
+usage: switch_exec.py [--state-dir DIR] [--policy FILE] [--swap-tool PATH] [--engine URL]
+
+Runs as root from a systemd path unit whenever the spool directory changes (deployment: model-switcher-exec.path/.service), handles
+every request file once and exits. switcher.py, the network side, has no docker access and no root; this side trusts nothing it wrote:
+
+  swap    the request is checked again against the site policy (swap_policy.py, policy file owned by root), then refused when another
+          swap or bench hold runs (a recipe_swap process or an active model-switch unit) or, unless force, when the engine has running or
+          waiting requests. Otherwise the recipe is written to STATE/recipes/RID.json and recipe_swap.py starts as the transient unit
+          model-switch-RID with --hold (and --no-bench unless bench), output to STATE/logs/RID.log; a transient timer
+          model-switch-RID-revert stops that unit after the minutes, and stopping it restores production (recipe_swap's restore handlers).
+  revert  stops the active model-switch unit (only units this switcher started; a bench chain hold is never touched).
+The outcome of each request is STATE/results/RID.json; STATE/state.json is the active switch, read by the status endpoint."""
+import argparse, glob, json, os, re, subprocess, sys, time, urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bench_recipe as br  # noqa: E402
+import swap_policy as sp  # noqa: E402
+
+RID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}\Z")
+MAX_BYTES = 256 * 1024
+UNIT = "model-switch-"
+
+
+def run(cmd):
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+
+def write_json(path, data, mode=0o640):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=1, sort_keys=True)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def engine_load(engine):
+    """Running plus waiting requests from the engine metrics (no key needed), None when no engine answers."""
+    try:
+        text = urllib.request.urlopen(engine.rstrip("/") + "/metrics", timeout=5).read().decode()
+    except Exception:
+        return None
+    return sum(float(l.rsplit(" ", 1)[1]) for l in text.splitlines()
+               if l.startswith(("vllm:num_requests_running{", "vllm:num_requests_waiting{")))
+
+
+def active_switch_units(runner=run):
+    rc, out = runner(["systemctl", "list-units", "--type=service", "--state=active,activating", "--plain", "--no-legend", UNIT + "*"])
+    return [l.split()[0] for l in out.splitlines() if l.strip().startswith(UNIT) and not l.split()[0].endswith("-revert.service")]
+
+
+def other_swap_running(runner=run):
+    rc, out = runner(["pgrep", "-f", "recipe_swap.py"])
+    return rc == 0 and bool(out.strip())
+
+
+class Exec:
+    def __init__(self, state_dir, policy, swap_tool, engine, runner=run):
+        self.state, self.policy, self.swap_tool, self.engine, self.run = state_dir, policy, swap_tool, engine, runner
+        for d in ("spool", "results", "logs", "recipes"):
+            os.makedirs(os.path.join(state_dir, d), exist_ok=True)
+
+    def result(self, rid, data):
+        data = dict(data, rid=rid, at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+        write_json(os.path.join(self.state, "results", rid + ".json"), data)
+        return data
+
+    def handle_file(self, path):
+        rid = os.path.basename(path)[:-5]
+        err = ""
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)   # the spool belongs to the unprivileged side: never follow a link it planted
+            with os.fdopen(fd) as f:
+                if os.fstat(f.fileno()).st_size > MAX_BYTES:
+                    raise ValueError("request too large")
+                req = json.load(f)
+        except (OSError, ValueError) as exc:
+            req = None
+            err = str(exc)
+        finally:
+            try:
+                os.remove(path)        # a request is handled once, a bad one never loops
+            except OSError:
+                pass
+        if not RID.match(rid):
+            return None
+        if req is None:
+            return self.result(rid, {"state": "refused", "errors": ["unreadable request: " + err]})
+        return self.handle(rid, req)
+
+    def handle(self, rid, req):
+        errs = sp.check_request(req, self.policy)
+        if errs:
+            return self.result(rid, {"state": "refused", "errors": errs})
+        if req["action"] == "revert":
+            units = active_switch_units(self.run)
+            for u in units:
+                self.run(["systemctl", "stop", u])
+            st = self.read_state()
+            if st and st.get("unit") in [u[:-8] if u.endswith(".service") else u for u in units]:
+                st.update(state="reverted", ended=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+                write_json(os.path.join(self.state, "state.json"), st)
+            return self.result(rid, {"state": "reverted" if units else "nothing to revert", "units": units})
+        recipe = req["recipe"]
+        if active_switch_units(self.run) or other_swap_running(self.run):
+            return self.result(rid, {"state": "refused", "errors": ["another swap or bench hold is running; revert it or wait"]})
+        load = engine_load(self.engine)
+        if load and not req.get("force"):
+            return self.result(rid, {"state": "refused", "errors": ["engine busy (%g running or waiting requests); retry or force" % load]})
+        rfile = os.path.join(self.state, "recipes", rid + ".json")
+        write_json(rfile, recipe)
+        log = os.path.join(self.state, "logs", rid + ".log")
+        open(log, "a").close(); os.chmod(log, 0o640)
+        unit = UNIT + rid
+        label = "switch-%s-%s" % (recipe["id"], rid)
+        cmd = ["systemd-run", "--unit", unit, "--collect", "--quiet",
+               "-p", "StandardOutput=append:" + log, "-p", "StandardError=append:" + log, "-p", "TimeoutStopSec=600",
+               sys.executable, self.swap_tool, recipe["id"], "--label", label,
+               "--recipe-file", rfile, "--recipe-version", str(req["version"]), "--hold"]
+        if not req.get("bench"):
+            cmd.append("--no-bench")
+        rc, out = self.run(cmd)
+        if rc:
+            return self.result(rid, {"state": "failed", "errors": ["systemd-run: " + out.strip()[-400:]]})
+        rc, out = self.run(["systemd-run", "--unit", unit + "-revert", "--collect", "--quiet",
+                            "--on-active=%dmin" % req["minutes"], "systemctl", "stop", unit + ".service"])
+        if rc:   # no auto-revert means no swap: stop it again at once
+            self.run(["systemctl", "stop", unit + ".service"])
+            return self.result(rid, {"state": "failed", "errors": ["revert timer: " + out.strip()[-400:]]})
+        now = time.time()
+        st = {"rid": rid, "unit": unit, "label": label, "recipe": recipe["id"], "version": req["version"], "hash": req["hash"],
+              "title": recipe.get("title", ""), "model": recipe["model"]["name"], "bench": bool(req.get("bench")),
+              "started": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now)), "ends_epoch": int(now + 60 * req["minutes"]),
+              "minutes": req["minutes"], "state": "running", "note": req.get("note", "")}
+        write_json(os.path.join(self.state, "state.json"), st)
+        return self.result(rid, {"state": "started", "unit": unit, "label": label})
+
+    def read_state(self):
+        try:
+            with open(os.path.join(self.state, "state.json")) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
+
+    def drain(self):
+        files = sorted(glob.glob(os.path.join(self.state, "spool", "*.json")), key=lambda f: os.path.getmtime(f))
+        return [r for r in (self.handle_file(f) for f in files) if r]
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--state-dir", default=os.environ.get("SWITCHER_STATE_DIR", "/var/lib/model-switcher"))
+    ap.add_argument("--policy", default=os.environ.get("SWITCHER_POLICY", "/etc/model-switcher/policy.json"))
+    ap.add_argument("--swap-tool", default=os.environ.get("SWITCHER_SWAP_TOOL", "/usr/local/sbin/recipe_swap.py"))
+    ap.add_argument("--engine", default=os.environ.get("SWITCHER_ENGINE", "http://127.0.0.1:8000"))
+    a = ap.parse_args(argv)
+    if os.geteuid() != 0:
+        sys.exit("switch_exec.py runs as root (it starts the engine)")
+    st = os.stat(a.policy)
+    if st.st_uid != 0 or st.st_mode & 0o022:
+        sys.exit("policy %s must be owned by root and not group or world writable" % a.policy)
+    ex = Exec(a.state_dir, sp.load(a.policy), a.swap_tool, a.engine)
+    for r in ex.drain():
+        print(json.dumps({k: r[k] for k in ("rid", "state") if k in r}), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

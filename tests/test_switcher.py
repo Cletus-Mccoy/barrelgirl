@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""Tests for the model switcher (card 15): the site policy, the root executor and the unprivileged HTTP API."""
+import copy, json, os, sys, tempfile, threading, unittest, urllib.error, urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+ROLE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROLE / "barrelgirl"))
+import bench_recipe as br  # noqa: E402
+import swap_policy as sp  # noqa: E402
+import switch_exec as sx  # noqa: E402
+import switcher  # noqa: E402
+
+
+def site(tmp):
+    """A policy that admits the example recipe, with its weights folder and an HF cache in TMP."""
+    weights = os.path.join(tmp, "models", "Inkling-2-Mini")
+    os.makedirs(weights)
+    hub = os.path.join(tmp, "hf", "hub", "models--org--m", "snapshots", "abc")
+    os.makedirs(hub)
+    pol = dict(sp.DEFAULTS, host="example-host", images=["vllm/vllm-openai"], docker_flags=["--gpus=all", "--ipc=host", "--privileged", "--restart=no"],
+               mounts=["%s:/models/Inkling-2-Mini:ro" % weights], forbidden_containers=["vllm"], hf_cache=os.path.join(tmp, "hf"),
+               local_weights_roots=[os.path.join(tmp, "models")])
+    r = br.load(str(ROLE / "tests/fixtures/example-recipe.yml"))
+    r["model"]["weights_path_on_host"] = weights
+    r["serve"]["mounts"] = ["%s:/models/Inkling-2-Mini:ro" % weights]
+    return pol, r
+
+
+class PolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.pol, self.r = site(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def bad(self, mutate, needle):
+        r = copy.deepcopy(self.r)
+        mutate(r)
+        errs = sp.check(r, self.pol)
+        self.assertTrue(any(needle in e for e in errs), errs)
+
+    def test_example_recipe_passes(self):
+        self.assertEqual(sp.check(self.r, self.pol), [])
+
+    def test_hf_weights_must_be_in_cache(self):
+        r = copy.deepcopy(self.r)
+        r["model"].update(source="hf", name="org/m"); r["serve"]["served_names"][0] = "org/m"; r["serve"]["mounts"] = []
+        self.assertEqual(sp.check(r, self.pol), [])
+        r["model"]["name"] = r["serve"]["served_names"][0] = "org/other"
+        self.assertTrue(any("HF cache" in e for e in sp.check(r, self.pol)))
+
+    def test_refusals(self):
+        self.bad(lambda r: r["engine"].update(image="evil/vllm:latest"), "image")
+        self.bad(lambda r: r["engine"].update(image_digest="sha256:xyz"), "digest")
+        self.bad(lambda r: r["serve"]["docker"].append("--volume=/:/host"), "docker flag")
+        self.bad(lambda r: r["serve"]["docker"].append("--cap-add=ALL"), "docker flag")
+        self.bad(lambda r: r["serve"]["mounts"].append("/etc:/etc"), "mount")
+        self.bad(lambda r: r["serve"]["env"].update(LD_PRELOAD="/x.so"), "env")
+        self.bad(lambda r: r["serve"]["env"].update(VLLM_API_KEY="x"), "env")
+        self.bad(lambda r: r["serve"]["env"].update(VLLM_X="a b"), "unsafe")
+        self.bad(lambda r: r["serve"]["args"].append("--x=$(id)"), "unsafe value")
+        self.bad(lambda r: r["serve"]["args"].append("--x=`id`"), "unsafe value")
+        self.bad(lambda r: r["serve"]["args"].append("--api-key=abc"), "set by the swap tool")
+        self.bad(lambda r: r["serve"]["args"].append("rm"), "--flag")
+        self.bad(lambda r: r["serve"]["served_names"].append("a'b"), "served name")
+        self.bad(lambda r: r["serve"].update(container_name="vllm"), "container")
+        self.bad(lambda r: r["serve"].update(port=8001), "port")
+        self.bad(lambda r: r["serve"].update(command_prefix=["sh", "-c"]), "command_prefix")
+        self.bad(lambda r: r["serve"].update(speculative_config={"method": "x'; id"}), "speculative")
+        self.bad(lambda r: r.update(host="other"), "host")
+        self.bad(lambda r: r["model"].update(weights_path_on_host="/etc"), "outside")
+        self.bad(lambda r: r["model"].update(weights_path_on_host=os.path.join(self.tmp.name, "models", "..", "..")), "outside")
+
+    def test_json_arg_only_for_docker_run(self):
+        r = copy.deepcopy(self.r)
+        r["serve"]["args"].append('--default-chat-template-kwargs={"reasoning_effort": "low"}')
+        self.assertEqual(sp.check(r, self.pol), [])
+        r["serve"]["args"][-1] = '--default-chat-template-kwargs={"reasoning_effort": "lo w"}'
+        self.assertTrue(sp.check(r, self.pol))
+        r["serve"]["args"][-1] = '--default-chat-template-kwargs={"reasoning_effort": "low"}'
+        r["engine"]["launch"] = "compose-serve"
+        pol = dict(self.pol, launches=["docker-run", "compose-serve"])
+        self.assertTrue(any("unsafe value" in e for e in sp.check(r, pol)))
+
+    def test_dotted_flag_and_compose_container(self):
+        r = copy.deepcopy(self.r); r["serve"]["args"].append("--attention-config.indexer_kv_dtype=fp8")
+        self.assertEqual(sp.check(r, self.pol), [])
+        r["serve"].update(container_name="vllm"); r["engine"]["launch"] = "compose-serve"
+        self.assertEqual(sp.check(r, dict(self.pol, launches=["docker-run", "compose-serve"])), [])
+
+    def test_compose_serve_needs_policy(self):
+        r = copy.deepcopy(self.r); r["engine"]["launch"] = "compose-serve"
+        self.assertTrue(any("launch" in e for e in sp.check(r, self.pol)))
+
+    def test_request(self):
+        req = {"action": "swap", "recipe": self.r, "version": 2, "hash": br.recipe_hash(self.r), "minutes": 30}
+        self.assertEqual(sp.check_request(req, self.pol), [])
+        self.assertTrue(sp.check_request(dict(req, hash="0" * 64), self.pol))
+        self.assertTrue(sp.check_request(dict(req, minutes=600), self.pol))
+        self.assertTrue(sp.check_request(dict(req, minutes=True), self.pol))
+        self.assertTrue(sp.check_request(dict(req, extra=1), self.pol))
+        self.assertTrue(sp.check_request(dict(req, action="shell"), self.pol))
+        self.assertEqual(sp.check_request({"action": "revert"}, self.pol), [])
+
+    def test_policy_file_rejects_unknown_keys(self):
+        p = os.path.join(self.tmp.name, "p.json")
+        json.dump({"images": [], "allow_everything": True}, open(p, "w"))
+        with self.assertRaises(ValueError):
+            sp.load(p)
+
+
+class FakeRunner:
+    def __init__(self, units="", pgrep=1):
+        self.calls, self.units, self.pgrep = [], units, pgrep
+
+    def __call__(self, cmd):
+        self.calls.append(cmd)
+        if cmd[:2] == ["systemctl", "list-units"]:
+            return 0, self.units
+        if cmd[0] == "pgrep":
+            return self.pgrep, ""
+        return 0, ""
+
+
+class ExecTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.pol, self.r = site(self.tmp.name)
+        self.state = os.path.join(self.tmp.name, "state")
+        self.req = {"action": "swap", "recipe": self.r, "version": 3, "hash": br.recipe_hash(self.r), "minutes": 45}
+        self._load = sx.engine_load
+        sx.engine_load = lambda engine: 0.0
+
+    def tearDown(self):
+        sx.engine_load = self._load
+        self.tmp.cleanup()
+
+    def ex(self, runner):
+        return sx.Exec(self.state, self.pol, "/usr/local/sbin/recipe_swap.py", "http://127.0.0.1:1", runner)
+
+    def test_swap_starts_unit_and_revert_timer(self):
+        run = FakeRunner()
+        res = self.ex(run).handle("20261205-090000-abcdef", self.req)
+        self.assertEqual(res["state"], "started", res)
+        start = [c for c in run.calls if c[0] == "systemd-run"]
+        self.assertEqual(len(start), 2)
+        self.assertIn("model-switch-20261205-090000-abcdef", start[0])
+        self.assertIn("--hold", start[0]); self.assertIn("--no-bench", start[0])
+        self.assertIn("--recipe-version", start[0])
+        self.assertIn("--on-active=45min", start[1])
+        self.assertEqual(start[1][-3:], ["systemctl", "stop", "model-switch-20261205-090000-abcdef.service"])
+        st = json.load(open(os.path.join(self.state, "state.json")))
+        self.assertEqual((st["recipe"], st["version"], st["state"]), ("example-recipe", 3, "running"))
+        saved = json.load(open(os.path.join(self.state, "recipes", "20261205-090000-abcdef.json")))
+        self.assertEqual(br.recipe_hash(saved), self.req["hash"])
+
+    def test_refuses_while_other_swap_or_busy(self):
+        run = FakeRunner()
+        res = self.ex(lambda c: (0, "123") if c[0] == "pgrep" else run(c)).handle("20261205-090000-000001", self.req)
+        self.assertEqual(res["state"], "refused")
+        sx.engine_load = lambda engine: 2.0
+        res = self.ex(FakeRunner()).handle("20261205-090000-000002", self.req)
+        self.assertEqual(res["state"], "refused")
+        self.assertIn("busy", res["errors"][0])
+        res = self.ex(FakeRunner()).handle("20261205-090000-000003", dict(self.req, force=True))
+        self.assertEqual(res["state"], "started")
+
+    def test_policy_checked_again(self):
+        bad = copy.deepcopy(self.r); bad["serve"]["docker"].append("--volume=/:/host")
+        run = FakeRunner()
+        res = self.ex(run).handle("20261205-090000-000004", dict(self.req, recipe=bad, hash=br.recipe_hash(bad)))
+        self.assertEqual(res["state"], "refused")
+        self.assertFalse([c for c in run.calls if c[0] == "systemd-run"])
+
+    def test_revert_stops_only_switch_units(self):
+        run = FakeRunner(units="model-switch-20261205-090000-abcdef.service loaded active running x\n"
+                               "model-switch-20261205-090000-abcdef-revert.service loaded active running y\n")
+        res = self.ex(run).handle("20261205-091000-abcdef", {"action": "revert"})
+        self.assertEqual(res["state"], "reverted")
+        stops = [c for c in run.calls if c[:2] == ["systemctl", "stop"]]
+        self.assertEqual(stops, [["systemctl", "stop", "model-switch-20261205-090000-abcdef.service"]])
+
+    def test_drain_removes_files_and_ignores_links(self):
+        ex = self.ex(FakeRunner())
+        spool = os.path.join(self.state, "spool")
+        json.dump({"action": "revert"}, open(os.path.join(spool, "20261205-092000-aaaaaa.json"), "w"))
+        secret = os.path.join(self.tmp.name, "secret"); open(secret, "w").write("x")
+        os.symlink(secret, os.path.join(spool, "20261205-092001-bbbbbb.json"))
+        open(os.path.join(spool, "notarid.json"), "w").write("{}")
+        out = ex.drain()
+        self.assertEqual(sorted(r["state"] for r in out), ["nothing to revert", "refused"])
+        self.assertEqual(os.listdir(spool), [])
+        self.assertTrue(os.path.exists(secret))
+
+
+class ApiTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.pol, self.r = site(self.tmp.name)
+        self.app = switcher.App("t" * 32, os.path.join(self.tmp.name, "state"), self.pol, "http://127.0.0.1:1", ["https://bench.example"])
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), switcher.handler(self.app))
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.base = "http://127.0.0.1:%d" % self.srv.server_address[1]
+
+    def tearDown(self):
+        self.srv.shutdown(); self.srv.server_close(); self.tmp.cleanup()
+
+    def call(self, path, body=None, token="t" * 32, origin=None):
+        req = urllib.request.Request(self.base + path, data=None if body is None else json.dumps(body).encode())
+        if token:
+            req.add_header("Authorization", "Bearer " + token)
+        if origin:
+            req.add_header("Origin", origin)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, json.loads(r.read()), dict(r.headers)
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read()), dict(e.headers)
+
+    def test_token_required(self):
+        self.assertEqual(self.call("/healthz", token=None)[0], 200)
+        self.assertEqual(self.call("/api/status", token=None)[0], 401)
+        self.assertEqual(self.call("/api/status", token="x" * 32)[0], 401)
+        self.assertEqual(self.call("/api/swap", {}, token=None)[0], 401)
+
+    def test_swap_queues_one_request(self):
+        req = {"recipe": self.r, "version": 1, "hash": br.recipe_hash(self.r), "minutes": 30}
+        code, body, _ = self.call("/api/swap", req)
+        self.assertEqual(code, 202, body)
+        spooled = json.load(open(os.path.join(self.tmp.name, "state", "spool", body["rid"] + ".json")))
+        self.assertEqual(spooled["action"], "swap")
+        self.assertEqual(self.call("/api/requests/" + body["rid"])[1]["state"], "queued")
+        self.assertEqual(self.call("/api/swap", req)[0], 409)
+
+    def test_swap_refused_by_policy_is_not_queued(self):
+        bad = copy.deepcopy(self.r); bad["serve"]["mounts"].append("/:/host")
+        code, body, _ = self.call("/api/swap", {"recipe": bad, "version": 1, "hash": br.recipe_hash(bad), "minutes": 30})
+        self.assertEqual(code, 422)
+        self.assertEqual(os.listdir(os.path.join(self.tmp.name, "state", "spool")), [])
+        self.assertEqual(self.call("/api/swap", {"recipe": self.r, "version": 1, "hash": br.recipe_hash(self.r), "minutes": 30, "action": "revert"})[0], 202)
+
+    def test_cors_only_for_listed_origin(self):
+        self.assertEqual(self.call("/api/status", origin="https://bench.example")[2].get("Access-Control-Allow-Origin"), "https://bench.example")
+        self.assertIsNone(self.call("/api/status", origin="https://evil.example")[2].get("Access-Control-Allow-Origin"))
+
+    def test_log_scrubs_secret_lines(self):
+        os.makedirs(os.path.join(self.tmp.name, "state", "logs"))
+        open(os.path.join(self.tmp.name, "state", "logs", "20261205-090000-abcdef.log"), "w").write("up after 90s\napi_key=abc\nok\n")
+        code, body, _ = self.call("/api/log?rid=20261205-090000-abcdef")
+        self.assertEqual(body["lines"], ["up after 90s", "ok"])
+        self.assertEqual(self.call("/api/log?rid=../../etc/passwd")[0], 400)
+
+
+if __name__ == "__main__":
+    unittest.main()
