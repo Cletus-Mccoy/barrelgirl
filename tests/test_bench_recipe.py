@@ -53,6 +53,15 @@ class RecipeTests(unittest.TestCase):
         r = br.load(str(RECIPES[0])); r["model"].pop("weights_path_on_host")
         self.assertTrue(any("weights_path_on_host" in e for e in br.validate(r)))
 
+    def test_docker_run_command_prefix_for_images_without_a_serve_entrypoint(self):
+        r = br.load(str(RECIPES[0])); r["model"]["source"] = "hf"
+        self.assertNotIn(" vllm serve ", br.docker_run(r))
+        r["serve"]["command_prefix"] = ["vllm", "serve"]
+        self.assertEqual(br.validate(r), [])
+        self.assertIn(" vllm serve %s --host 0.0.0.0" % r["model"]["name"], br.docker_run(r))
+        r["serve"]["command_prefix"] = "vllm serve"
+        self.assertTrue(any("command_prefix" in e for e in br.validate(r)))
+
     def test_docker_run_never_carries_the_key_value(self):
         cmd = br.docker_run(br.load(str(RECIPES[0])))
         self.assertIn("-e VLLM_API_KEY ", cmd + " ")

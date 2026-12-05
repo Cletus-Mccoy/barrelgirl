@@ -103,6 +103,8 @@ def validate(r):
         errs.append("serve.served_names[0] must be the real model name %r (archival uses the primary name)" % r["model"].get("name"))
     if not isinstance(r["serve"].get("args"), list):
         errs.append("serve.args must be a list")
+    if "command_prefix" in r["serve"] and not (isinstance(r["serve"]["command_prefix"], list) and all(isinstance(x, str) for x in r["serve"]["command_prefix"])):
+        errs.append("serve.command_prefix must be a list of strings (e.g. [vllm, serve] for the NGC image)")
     if r["engine"].get("launch") not in LAUNCHES:
         errs.append("engine.launch must be one of %s" % (LAUNCHES,))
     if r["model"].get("source") not in ("hf", "local"):
@@ -125,7 +127,9 @@ def docker_run(r):
         cmd += ["-v", m]
     image = e["image"] + ("@" + e["image_digest"] if e.get("image_digest") else "")
     model = "/models/" + r["model"]["name"].split("/")[-1] if r["model"]["source"] == "local" else r["model"]["name"]
-    args = [model, "--host", "0.0.0.0", "--port", str(s.get("port", 8000)), "--served-model-name"] + s["served_names"] + list(s["args"])
+    # serve.command_prefix (e.g. [vllm, serve]) for images whose entrypoint runs the command it is given, such as the NGC vLLM image;
+    # the vllm/vllm-openai images already have `vllm serve` as their entrypoint, so the model is the first argument there.
+    args = list(s.get("command_prefix", [])) + [model, "--host", "0.0.0.0", "--port", str(s.get("port", 8000)), "--served-model-name"] + s["served_names"] + list(s["args"])
     if s.get("speculative_config"):
         args += ["--speculative-config", json.dumps(s["speculative_config"], separators=(",", ":"))]
     return " ".join(shlex.quote(c) for c in cmd + [image] + args)
