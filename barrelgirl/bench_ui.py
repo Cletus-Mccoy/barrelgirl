@@ -147,7 +147,11 @@ def build_models(runs, h):
             m.runs[run["dir"]] = run
     for st in h.agent_setups(runs, {}):
         run = st["run"]
-        engine_model = (st["rep"].get("engine_before") or {}).get("model_id", "")
+        eb = st["rep"].get("engine_before") or {}
+        engine_model = eb.get("model_id", "")
+        if not engine_model or engine_model.startswith("/"):
+            # local weights: the engine reports the mount path as its model id (/models/Inkling-2-Mini); the served name is the model
+            engine_model = eb.get("served_model") or engine_model
         engine_inferred = False
         if not engine_model and is_a2a(st["rep"]):
             # an A2A run names the agent (agent-zero, hermes, openclaw), not the model: the model is whatever the engine served

@@ -245,6 +245,16 @@ class Ladder(unittest.TestCase):
         self.assertEqual((cell["passed"], cell["n"], cell["empty"], cell["no_trace"]), (1, 2, 1, 1))
         self.assertIn("no reply text (agent completed empty)", page)
 
+    def test_local_weights_path_resolves_to_the_served_model(self):
+        # an engine serving local weights reports its model id as the mount path; the run belongs to the served model's entity
+        rep = a2a_full("hermes")
+        rep["engine_before"] = {"model_id": "/models/Inkling-2-Mini", "served_model": "Org/Ink", "max_model_len": 262144}
+        runs = [lrun("20261205-010000-a2a-hermes", 10, None, stack_json("ink-recipe-medium", "BBBB2222"), agents=[rep], model="Org/Ink"),
+                lrun("20261202-010000-ladder-std", 5, ladder_data("Org/Ink"), stack_json("ink-recipe", "AAAA1111"))]
+        ents = bench_ladder.entities(bench_ui.build_models(runs, history).values())
+        self.assertEqual(len({e["model"].key for e in ents}), 1)   # one model (two variants), no entity keyed by the path
+        self.assertEqual(sorted(e["variant"] for e in ents), ["", "medium"])
+
     def test_cells_with_only_empty_replies_are_no_data_not_fails(self):
         # every episode of the run came back without reply text (OpenClaw with block streaming on, card 1215): the channel failed,
         # so the cells carry no data and are not scored; a later run with answers is the only one that counts.
