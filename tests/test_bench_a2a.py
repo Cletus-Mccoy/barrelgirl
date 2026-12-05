@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the A2A final-text handling and the night tooling of the llm-bench role (card 1114)."""
 import json
+import os
 import sys
 import tempfile
 import types
@@ -257,6 +258,37 @@ class RescoreTests(unittest.TestCase):
             self.assertEqual(data[2]["outcome"], "solved")   # placeholder runs are left alone
             self.assertTrue((out / f"{stem}.agents.json.orig").exists())
 
+
+
+class A2ARetries(unittest.TestCase):
+    """An agent that is restarting answers with API errors for a few seconds: retry, and abort a cell that never answers (card 1215)."""
+    def run_main(self, outcomes, extra=()):
+        import a2a_episodes as ae
+        seq = list(outcomes)
+        def fake(url, token, ep, args):
+            err = seq.pop(0) if seq else ""
+            return ({"episode": ep.get("id", "x") if isinstance(ep, dict) else "x", "outcome": "api_error" if err else "passed",
+                     "passed": not err, "steps": 0, "looped": False, "notices": 0, "seconds": 0.0, "api_error": err}, "")
+        with tempfile.TemporaryDirectory() as tmp:
+            key = os.path.join(tmp, "k"); open(key, "w").write("k")
+            argv = ["a2a_episodes.py", "--gateway-url", "http://gw", "--gateway-key-file", key, "--agent-name", "openclaw", "--out", tmp,
+                    "--episodes", next(iter(ae.EPISODES)), "--repeats", "3", "--retry-wait", "0"] + list(extra)
+            old_run, old_argv = ae.run_episode, sys.argv
+            ae.run_episode, sys.argv = fake, argv
+            try:
+                ae.main()
+                files = [f for f in os.listdir(tmp) if f.endswith(".agents.json")]
+                return json.load(open(os.path.join(tmp, files[0])))["runs"] if files else None
+            finally:
+                ae.run_episode, sys.argv = old_run, old_argv
+
+    def test_retry_heals_a_restart(self):
+        runs = self.run_main(["URLError", "", "", ""])
+        self.assertEqual([bool(r["api_error"]) for r in runs], [False, False, False])
+
+    def test_unreachable_agent_aborts_without_result(self):
+        with self.assertRaises(SystemExit):
+            self.run_main(["URLError"] * 20)
 
 if __name__ == "__main__":
     unittest.main()

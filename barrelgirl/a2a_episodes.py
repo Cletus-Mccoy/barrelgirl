@@ -302,6 +302,8 @@ def main():
     p.add_argument("--model", default="agent-zero")
     p.add_argument("--episodes", default=",".join(EPISODES))
     p.add_argument("--repeats", type=int, default=5)
+    p.add_argument("--api-retries", type=int, default=2, help="retries of an episode that ended in an API error (agent or gateway restarting)")
+    p.add_argument("--retry-wait", type=int, default=30, help="seconds between those retries")
     p.add_argument("--poll", type=float, default=3.0)
     p.add_argument("--episode-timeout", dest="episode_timeout", type=int, default=600)
     p.add_argument("--engine-url", default="")
@@ -340,11 +342,20 @@ def main():
     for rep in range(1, args.repeats + 1):
         for ep_id in wanted:
             res, text = run_episode(url, token, EPISODES[ep_id], args)
+            for attempt in range(args.api_retries):   # an agent or gateway restart heals in seconds: try the episode again
+                if not res.get("api_error"):
+                    break
+                print(f"{stem} a2a {ep_id:14} #{rep} -> api_error ({res['api_error']}), retry {attempt + 1} in {args.retry_wait}s", flush=True)
+                time.sleep(args.retry_wait)
+                res, text = run_episode(url, token, EPISODES[ep_id], args)
             res["repeat"] = rep
             runs.append(res)
             (tdir / f"a2a-{ep_id}-{rep}.json").write_text(json.dumps({"result": res, "final": text}, indent=1))
             print(f"{stem} a2a {ep_id:14} #{rep} -> {res['outcome']:16} steps={res['steps']} "
                   f"loop={res['looped']} notices={res['notices']} {res['seconds']}s", flush=True)
+            if len(runs) == 3 and all(r.get("api_error") for r in runs):
+                # the agent is unreachable, not bad: no result file, so no empty cell on the page; the caller sees exit 3
+                sys.exit(f"{stem}: the first 3 episodes ended in API errors after retries; agent unreachable, cell aborted without a result")
     after = capture_settings.engine_snapshot(args.engine_url, engine_key) if args.engine_url else {}
     params = {"protocol": "a2a", "guard": "loop_breaker", "episodes": wanted, "repeats": args.repeats}
     (out / f"{stem}.agents.json").write_text(json.dumps(
