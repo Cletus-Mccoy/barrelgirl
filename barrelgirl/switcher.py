@@ -93,13 +93,13 @@ class App:
             r = body.get("recipe") if isinstance(body, dict) else None
             if not isinstance(r, dict):
                 return 400, {"error": "send {recipe}"}
-            errs = sp.check(r, self.policy)
+            errs = sp.check(r, self.policy, check_weights=False)   # weight folders may be closed to this user; switch_exec checks them as root
             return 200, {"ok": not errs, "errors": errs}
         if path in ("/api/swap", "/api/revert"):
             if not isinstance(body, dict):
                 return 400, {"error": "send a JSON object"}
             req = dict(body, action=path.rsplit("/", 1)[1])
-            errs = sp.check_request(req, self.policy)
+            errs = sp.check_request(req, self.policy, check_weights=False)   # the root side checks the weights
             if errs:
                 return 422, {"error": "refused by policy", "errors": errs}
             return self.queue(req)
