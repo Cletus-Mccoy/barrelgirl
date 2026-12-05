@@ -220,7 +220,7 @@ function agentsCell(r){
 function ladderCell(r){
   var l=r.ladder;if(!l)return gapCell('context ladder',r);
   var d=l.latest-l.best;
-  return E('button',{class:'cell',title:'Tool-correct rate over '+l.n+' context rungs',onclick:function(){openEv(r,'ladder')}},E('span',{class:'v',text:f0(l.best)+'%'}),E('span',{class:'s',text:'to '+(l.max_tokens/1000)+'k'+(Math.abs(d)>=1?' · latest '+f0(l.latest)+'%':'')}),E('span',{class:'bar'},E('i',{style:'width:'+l.best+'%'})));
+  return E('button',{class:'cell',title:'Tool-correct rate over '+l.n+' context rungs',onclick:function(){openEv(r,'ladder')}},E('span',{class:'v',text:f0(l.best)+'%'}),E('span',{class:'s',text:'to '+(l.max_tokens/1000)+'k'+(l.v2?' · ladder v2':'')+(Math.abs(d)>=1?' · latest '+f0(l.latest)+'%':'')}),E('span',{class:'bar'},E('i',{style:'width:'+l.best+'%'})));
 }
 function prodCell(r){
   var p=r.prod;if(!p)return E('button',{class:'cell gap gapbg',title:'No production data: reliability.json has no entry for this model',onclick:function(){openEv(r,'prod')}},E('span',{class:'v',text:'no data'}),E('span',{class:'s',text:D.reliability?'not served in production':'usage export not running'}));
@@ -397,6 +397,7 @@ function agentsPane(r,el){
 function ladderPane(r,el){
   add(el,E('h2',{class:'cardtitle',text:'Right tool call with valid arguments by context size'}));
   if(!r.ladder){add(el,E('p',{class:'note',text:'The context ladder has not been run for '+r.title+'.'}));return}
+  if(r.ladder.v2){add(el,E('p',{class:'note',text:'The single-call context ladder (v1, to 130k) has not been run for '+r.title+'; the Context number comes from the ladder v2 sessions below.'}));ladder2Pane(r,el);return}
   var g=r.ladder.rungs;
   add(el,[lineChart(g.map(function(x){return x.best}),g.map(function(x){return x.label}),col(r),100,'percent'),E('div',{class:'note',text:'n per rung '+g.map(function(x){return x.n}).join(', ')+(r.ladder.ttft_top!=null?'. First token at the top rung '+f1(r.ladder.ttft_top)+' s.':'')+' The ladder tests one tool call after a schema lookup; multi-step long sessions are ladder v2 below.'})]);
   ladder2Pane(r,el);

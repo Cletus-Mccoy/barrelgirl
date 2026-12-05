@@ -317,7 +317,8 @@ def ladder_clause(r, base, flags):
     low = min(g["rungs"], key=lambda x: x["best"])
     flat = all(x["best"] == g["min"] for x in g["rungs"])
     facts = [[f"{r['title']} lowest ladder rung", f"{g['min']:.0f}% at {low['label']} ({g['n']} of {g['N']} rungs)"]]
-    text = f"ladder {g['min']:.0f}% on every rung it ran" if flat else f"ladder lowest rung {g['min']:.0f}% at {low['label']}"
+    name = "ladder v2" if g.get("v2") else "ladder"
+    text = f"{name} {g['min']:.0f}% on every rung it ran" if flat else f"{name} lowest rung {g['min']:.0f}% at {low['label']}"
     if base is not None and base["ladder"] and base["ladder"]["min"] is not None:
         b = base["ladder"]
         facts.append([f"{base['title']} lowest ladder rung", f"{b['min']:.0f}% ({b['n']} of {b['N']} rungs)"])
@@ -389,6 +390,8 @@ def entity_record(e, idx, std, include_nc, cells, rel):
     lcells = [c for c in cells if c[0] == "ladder"]
     sp, ag, lg = speed_record(e, std, include_nc), agent_record(fe, a2a), ladder_record(fe, lcells)
     l2 = ladder2_record(fe, [c for c in cells if c[0] == "ladder2"])
+    if not lg and l2:   # no v1 ladder yet: the v2 rungs stand in for the Context number, marked v2 (card 13)
+        lg = dict(l2, v2=True)
     pr = prod_record(rel, e["key"])
     st = stack_record(e, std)
     gaps = []

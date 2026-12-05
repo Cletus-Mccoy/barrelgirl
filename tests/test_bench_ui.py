@@ -245,6 +245,14 @@ class Ladder(unittest.TestCase):
         self.assertEqual((cell["passed"], cell["n"], cell["empty"], cell["no_trace"]), (1, 2, 1, 1))
         self.assertIn("no reply text (agent completed empty)", page)
 
+    def test_context_number_falls_back_to_ladder_v2(self):
+        ld = ladder_data("Org/Ink"); ld["suite"] = "ladder2"; ld["sessions"] = []
+        page = history.render([lrun("20261205-010000-ladder2-std", 10, ld, stack_json("ink-recipe", "STD00000"))])
+        ent = atlas_data(page)["modes"]["std"]["ents"][0]
+        self.assertIsNotNone(ent["ladder2"])
+        self.assertTrue(ent["ladder"] and ent["ladder"].get("v2"))   # v2 stands in for the Context number
+        self.assertNotIn("context ladder", ent["gaps"])
+
     def test_local_weights_path_resolves_to_the_served_model(self):
         # an engine serving local weights reports its model id as the mount path; the run belongs to the served model's entity
         rep = a2a_full("hermes")
