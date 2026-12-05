@@ -37,7 +37,7 @@ def parse(argv=None):
     ap.add_argument("--fixture-only", action="store_true", help="no engine: replay a canned player (CI, scorer tests)")
     ap.add_argument("--player", default="good", choices=["good", "lost"], help="canned player for --fixture-only")
     ap.add_argument("--key-file", default="")
-    ap.add_argument("--engine-kind", default="vllm", choices=["vllm", "ollama"], help="ollama: no /metrics, so the busy check is skipped and no key is sent (card 14)")
+    ap.add_argument("--engine-kind", default="vllm", choices=["vllm", "ollama", "api"], help="ollama: no /metrics, so the busy check is skipped and no key is sent (card 14)")
     a = ap.parse_args(argv)
     if not a.fixture_only:
         if not a.model: ap.error("--model is required without --fixture-only")
@@ -57,7 +57,7 @@ def metric_sum(prefix):
 
 
 def busy():
-    if a.engine_kind == "ollama": return 0.0   # Ollama reports no queue
+    if a.engine_kind in ("ollama", "api"): return 0.0   # Ollama and a hosted API report no queue
     return metric_sum("vllm:num_requests_running") + metric_sum("vllm:num_requests_waiting")
 
 
@@ -292,6 +292,8 @@ def estimate(msgs):
 def engine_reply(msgs):
     body = {"model": a.model, "messages": msgs, "tools": GATE_TOOLS, "tool_choice": "auto", "max_tokens": a.turn_max_tokens,
             "temperature": 0.6, "top_p": 0.95, "top_k": 20, "stream": False}
+    if a.engine_kind == "api":   # hosted models refuse temperature with top_p; no response cache at the gateway
+        body.pop("top_p"); body.pop("top_k"); body["cache"] = {"no-cache": True}
     resp = post("/v1/chat/completions", body)
     u = resp["usage"]; m = resp["choices"][0]["message"]
     rz = (u.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0

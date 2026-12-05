@@ -22,6 +22,8 @@ def digest(obj):
 def engine_args(kind="vllm", container="", model=""):
     """The live engine half: for vllm the container's arguments; for ollama (card 14) the server version and the model's parameters
     as `ollama show --parameters` prints them (num_ctx and the sampling defaults), rendered as pseudo arguments."""
+    if kind == "api":   # a hosted model through the gateway (card 16): nothing to inspect on an engine host
+        return "api", ["api", "--model=" + model]
     if kind == "ollama":
         name = container or "ollama"
         ver = subprocess.check_output(["docker", "exec", name, "ollama", "--version"], text=True).strip().split()[-1]
@@ -53,7 +55,7 @@ def build(gw, name, args, manifest, kind="vllm"):
     mml = next((int(x.split("=")[1]) for x in args if x.startswith("--max-model-len=") or x.startswith("--num_ctx=")), None)
     engine = {"container": name, "kind": kind, "recipe_id": manifest.get("recipe_id"), "recipe_sha256": manifest.get("recipe_sha256"),
               "default_chat_template_kwargs": kw, "max_model_len": mml}
-    if kind != "vllm":   # another engine is another stack: its runs are never comparable with the vllm standard (card 14)
+    if kind not in ("vllm", "api"):   # another engine is another stack: its runs are never comparable with the vllm standard (card 14)
         engine["args"] = args
         return {"gateway": g, "engine": engine, "agents": gw["agents"], "guard": gw["guard"], "stack_hash": digest([samp, gw["guard"], kw, kind]),
                 "standard_hash": digest([STANDARD_SAMPLING, STANDARD_GUARD, {}])}
@@ -65,7 +67,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("src_label"); ap.add_argument("dest")
     ap.add_argument("--gw-json", default=br.stack_gw_json()); ap.add_argument("--results", default=br.results_dir())
-    ap.add_argument("--engine-kind", default="vllm", choices=["vllm", "ollama"]); ap.add_argument("--container", default="", help="engine container name (default: the vllm one)")
+    ap.add_argument("--engine-kind", default="vllm", choices=["vllm", "ollama", "api"]); ap.add_argument("--container", default="", help="engine container name (default: the vllm one)")
     ap.add_argument("--model", default="", help="ollama: the model whose parameters go into the stack")
     a = ap.parse_args()
     os.makedirs(a.dest, exist_ok=True)

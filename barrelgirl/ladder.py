@@ -28,6 +28,8 @@ def parse(argv=None):
     ap.add_argument("--reps", type=int, default=5); ap.add_argument("--max-ctx", type=int, default=262144)
     ap.add_argument("--max-turns", type=int, default=6); ap.add_argument("--turn-max-tokens", type=int, default=8192)
     ap.add_argument("--key-file", default="", help="engine api key file (default: BENCH_VLLM_KEY_FILE or the engine's secrets file)")
+    ap.add_argument("--engine-kind", default="vllm", choices=["vllm", "api"], help="api: a hosted model through the gateway (card 16): no /metrics, "
+                    "served equals sent, the gateway response cache is bypassed")
     a = ap.parse_args(argv)
     H = {"Authorization": "Bearer " + br.read_key(a.key_file), "Content-Type": "application/json"}
     return a
@@ -38,6 +40,7 @@ def post(path, body, timeout=1800):
 
 
 def metric_sum(prefix):
+    if a.engine_kind == "api": return 0.0   # no engine metrics behind a hosted API
     n = 0.0
     for l in urllib.request.urlopen(urllib.request.Request(a.base + "/metrics", headers=H)).read().decode().splitlines():
         if l.startswith(prefix): n += float(l.rsplit(" ", 1)[1])
@@ -137,8 +140,18 @@ def corpus():
     return CORP
 
 
+CPT = []   # api kind: characters per token, measured once
+
+
 def ntok(messages):
-    return post("/tokenize", {"model": a.model, "messages": messages, "tools": GATE_TOOLS})["count"]
+    if a.engine_kind != "api":
+        return post("/tokenize", {"model": a.model, "messages": messages, "tools": GATE_TOOLS})["count"]
+    # a hosted API has no tokenizer endpoint: one paid one-token call on a sample fixes the characters per token, then estimate
+    if not CPT:
+        sample = [{"role": "user", "content": "".join(t for _, t in corpus())[:40000]}]
+        r = post("/v1/chat/completions", {"model": a.model, "messages": sample, "max_tokens": 1, "cache": {"no-cache": True}})
+        CPT.append(len(json.dumps(sample)) / r["usage"]["prompt_tokens"])
+    return int(len(json.dumps(messages) + json.dumps(GATE_TOOLS)) / CPT[0])
 
 
 def history(target, seed):
@@ -177,6 +190,8 @@ def rep(target, k):
     for turn in range(a.max_turns):
         body = {"model": a.model, "messages": msgs, "tools": GATE_TOOLS, "tool_choice": "auto", "max_tokens": a.turn_max_tokens,
                 "temperature": 0.6, "top_p": 0.95, "top_k": 20, "stream": False}
+        if a.engine_kind == "api":   # hosted models refuse temperature with top_p; no response cache at the gateway
+            body.pop("top_p"); body.pop("top_k"); body["cache"] = {"no-cache": True}
         ts = time.time()
         try: resp = post("/v1/chat/completions", body)
         except Exception as e: r["finish"].append("error:" + e.__class__.__name__); break
@@ -228,7 +243,7 @@ def main(argv=None):
               tgt, rung["actual_prompt_tokens"], 100 * rung["tool_correct"], 100 * rung["bad_args"], 100 * rung["no_call"], 100 * rung["loop"],
               rung["reasoning_tokens_mean"], rung["ttft_mean"], rung["wall_mean"], time.time() - t), flush=True)
         json.dump(dict(label=a.label, model=a.real_model or a.model, suite="ladder", ts=time.time(), partial=True, rungs=rungs), open(a.out + ".partial", "w"))
-    served = metric_sum("vllm:request_success_total") - s0
+    served = sent if a.engine_kind == "api" else metric_sum("vllm:request_success_total") - s0
     contaminated = served > sent * 1.1 + 3
     json.dump(dict(label=a.label, model=a.real_model or a.model, request_alias=a.model, suite="ladder", ts=time.time(), thinking_requested="default", temperature=0.6, top_p=0.95, top_k=20,
                    contaminated=contaminated, requests_sent=sent, requests_served_by_engine=served, engine_busy_after=busy(), rungs=rungs), open(a.out, "w"), indent=1)

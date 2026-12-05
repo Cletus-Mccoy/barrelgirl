@@ -21,11 +21,15 @@ ap.add_argument("--thinking", default="default", choices=["default", "off"]); ap
 ap.add_argument("--max-ctx", type=int, default=130000, help="skip rows whose prompt would not fit")
 ap.add_argument("--rows", default="1k,16k,80k,120k,c8-1k,c8-16k", help="comma list of rows to run")
 ap.add_argument("--key-file", default="", help="engine api key file (default: BENCH_VLLM_KEY_FILE or the engine's secrets file)")
-ap.add_argument("--engine-kind", default="vllm", choices=["vllm", "ollama"],
+ap.add_argument("--engine-kind", default="vllm", choices=["vllm", "ollama", "api"],
                 help="ollama: OpenAI-compatible endpoint without /metrics or /tokenize (card 14); busy and contamination checks are unavailable, "
-                     "prompt sizes are measured with a one-token completion, min_tokens is not honoured")
+                     "prompt sizes are measured with a one-token completion, min_tokens is not honoured; "
+                     "api: a hosted model through the gateway (card 16), --base is the gateway and --key-file its key, the same limits as ollama, "
+                     "and the gateway response cache is bypassed on every request")
 a = ap.parse_args()
 OLLAMA = a.engine_kind == "ollama"
+API = a.engine_kind == "api"
+NOMETRICS = OLLAMA or API   # no /metrics and no /tokenize: served equals sent, sizes from a one-token completion
 H = {"Content-Type": "application/json"} if OLLAMA else {"Authorization": "Bearer " + br.read_key(a.key_file), "Content-Type": "application/json"}
 NONCE = int(time.time())
 
@@ -45,8 +49,10 @@ CPT = None
 
 
 def ntok(text):
-    if OLLAMA:   # no tokenizer endpoint: the prompt token count of a one-token completion
-        r = json.loads(post("/v1/chat/completions", {"model": a.model, "messages": [{"role": "user", "content": text}], "max_tokens": 1, "temperature": 0}).read())
+    if NOMETRICS:   # no tokenizer endpoint: the prompt token count of a one-token completion
+        b = {"model": a.model, "messages": [{"role": "user", "content": text}], "max_tokens": 1, "temperature": 0}
+        if API: b["cache"] = {"no-cache": True}
+        r = json.loads(post("/v1/chat/completions", b).read())
         return r["usage"]["prompt_tokens"]
     return json.loads(post("/tokenize", {"model": a.model, "prompt": text}).read())["count"]
 
@@ -66,7 +72,9 @@ def build(target_tokens, seed):
 def one(prompt, out, i):
     body = {"model": a.model, "messages": [{"role": "user", "content": prompt}], "max_tokens": 300, "min_tokens": 250, "temperature": 0,
             "stream": True, "stream_options": {"include_usage": True}}
-    if a.thinking == "off": body["chat_template_kwargs"] = {"enable_thinking": False}
+    if a.thinking == "off" and not API: body["chat_template_kwargs"] = {"enable_thinking": False}
+    if API:   # a hosted model takes no vLLM extras; the gateway must not answer from its response cache
+        body.pop("min_tokens", None); body["cache"] = {"no-cache": True}
     t0 = time.time(); tf = None; usage = None
     for line in post("/v1/chat/completions", body):
         if not line.startswith(b"data: ") or line.startswith(b"data: [DONE]"): continue
@@ -82,7 +90,7 @@ def one(prompt, out, i):
 
 def metrics():
     m = {}
-    if OLLAMA: return m
+    if NOMETRICS: return m
     for l in urllib.request.urlopen(urllib.request.Request(a.base + "/metrics", headers=H)).read().decode().splitlines():
         if (l.startswith("vllm:spec_decode") or l.startswith("vllm:prefix_cache")) and "created" not in l:
             k, v = l.rsplit(" ", 1); m[k.split("{")[0]] = m.get(k.split("{")[0], 0) + float(v)
@@ -95,7 +103,7 @@ SENT = [0]
 
 def busy():
     n = 0
-    if OLLAMA: return n   # Ollama reports no queue; the caller keeps other clients off the model
+    if NOMETRICS: return n   # Ollama and a hosted API report no queue; the caller keeps other clients off the model
     for l in urllib.request.urlopen(urllib.request.Request(a.base + "/metrics", headers=H)).read().decode().splitlines():
         if l.startswith("vllm:num_requests_running") or l.startswith("vllm:num_requests_waiting"): n += float(l.rsplit(" ", 1)[1])
     return n
@@ -103,7 +111,7 @@ def busy():
 
 def served():
     n = 0
-    if OLLAMA: return SENT[0]   # no request counter: served equals sent, contamination cannot be detected
+    if NOMETRICS: return SENT[0]   # no request counter: served equals sent, contamination cannot be detected
     for l in urllib.request.urlopen(urllib.request.Request(a.base + "/metrics", headers=H)).read().decode().splitlines():
         if l.startswith("vllm:request_success_total"): n += float(l.rsplit(" ", 1)[1])
     return n

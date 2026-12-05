@@ -176,6 +176,13 @@ class Stack(unittest.TestCase):
         spaced = stamp.default_kwargs(["--default-chat-template-kwargs", "{\"reasoning_effort\": \"low\"}"])
         self.assertEqual(spaced, {"reasoning_effort": "low"})
 
+    def test_api_reference_is_on_the_standard_stack(self):
+        # owner 2026-12-05: a hosted model through the gateway is measured the way users meet it, next to the local ones (card 16)
+        name, args = stamp.engine_args("api", "", "claude-haiku-5.5")
+        api = stamp.build(self.GW, name, args, {"recipe_id": None}, kind="api")
+        self.assertEqual(api["stack_hash"], api["standard_hash"])
+        self.assertEqual(api["engine"]["kind"], "api")
+
     def test_ollama_engine_is_its_own_stack(self):
         oll = stamp.build(self.GW, "ollama", ["ollama", "--version=0.40.19", "--model=qwen3-8b-64k", "--num_ctx=65536", "--top_k=20"], {"recipe_id": "ollama-qwen3-8b-64k"}, kind="ollama")
         self.assertNotEqual(oll["stack_hash"], oll["standard_hash"])   # another engine, never comparable with the vllm standard
