@@ -228,10 +228,12 @@ def stack_record(e, std):
     runs += [v["run"] for v in sub.vbench] + [p["run"] for p in sub.points]
     runs = [r for r in runs if lad.stack_of(r)]
     if not runs:
-        return {"known": False, "comparable": True, "hash": None, "summary": ""}
+        return {"known": False, "comparable": True, "hash": None, "summary": "", "kind": "vllm"}
     newest = max(runs, key=lambda r: r["epoch"])
     hs = lad.stack_hash(newest)
-    return {"known": True, "comparable": ok_stack(hs, std), "hash": hs, "summary": lad.stack_summary(lad.stack_of(newest)), "dir": newest["dir"]}
+    kind = ((lad.stack_of(newest) or {}).get("engine") or {}).get("kind") or "vllm"
+    return {"known": True, "comparable": ok_stack(hs, std), "hash": hs, "summary": lad.stack_summary(lad.stack_of(newest)), "dir": newest["dir"],
+            "kind": kind}
 
 
 # ---- reads: one sentence set per model, computed by fixed rules against the production model ---------------
@@ -317,13 +319,16 @@ def ready_clause(r, base, flags):
         return None
     facts = [[f"{r['title']} agent readiness", f"{g['score']:.0f} = agents {g['agents']:.0f}% x weakest context rung {g['ctx_min']:.0f}%" + (" (ladder v2)" if g["v2"] else "")]]
     b = (base or {}).get("ready")
+    prov = f" (provisional: context only to {round((g.get('depth') or 0) / 1000)}k)" if g.get("provisional") else ""
+    if g.get("provisional"):
+        facts.append(["Provisional", "the context ladder of this model stops at %sk; the weakest rung past it is not known yet" % round((g.get("depth") or 0) / 1000)])
     if not b:
-        return {"text": f"readiness {g['score']:.0f}", "facts": facts}
+        return {"text": f"readiness {g['score']:.0f}{prov}", "facts": facts}
     d = round(g["score"]) - round(b["score"])
     facts.append([f"{base['title']} agent readiness", f"{b['score']:.0f}"])
     if d <= -AGENT_DELTA:
         flags.append("readiness")
-    return {"text": f"readiness {g['score']:.0f} against {b['score']:.0f}" + (f" ({d:+d})" if d else ""), "facts": facts}
+    return {"text": f"readiness {g['score']:.0f} against {b['score']:.0f}" + (f" ({d:+d})" if d else "") + prov, "facts": facts}
 
 
 def ladder_clause(r, base, flags):
@@ -430,8 +435,10 @@ def entity_record(e, idx, std, include_nc, cells, rel):
     if ag and lg and lg.get("min") is not None:
         ready = {"score": round(ag["best"] * lg["min"] / 100, 1), "agents": ag["best"], "ctx_min": lg["min"], "v2": bool(lg.get("v2")),
                  "partial": not ag["complete"] or not lg["complete"],
+                 # the weakest rung only counts over the depth that was run: a ladder that stops short (v2 sessions end at 40k) is provisional
+                 "provisional": bool(lg.get("v2")) or (lg.get("max_tokens") or 0) < 100000, "depth": lg.get("max_tokens"),
                  "latest": round(ag["latest"] * lg["min"] / 100, 1) if ag.get("latest") is not None else None}
-    return {"id": e["key"], "model": m.key, "ready": ready, "title": e["title"], "org": m.org, "variant": e["variant"], "color": idx % 8,
+    return {"id": e["key"], "model": m.key, "ready": ready, "kind": st.get("kind", "vllm"), "title": e["title"], "org": m.org, "variant": e["variant"], "color": idx % 8,
             "speed": sp, "agents": ag, "ladder": lg, "ladder2": l2, "prod": pr, "stack": st, "gaps": gaps,
             "empty": not (sp or ag or lg or l2)}
 
@@ -457,6 +464,8 @@ def short_name(title, keep_quant=False):
         size = re.fullmatch(r"A?\d+(\.\d+)?B", w)
         prev_size = i and re.fullmatch(r"A?\d+(\.\d+)?B", words[i - 1])
         out += ("" if i == 0 else "-" if size and prev_size else " ") + w
+    if out.lower().startswith("claude "):   # hosted references come in as lower-case gateway aliases (claude-haiku-5.5)
+        out = " ".join(w[:1].upper() + w[1:] for w in out.split())
     return (out or base) + (sep + variant if sep else "")
 
 
@@ -471,6 +480,10 @@ def short_names(recs):
         if len(same) > 1:
             for r in same:
                 r["short"] = short_name(r["title"], keep_quant=True)
+    for r in recs:   # another engine is named on the label: an Ollama build or a hosted reference is not the vLLM one (card 14, 18)
+        tag = {"ollama": "Ollama", "api": "API"}.get(r.get("kind", "vllm"))
+        if tag:
+            r["short"] += " · " + tag
 
 
 def build_mode(ents, std, include_nc, rel):

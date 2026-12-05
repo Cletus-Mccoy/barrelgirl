@@ -324,7 +324,7 @@ class Atlas(unittest.TestCase):
         self.assertEqual((ink["agents"]["best"], ink["agents"]["n"]), (100.0, 3))
         self.assertEqual((ink["ladder"]["best"], ink["ladder"]["min"]), (100.0, 100.0))
         self.assertEqual(ink["prod"]["failed_pct"], 4.0)
-        self.assertEqual(ink["stack"], {"known": False, "comparable": True, "hash": None, "summary": ""})
+        self.assertEqual(ink["stack"], {"known": False, "comparable": True, "hash": None, "summary": "", "kind": "vllm"})
 
     def test_best_and_latest_speed(self):
         runs = [vbench_run("20261201-010000-a", 10, "Org/Ink", 80.0, 100.0), vbench_run("20261202-010000-b", 20, "Org/Ink", 40.0, 100.0)]
@@ -470,6 +470,12 @@ class ShortNameTests(unittest.TestCase):
         self.assertEqual(c["text"], "readiness 78 against 98 (-20)")
         self.assertIn("readiness", flags)
         self.assertIsNone(atlas.ready_clause({"title": "C", "ready": None}, base, []))
+
+    def test_engine_kind_on_short_names(self):
+        import bench_atlas as atlas
+        recs = [{"title": "hermes3:8b", "kind": "ollama"}, {"title": "claude-haiku-5.5", "kind": "api"}, {"title": "GLM-4.7-Flash", "kind": "vllm"}]
+        atlas.short_names(recs)
+        self.assertEqual([r["short"] for r in recs], ["hermes3 8B · Ollama", "Claude Haiku 5.5 · API", "GLM 4.7 Flash"])
 
 if __name__ == "__main__":
     unittest.main()
