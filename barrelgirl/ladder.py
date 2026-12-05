@@ -140,18 +140,18 @@ def corpus():
     return CORP
 
 
-CPT = []   # api kind: characters per token, measured once
+API_CPT = []   # api kind: characters per token, measured once
 
 
 def ntok(messages):
     if a.engine_kind != "api":
         return post("/tokenize", {"model": a.model, "messages": messages, "tools": GATE_TOOLS})["count"]
     # a hosted API has no tokenizer endpoint: one paid one-token call on a sample fixes the characters per token, then estimate
-    if not CPT:
+    if not API_CPT:
         sample = [{"role": "user", "content": "".join(t for _, t in corpus())[:40000]}]
         r = post("/v1/chat/completions", {"model": a.model, "messages": sample, "max_tokens": 1, "cache": {"no-cache": True}})
-        CPT.append(len(json.dumps(sample)) / r["usage"]["prompt_tokens"])
-    return int(len(json.dumps(messages) + json.dumps(GATE_TOOLS)) / CPT[0])
+        API_CPT.append(len(json.dumps(sample)) / r["usage"]["prompt_tokens"])
+    return int(len(json.dumps(messages) + json.dumps(GATE_TOOLS)) / API_CPT[0])
 
 
 def history(target, seed):
@@ -191,7 +191,7 @@ def rep(target, k):
         body = {"model": a.model, "messages": msgs, "tools": GATE_TOOLS, "tool_choice": "auto", "max_tokens": a.turn_max_tokens,
                 "temperature": 0.6, "top_p": 0.95, "top_k": 20, "stream": False}
         if a.engine_kind == "api":   # hosted models refuse temperature with top_p; no response cache at the gateway
-            body.pop("top_p"); body.pop("top_k"); body["cache"] = {"no-cache": True}
+            body.pop("top_p"); body.pop("top_k"); body.pop("temperature"); body["cache"] = {"no-cache": True}   # Claude 5.5 takes only its default temperature
         ts = time.time()
         try: resp = post("/v1/chat/completions", body)
         except Exception as e: r["finish"].append("error:" + e.__class__.__name__); break

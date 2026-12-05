@@ -293,7 +293,7 @@ def engine_reply(msgs):
     body = {"model": a.model, "messages": msgs, "tools": GATE_TOOLS, "tool_choice": "auto", "max_tokens": a.turn_max_tokens,
             "temperature": 0.6, "top_p": 0.95, "top_k": 20, "stream": False}
     if a.engine_kind == "api":   # hosted models refuse temperature with top_p; no response cache at the gateway
-        body.pop("top_p"); body.pop("top_k"); body["cache"] = {"no-cache": True}
+        body.pop("top_p"); body.pop("top_k"); body.pop("temperature"); body["cache"] = {"no-cache": True}   # Claude 5.5 takes only its default temperature
     resp = post("/v1/chat/completions", body)
     u = resp["usage"]; m = resp["choices"][0]["message"]
     rz = (u.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0

@@ -51,7 +51,7 @@ CPT = None
 def ntok(text):
     if NOMETRICS:   # no tokenizer endpoint: the prompt token count of a one-token completion
         b = {"model": a.model, "messages": [{"role": "user", "content": text}], "max_tokens": 1, "temperature": 0}
-        if API: b["cache"] = {"no-cache": True}
+        if API: b.pop("temperature"); b["cache"] = {"no-cache": True}
         r = json.loads(post("/v1/chat/completions", b).read())
         return r["usage"]["prompt_tokens"]
     return json.loads(post("/tokenize", {"model": a.model, "prompt": text}).read())["count"]
@@ -74,7 +74,7 @@ def one(prompt, out, i):
             "stream": True, "stream_options": {"include_usage": True}}
     if a.thinking == "off" and not API: body["chat_template_kwargs"] = {"enable_thinking": False}
     if API:   # a hosted model takes no vLLM extras; the gateway must not answer from its response cache
-        body.pop("min_tokens", None); body["cache"] = {"no-cache": True}
+        body.pop("min_tokens", None); body.pop("temperature", None); body["cache"] = {"no-cache": True}   # Claude 5.5 takes only its default temperature
     t0 = time.time(); tf = None; usage = None
     for line in post("/v1/chat/completions", body):
         if not line.startswith(b"data: ") or line.startswith(b"data: [DONE]"): continue
