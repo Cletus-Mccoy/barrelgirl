@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""The model switcher page (card 15): a static page written next to the bench page on every rebuild (history.py), with the adopted
-recipes of the store built in. It talks to the switcher API (switcher.py) on the engine host from the browser:
+"""The switcheroo page (card 15): a static page written next to the bench page on every rebuild (history.py), with the adopted
+recipes of the store built in. It talks to the switcheroo API (switcheroo.py) on the engine host from the browser:
 
-  API address   the page origin with bench. replaced by switcher. (https://bench.example -> https://switcher.example), or ?api=URL
+  API address   the page origin with bench. replaced by switcheroo. (https://bench.example -> https://switcheroo.example), or ?api=URL
   token         typed once, kept in this browser (localStorage); every call sends it as a bearer token
-  recipes       the adopted recipes of the store at rebuild time; the switcher checks each one again against its site policy
+  recipes       the adopted recipes of the store at rebuild time; the switcheroo checks each one again against its site policy
 
 The page only shows and asks. The work and every check happen on the engine host."""
 import html, json
@@ -24,27 +24,36 @@ def store_recipes(db):
 
 PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Model switcher</title><link rel="icon" href="favicon.svg">
+<title>Switcheroo</title><link rel="icon" type="image/svg+xml" href="switcheroo.svg"><meta property="og:image" content="switcheroo-banner.webp">
 <style>
-:root{--bg:#f6f5f2;--panel:#fff;--ink:#1d1d1b;--mute:#6b6b66;--line:#e4e2dc;--accent:#0f7b6c;--good:#2e8b57;--warn:#b7791f;--bad:#c0392b}
-@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#171716;--panel:#20201e;--ink:#ecebe6;--mute:#a09f98;--line:#33322f;--accent:#3fb6a2;--good:#58b37f;--warn:#d9a441;--bad:#e06c5f}}
-:root[data-theme=dark]{--bg:#171716;--panel:#20201e;--ink:#ecebe6;--mute:#a09f98;--line:#33322f;--accent:#3fb6a2;--good:#58b37f;--warn:#d9a441;--bad:#e06c5f}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;text-align:center}
-main{max-width:1100px;margin:0 auto;padding:28px 16px}h1{margin:0 0 4px;font-size:26px}.lead{color:var(--mute);margin:0 0 20px}
-.row{display:grid;grid-template-columns:1fr 1fr;gap:18px;text-align:center}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px}
-h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);margin:0 0 12px;font-weight:600}
+:root{--bg:#e3e8ed;--panel:#f7f9fb;--ink:#1f2933;--mute:#52606d;--line:#c6cfd8;--band:#5b6b7a;--bandink:#d9e0e6;--good:#2f855a;--warn:#b7791f;--bad:#c53030;
+--grad:linear-gradient(90deg,#8ec5ff,#f3b58a);--gradink:#1f2933}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#5b6b7a;--panel:#3f4b57;--ink:#eef2f5;--mute:#c3ccd5;--line:#6b7b8a;--band:#4c5a68;--bandink:#d9e0e6;--good:#7fd1a1;--warn:#f3c37a;--bad:#ff9b8f}}
+:root[data-theme=dark]{--bg:#5b6b7a;--panel:#3f4b57;--ink:#eef2f5;--mute:#c3ccd5;--line:#6b7b8a;--band:#4c5a68;--bandink:#d9e0e6;--good:#7fd1a1;--warn:#f3c37a;--bad:#ff9b8f}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Montserrat,Avenir,"Segoe UI",system-ui,sans-serif;text-align:center}
+header{background:var(--band);padding:26px 16px 22px}header svg{width:64px;height:64px;display:block;margin:0 auto 6px}
+.word{font-size:34px;font-weight:700;letter-spacing:.22em;margin:0;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent;padding-left:.22em}
+.sub{margin:4px 0 0;font-size:12px;letter-spacing:.32em;color:var(--bandink);text-transform:uppercase;padding-left:.32em}
+main{max-width:1100px;margin:0 auto;padding:22px 16px 28px}.lead{color:var(--mute);margin:0 0 20px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:18px}.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
+h2{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--mute);margin:0 0 12px;font-weight:600}
 .big{font-size:20px;font-weight:600}.mute{color:var(--mute)}.kv{display:grid;grid-template-columns:auto auto;gap:4px 14px;justify-content:center;margin-top:10px}
 .kv b{font-weight:600;text-align:right}.kv span{text-align:left}
 label{display:block;margin:10px auto 4px;color:var(--mute);font-size:13px}select,input[type=number],input[type=text],input[type=password]{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);width:100%;max-width:440px}
-button{font:inherit;padding:8px 16px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;margin:6px 4px}
-button.go{background:var(--accent);border-color:var(--accent);color:#fff}button.stop{border-color:var(--bad);color:var(--bad)}button:disabled{opacity:.45;cursor:default}
+button{font:inherit;padding:8px 16px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;margin:6px 4px}
+button.go{background:var(--grad);border-color:transparent;color:var(--gradink);font-weight:600}button.stop{border-color:var(--bad);color:var(--bad)}button:disabled{opacity:.45;cursor:default}
 .chip{display:inline-block;padding:1px 9px;border-radius:999px;border:1px solid currentColor;font-size:12px;margin-left:6px}.good{color:var(--good)}.warn{color:var(--warn)}.bad{color:var(--bad)}
 .banner{padding:10px 14px;border-radius:10px;margin:0 0 16px;border:1px solid var(--warn);color:var(--warn)}
 pre{text-align:left;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;max-height:320px;overflow:auto;font-size:12px;white-space:pre-wrap;margin:10px 0 0}
 .checks{display:flex;gap:18px;justify-content:center;margin-top:10px}.checks label{display:inline;margin:0;color:var(--ink)}
-.errs{color:var(--bad);font-size:13px;margin-top:8px}.small{font-size:12px}
-</style></head><body><main>
-<h1>Model switcher</h1><p class="lead">Serve a stored recipe for a fixed time; production comes back on its own when the time is up or on Revert.</p>
+input::placeholder{color:var(--mute);opacity:.85}.errs{color:var(--bad);font-size:13px;margin-top:8px}.small{font-size:12px}a{color:inherit}
+</style></head><body>
+<header>
+<svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><defs><linearGradient id="sg" x1="8" y1="0" x2="56" y2="0" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#8ec5ff"/><stop offset="1" stop-color="#f3b58a"/></linearGradient></defs><g stroke="url(#sg)" stroke-width="3"><path d="M12 36 A14 14 0 0 1 26 20 H48"/><path d="M41 13 L48 20 L41 27"/><path d="M52 28 A14 14 0 0 1 38 44 H16"/><path d="M23 37 L16 44 L23 51"/></g></svg>
+<h1 class="word">SWITCHEROO</h1><p class="sub">LLM model switcher</p>
+</header>
+<main>
+<p class="lead">Serve a stored recipe for a fixed time; production comes back on its own when the time is up or on Revert.</p>
 <div id="banner"></div>
 <div class="row">
  <div class="card"><h2>Engine now</h2><div id="engine" class="mute">connecting...</div><div id="switch"></div></div>
@@ -61,7 +70,7 @@ pre{text-align:left;background:var(--bg);border:1px solid var(--line);border-rad
 <div class="card" style="margin-top:18px"><h2>Progress</h2><div id="req" class="mute">No request from this page yet.</div><pre id="log" hidden></pre></div>
 <div class="card" style="margin-top:18px"><h2>Access</h2>
  <div class="mute small">API <span id="api"></span>. The token stays in this browser.</div>
- <input id="token" type="password" placeholder="switcher token" style="max-width:340px;margin-top:8px"> <button id="save">Save token</button><button id="forget">Forget</button>
+ <input id="token" type="password" placeholder="switcheroo token" style="max-width:340px;margin-top:8px"> <button id="save">Save token</button><button id="forget">Forget</button>
 </div>
 <p class="mute small" style="margin-top:18px">Recipes as of the last bench page rebuild, __BUILT__. <a href="./" style="color:inherit">Bench page</a></p>
 </main>
@@ -69,8 +78,8 @@ pre{text-align:left;background:var(--bg);border:1px solid var(--line);border-rad
 <script>
 (function(){
 var R=JSON.parse(document.getElementById('recipes').textContent),q=new URLSearchParams(location.search);
-var API=q.get('api')||location.origin.replace('://bench.','://switcher.');
-var $=function(id){return document.getElementById(id)},TK='switcher-token',rid=null,status=null;
+var API=q.get('api')||location.origin.replace('://bench.','://switcheroo.');
+var $=function(id){return document.getElementById(id)},TK='switcheroo-token',rid=null,status=null;
 function tok(){try{return localStorage.getItem(TK)||''}catch(e){return ''}}
 function el(t,a,txt){var e=document.createElement(t);for(var k in (a||{}))e.setAttribute(k,a[k]);if(txt!=null)e.textContent=txt;return e}
 function call(path,body){return fetch(API+path,{method:body?'POST':'GET',headers:Object.assign({'Authorization':'Bearer '+tok()},body?{'Content-Type':'application/json'}:{}),body:body?JSON.stringify(body):undefined}).then(function(r){return r.json().then(function(d){d._code=r.status;return d})})}
@@ -101,8 +110,8 @@ function render(d){
   $('start').disabled=d.other_swap_running||(s&&/active|activating/.test(s.unit_state||''));
 }
 function poll(){
-  if(!tok()){$('engine').textContent='Save the switcher token below to connect.';$('engine').className='mute';fillRecipes('');return}
-  call('/api/status').then(function(d){if(d._code===401){$('engine').textContent='The token was refused.';return}render(d);if(rid)progress()}).catch(function(){$('engine').textContent='The switcher API does not answer at '+API+'.';$('engine').className='bad'})
+  if(!tok()){$('engine').textContent='Save the switcheroo token below to connect.';$('engine').className='mute';fillRecipes('');return}
+  call('/api/status').then(function(d){if(d._code===401){$('engine').textContent='The token was refused.';return}render(d);if(rid)progress()}).catch(function(){$('engine').textContent='The switcheroo API does not answer at '+API+'.';$('engine').className='bad'})
 }
 function progress(){
   call('/api/requests/'+rid).then(function(d){var r=$('req');r.innerHTML='';r.className='';

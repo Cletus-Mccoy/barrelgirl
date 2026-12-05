@@ -498,20 +498,21 @@ def main():
     (root / "history.json").write_text(json.dumps(
         [{"run": r["dir"], "when": r["when"], "label": r["label"], "meta": r["meta"], "rows": r["rows"]}
          for r in runs], indent=1))
-    write_switcher_page(root)
+    write_switcheroo_page(root)
     print(f"history: {len(runs)} runs -> {root / 'index.html'}")
 
 
-def write_switcher_page(root):
-    """switcher.html next to the bench page: the model switcher page with the adopted recipes of the store (card 15)."""
+def write_switcheroo_page(root):
+    """switcheroo.html next to the bench page: the switcheroo page with the adopted recipes of the store (card 15)."""
     import time
-    import switcher_page
+    import switcheroo_page
     db = recipes.open_db(str(root / "bench.sqlite"))
     try:
-        rs = switcher_page.store_recipes(db)
+        rs = switcheroo_page.store_recipes(db)
     finally:
         db.close()
-    (root / "switcher.html").write_text(switcher_page.page(rs, time.strftime("%Y-%m-%d %H:%M")))
+    (root / "switcheroo.html").write_text(switcheroo_page.page(rs, time.strftime("%Y-%m-%d %H:%M")))
+    (root / "switcher.html").unlink(missing_ok=True)   # the page of the old name (renamed 2026-12-05)
 
 
 if __name__ == "__main__":

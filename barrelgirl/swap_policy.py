@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Site policy for recipes the model switcher may start (card 15).
+"""Site policy for recipes the switcheroo may start (card 15).
 
-The switcher takes a recipe from the network, and a recipe becomes a `docker run` (or a rewritten serve.sh) executed as root. The recipe
+The switcheroo takes a recipe from the network, and a recipe becomes a `docker run` (or a rewritten serve.sh) executed as root. The recipe
 validator (bench_recipe.validate) only checks the shape; this module decides what a recipe may DO on this host. Everything that reaches
 docker or a shell has to be on a list the site wrote, or made of characters that cannot leave a word:
 
@@ -15,7 +15,7 @@ docker or a shell has to be on a list the site wrote, or made of characters that
   names, args    model and served names are org/name words; every arg is --flag or --flag=value with a safe value; a JSON value
                  (e.g. --default-chat-template-kwargs) only for docker-run, where every word is quoted, and only flat with safe strings;
                  flags in policy deny_args (the key, host, port and names the swap tool sets itself) are refused
-  weights        hf: already in policy hf_cache (the switcher never downloads a model, so it never fetches new remote code);
+  weights        hf: already in policy hf_cache (the switcheroo never downloads a model, so it never fetches new remote code);
                  local: weights_path_on_host under one of policy local_weights_roots and present
   launch         in policy launches; compose-serve renders the args into a shell script, so there JSON values are refused as well
 
@@ -102,7 +102,7 @@ def json_value_ok(text):
 
 
 def check(recipe, policy, check_weights=True):
-    """Problems of RECIPE under POLICY (a dict from load or DEFAULTS); an empty list means the switcher may start it."""
+    """Problems of RECIPE under POLICY (a dict from load or DEFAULTS); an empty list means the switcheroo may start it."""
     errs = br.validate(recipe)
     if errs:
         return errs
@@ -162,7 +162,7 @@ def check(recipe, policy, check_weights=True):
             errs.append("serve.speculative_config must be a flat mapping of safe words and numbers")
     if m.get("source") == "hf":
         if check_weights and p["hf_cache"] and not hf_present(p["hf_cache"], m["name"]):
-            errs.append("weights of %s are not in the HF cache of this host (the switcher never downloads)" % m["name"])
+            errs.append("weights of %s are not in the HF cache of this host (the switcheroo never downloads)" % m["name"])
     elif m.get("source") == "local":
         path = os.path.realpath(str(m.get("weights_path_on_host", "")))
         if not any(path == r or path.startswith(r.rstrip("/") + "/") for r in (os.path.realpath(x) for x in p["local_weights_roots"])):
@@ -177,7 +177,7 @@ REQUEST_KEYS = {"swap": {"action", "recipe", "version", "hash", "minutes", "benc
 
 
 def check_request(req, policy, check_weights=True):
-    """Problems of one switcher request (the JSON the API takes and the spool carries)."""
+    """Problems of one switcheroo request (the JSON the API takes and the spool carries)."""
     if not isinstance(req, dict) or req.get("action") not in REQUEST_KEYS:
         return ["action must be swap or revert"]
     extra = set(req) - REQUEST_KEYS[req["action"]]

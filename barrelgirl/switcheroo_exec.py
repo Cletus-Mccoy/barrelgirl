@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Root side of the model switcher (card 15): takes the requests switcher.py spooled and starts or stops a swap.
+"""Root side of the switcheroo (card 15): takes the requests switcheroo.py spooled and starts or stops a swap.
 
-usage: switch_exec.py [--state-dir DIR] [--policy FILE] [--swap-tool PATH] [--engine URL]
+usage: switcheroo_exec.py [--state-dir DIR] [--policy FILE] [--swap-tool PATH] [--engine URL]
 
-Runs as root from a systemd path unit whenever the spool directory changes (deployment: model-switcher-exec.path/.service), handles
-every request file once and exits. switcher.py, the network side, has no docker access and no root; this side trusts nothing it wrote:
+Runs as root from a systemd path unit whenever the spool directory changes (deployment: switcheroo-exec.path/.service), handles
+every request file once and exits. switcheroo.py, the network side, has no docker access and no root; this side trusts nothing it wrote:
 
   swap    the request is checked again against the site policy (swap_policy.py, policy file owned by root), then refused when another
           swap or bench hold runs (a recipe_swap process or an active model-switch unit) or, unless force, when the engine has running or
           waiting requests. Otherwise the recipe is written to STATE/recipes/RID.json and recipe_swap.py starts as the transient unit
-          model-switch-RID with --hold (and --no-bench unless bench), output to STATE/logs/RID.log; a transient timer
-          model-switch-RID-revert stops that unit after the minutes, and stopping it restores production (recipe_swap's restore handlers).
-  revert  stops the active model-switch unit (only units this switcher started; a bench chain hold is never touched).
+          switcheroo-RID with --hold (and --no-bench unless bench), output to STATE/logs/RID.log; a transient timer
+          switcheroo-RID-revert stops that unit after the minutes, and stopping it restores production (recipe_swap's restore handlers).
+  revert  stops the active model-switch unit (only units this switcheroo started; a bench chain hold is never touched).
 The outcome of each request is STATE/results/RID.json; STATE/state.json is the active switch, read by the status endpoint."""
 import argparse, glob, json, os, re, subprocess, sys, time, urllib.request
 
@@ -21,7 +21,8 @@ import swap_policy as sp  # noqa: E402
 
 RID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}\Z")
 MAX_BYTES = 256 * 1024
-UNIT = "model-switch-"
+UNIT = "switcheroo-"
+TRIAL = re.compile(r"switcheroo-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}\.service\Z")
 
 
 def run(cmd):
@@ -49,7 +50,8 @@ def engine_load(engine):
 
 def active_switch_units(runner=run):
     rc, out = runner(["systemctl", "list-units", "--type=service", "--state=active,activating", "--plain", "--no-legend", UNIT + "*"])
-    return [l.split()[0] for l in out.splitlines() if l.strip().startswith(UNIT) and not l.split()[0].endswith("-revert.service")]
+    # only trial units (switcheroo-RID.service): the service itself (switcheroo, switcheroo-exec) and the revert timers do not count
+    return [l.split()[0] for l in out.splitlines() if l.strip() and TRIAL.match(l.split()[0])]
 
 
 def other_swap_running(runner=run):
@@ -152,13 +154,13 @@ class Exec:
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--state-dir", default=os.environ.get("SWITCHER_STATE_DIR", "/var/lib/model-switcher"))
-    ap.add_argument("--policy", default=os.environ.get("SWITCHER_POLICY", "/etc/model-switcher/policy.json"))
-    ap.add_argument("--swap-tool", default=os.environ.get("SWITCHER_SWAP_TOOL", "/usr/local/sbin/recipe_swap.py"))
-    ap.add_argument("--engine", default=os.environ.get("SWITCHER_ENGINE", "http://127.0.0.1:8000"))
+    ap.add_argument("--state-dir", default=os.environ.get("SWITCHEROO_STATE_DIR", "/var/lib/switcheroo"))
+    ap.add_argument("--policy", default=os.environ.get("SWITCHEROO_POLICY", "/etc/switcheroo/policy.json"))
+    ap.add_argument("--swap-tool", default=os.environ.get("SWITCHEROO_SWAP_TOOL", "/usr/local/sbin/recipe_swap.py"))
+    ap.add_argument("--engine", default=os.environ.get("SWITCHEROO_ENGINE", "http://127.0.0.1:8000"))
     a = ap.parse_args(argv)
     if os.geteuid() != 0:
-        sys.exit("switch_exec.py runs as root (it starts the engine)")
+        sys.exit("switcheroo_exec.py runs as root (it starts the engine)")
     st = os.stat(a.policy)
     if st.st_uid != 0 or st.st_mode & 0o022:
         sys.exit("policy %s must be owned by root and not group or world writable" % a.policy)

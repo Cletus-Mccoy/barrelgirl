@@ -41,6 +41,6 @@ its recipe version by hash in one database. `bench.sqlite` is already in the sch
 - Launching from the store: `recipes.py show ID > recipe.json` on the bench host, then on the engine host
   `recipe_swap.py ID --recipe-file recipe.json --recipe-version N ...`. The manifest's `recipe_git` then records the store
   and the version instead of a git commit; `recipe.json` next to the result keeps the run reproducible when the store is away.
-  An API and the switcher UI replace the copy step later (the model switcher card).
+  An API and the switcheroo UI replace the copy step later (the switcheroo card).
 - The file-based path (`--recipes-dir`) keeps working for sites that still deploy recipe files; the inventory folder of this
   site is retired once the import has run.

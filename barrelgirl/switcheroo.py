@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""Network side of the model switcher (card 15): a small HTTP API next to the engine, without docker and without root.
+"""Network side of the switcheroo (card 15): a small HTTP API next to the engine, without docker and without root.
 
-usage: switcher.py [--listen HOST:PORT] [--token-file FILE] [--state-dir DIR] [--policy FILE] [--engine URL] [--origin URL]...
+usage: switcheroo.py [--listen HOST:PORT] [--token-file FILE] [--state-dir DIR] [--policy FILE] [--engine URL] [--origin URL]...
 
 Every /api call needs "Authorization: Bearer TOKEN" (the token file is readable by this service only). The service has no docker
-socket and cannot start anything: a swap or revert is written as one JSON file into STATE/spool, and switch_exec.py (root, started by
+socket and cannot start anything: a swap or revert is written as one JSON file into STATE/spool, and switcheroo_exec.py (root, started by
 a systemd path unit) checks it again against the site policy and does the work. Bind it to the tailnet address only.
 
-  GET  /                        redirect to the switcher page next to the bench page (ORIGIN/switcher.html, from the first --origin)
+  GET  /                        redirect to the switcheroo page next to the bench page (ORIGIN/switcheroo.html, from the first --origin)
   GET  /healthz                 ok (no token; for the unit and the proxy)
   GET  /api/status              engine (health, running and waiting requests, KV use, served model from the metrics), the active
                                 switch (recipe, version, label, end time, unit state), whether another swap or hold runs, policy summary
   POST /api/check               {recipe}: the policy problems of a recipe (nothing is started)
   POST /api/swap                {recipe, version, hash, minutes, bench?, force?, note?}: queue a swap; returns {rid}
   POST /api/revert              {note?}: queue a revert of the active switch
-  GET  /api/requests/RID        the outcome switch_exec wrote (or queued while it has not run yet)
+  GET  /api/requests/RID        the outcome switcheroo_exec wrote (or queued while it has not run yet)
   GET  /api/log?rid=RID&lines=N the last lines of the swap log of RID (lines with key, token, secret or password dropped)
 --origin (repeatable) allows those page origins to call the API from a browser (CORS); the token still decides."""
 import argparse, hmac, json, os, re, secrets, subprocess, sys, time, urllib.request
@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import swap_policy as sp  # noqa: E402
-import switch_exec as sx  # noqa: E402
+import switcheroo_exec as sx  # noqa: E402
 
 MAX_BODY = 256 * 1024
 SCRUB = re.compile(r"key|token|secret|password|authorization", re.I)
@@ -94,7 +94,7 @@ class App:
             r = body.get("recipe") if isinstance(body, dict) else None
             if not isinstance(r, dict):
                 return 400, {"error": "send {recipe}"}
-            errs = sp.check(r, self.policy, check_weights=False)   # weight folders may be closed to this user; switch_exec checks them as root
+            errs = sp.check(r, self.policy, check_weights=False)   # weight folders may be closed to this user; switcheroo_exec checks them as root
             return 200, {"ok": not errs, "errors": errs}
         if path in ("/api/swap", "/api/revert"):
             if not isinstance(body, dict):
@@ -137,7 +137,7 @@ class App:
 
 def handler(app):
     class H(BaseHTTPRequestHandler):
-        server_version = "model-switcher"
+        server_version = "switcheroo"
         sys_version = ""
 
         def log_message(self, fmt, *args):   # path and status only; never headers
@@ -175,9 +175,9 @@ def handler(app):
             u = urlparse(self.path)
             if u.path == "/healthz":
                 return self.reply(200, {"ok": True})
-            if u.path == "/" and app.origins:   # the page lives next to the bench page (switcher.html); a tile or bookmark lands here
+            if u.path == "/" and app.origins:   # the page lives next to the bench page (switcheroo.html); a tile or bookmark lands here
                 self.send_response(302)
-                self.send_header("Location", app.origins[0].rstrip("/") + "/switcher.html")
+                self.send_header("Location", app.origins[0].rstrip("/") + "/switcheroo.html")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
@@ -207,15 +207,15 @@ def handler(app):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--listen", default=os.environ.get("SWITCHER_LISTEN", "127.0.0.1:8170"))
-    ap.add_argument("--token-file", default=os.environ.get("SWITCHER_TOKEN_FILE", "/etc/model-switcher/token"))
-    ap.add_argument("--state-dir", default=os.environ.get("SWITCHER_STATE_DIR", "/var/lib/model-switcher"))
-    ap.add_argument("--policy", default=os.environ.get("SWITCHER_POLICY", "/etc/model-switcher/policy.json"))
-    ap.add_argument("--engine", default=os.environ.get("SWITCHER_ENGINE", "http://127.0.0.1:8000"))
-    ap.add_argument("--origin", action="append", default=[o for o in os.environ.get("SWITCHER_ORIGINS", "").split() if o])
+    ap.add_argument("--listen", default=os.environ.get("SWITCHEROO_LISTEN", "127.0.0.1:8170"))
+    ap.add_argument("--token-file", default=os.environ.get("SWITCHEROO_TOKEN_FILE", "/etc/switcheroo/token"))
+    ap.add_argument("--state-dir", default=os.environ.get("SWITCHEROO_STATE_DIR", "/var/lib/switcheroo"))
+    ap.add_argument("--policy", default=os.environ.get("SWITCHEROO_POLICY", "/etc/switcheroo/policy.json"))
+    ap.add_argument("--engine", default=os.environ.get("SWITCHEROO_ENGINE", "http://127.0.0.1:8000"))
+    ap.add_argument("--origin", action="append", default=[o for o in os.environ.get("SWITCHEROO_ORIGINS", "").split() if o])
     a = ap.parse_args(argv)
     if os.geteuid() == 0:
-        sys.exit("switcher.py must not run as root; switch_exec.py is the root side")
+        sys.exit("switcheroo.py must not run as root; switcheroo_exec.py is the root side")
     token = open(a.token_file).read().strip()
     if len(token) < 24:
         sys.exit("token in %s is too short (24 characters at least)" % a.token_file)

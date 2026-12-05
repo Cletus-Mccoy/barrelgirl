@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the model switcher (card 15): the site policy, the root executor and the unprivileged HTTP API."""
+"""Tests for the switcheroo (card 15): the site policy, the root executor and the unprivileged HTTP API."""
 import copy, json, os, sys, tempfile, threading, unittest, urllib.error, urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -8,8 +8,8 @@ ROLE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROLE / "barrelgirl"))
 import bench_recipe as br  # noqa: E402
 import swap_policy as sp  # noqa: E402
-import switch_exec as sx  # noqa: E402
-import switcher  # noqa: E402
+import switcheroo_exec as sx  # noqa: E402
+import switcheroo  # noqa: E402
 
 
 def site(tmp):
@@ -146,11 +146,11 @@ class ExecTests(unittest.TestCase):
         self.assertEqual(res["state"], "started", res)
         start = [c for c in run.calls if c[0] == "systemd-run"]
         self.assertEqual(len(start), 2)
-        self.assertIn("model-switch-20261205-090000-abcdef", start[0])
+        self.assertIn("switcheroo-20261205-090000-abcdef", start[0])
         self.assertIn("--hold", start[0]); self.assertIn("--no-bench", start[0])
         self.assertIn("--recipe-version", start[0])
         self.assertIn("--on-active=45min", start[1])
-        self.assertEqual(start[1][-3:], ["systemctl", "stop", "model-switch-20261205-090000-abcdef.service"])
+        self.assertEqual(start[1][-3:], ["systemctl", "stop", "switcheroo-20261205-090000-abcdef.service"])
         st = json.load(open(os.path.join(self.state, "state.json")))
         self.assertEqual((st["recipe"], st["version"], st["state"]), ("example-recipe", 3, "running"))
         saved = json.load(open(os.path.join(self.state, "recipes", "20261205-090000-abcdef.json")))
@@ -175,12 +175,13 @@ class ExecTests(unittest.TestCase):
         self.assertFalse([c for c in run.calls if c[0] == "systemd-run"])
 
     def test_revert_stops_only_switch_units(self):
-        run = FakeRunner(units="model-switch-20261205-090000-abcdef.service loaded active running x\n"
-                               "model-switch-20261205-090000-abcdef-revert.service loaded active running y\n")
+        run = FakeRunner(units="switcheroo-20261205-090000-abcdef.service loaded active running x\n"
+                               "switcheroo-20261205-090000-abcdef-revert.service loaded active running y\n"
+                               "switcheroo-exec.service loaded activating start z\n")
         res = self.ex(run).handle("20261205-091000-abcdef", {"action": "revert"})
         self.assertEqual(res["state"], "reverted")
         stops = [c for c in run.calls if c[:2] == ["systemctl", "stop"]]
-        self.assertEqual(stops, [["systemctl", "stop", "model-switch-20261205-090000-abcdef.service"]])
+        self.assertEqual(stops, [["systemctl", "stop", "switcheroo-20261205-090000-abcdef.service"]])
 
     def test_drain_removes_files_and_ignores_links(self):
         ex = self.ex(FakeRunner())
@@ -199,8 +200,8 @@ class ApiTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.pol, self.r = site(self.tmp.name)
-        self.app = switcher.App("t" * 32, os.path.join(self.tmp.name, "state"), self.pol, "http://127.0.0.1:1", ["https://bench.example"])
-        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), switcher.handler(self.app))
+        self.app = switcheroo.App("t" * 32, os.path.join(self.tmp.name, "state"), self.pol, "http://127.0.0.1:1", ["https://bench.example"])
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), switcheroo.handler(self.app))
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.base = "http://127.0.0.1:%d" % self.srv.server_address[1]
 
@@ -256,7 +257,7 @@ class ApiTests(unittest.TestCase):
 
 class PageTests(unittest.TestCase):
     def test_page_carries_adopted_recipes_and_escapes(self):
-        import recipes, switcher_page
+        import recipes, switcheroo_page
         with tempfile.TemporaryDirectory() as tmp:
             db = recipes.open_db(os.path.join(tmp, "bench.sqlite"))
             r = br.load(str(ROLE / "tests/fixtures/example-recipe.yml"))
@@ -264,10 +265,10 @@ class PageTests(unittest.TestCase):
             recipes.store(db, r)
             d2 = copy.deepcopy(r); d2["id"] = "draft-one"
             recipes.store(db, d2, state="draft")
-            rs = switcher_page.store_recipes(db)
+            rs = switcheroo_page.store_recipes(db)
             self.assertEqual([x["id"] for x in rs], ["example-recipe"])
             self.assertEqual(rs[0]["hash"], br.recipe_hash(r))
-            html = switcher_page.page(rs, "2026-12-05 10:00")
+            html = switcheroo_page.page(rs, "2026-12-05 10:00")
             self.assertNotIn("</script><b>", html)
             data = html.split('<script id="recipes" type="application/json">')[1].split("</script>")[0]
             self.assertEqual(json.loads(data)[0]["recipe"]["title"], "x </script><b>y")
@@ -275,14 +276,14 @@ class PageTests(unittest.TestCase):
     def test_root_redirects_to_page(self):
         tmp = tempfile.TemporaryDirectory()
         pol, _ = site(tmp.name)
-        app = switcher.App("t" * 32, os.path.join(tmp.name, "state"), pol, "http://127.0.0.1:1", ["https://bench.example"])
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), switcher.handler(app))
+        app = switcheroo.App("t" * 32, os.path.join(tmp.name, "state"), pol, "http://127.0.0.1:1", ["https://bench.example"])
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), switcheroo.handler(app))
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         import http.client
         c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
         c.request("GET", "/")
         r = c.getresponse()
-        self.assertEqual((r.status, r.getheader("Location")), (302, "https://bench.example/switcher.html"))
+        self.assertEqual((r.status, r.getheader("Location")), (302, "https://bench.example/switcheroo.html"))
         srv.shutdown(); srv.server_close(); tmp.cleanup()
 
 if __name__ == "__main__":
