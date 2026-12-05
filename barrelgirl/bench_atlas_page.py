@@ -89,6 +89,8 @@ svg text{font-family:var(--sans);fill:var(--mute);font-size:11px}
 .hc{border-radius:9px;padding:12px 6px;text-align:center;border:2px solid var(--line);cursor:pointer;background:var(--panel2);color:var(--ink);font:inherit}
 .hc b{display:block;font:500 20px var(--mono)}.hc span{font-size:11px;color:var(--mute)}.hc.none{opacity:.5;cursor:default;border-style:dashed}
 .note{font-size:12px;color:var(--mute);text-align:center;margin-top:10px}
+tr.grp td{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);text-align:center;padding-top:14px;font-weight:600}
+.navgrp{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);margin:12px 0 4px 10px}
 .say{text-align:center}.say b{font-weight:700}.say div{color:var(--mute);max-width:60ch;margin:2px auto 0}
 .method{max-width:84ch;margin:0 auto}.method h3{margin:20px 0 4px}.method p{margin:0 0 8px;color:var(--mute)}
 input[type=search]{padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--ink);width:320px;font:inherit}
@@ -131,7 +133,11 @@ function f0(v){return v==null?'–':String(Math.round(v))}
 function M(){return D.modes[NC?'all':'std']}
 function byId(id){var a=M().ents.filter(function(r){return r.id===id});return a[0]||D.modes.all.ents.filter(function(r){return r.id===id})[0]}
 function col(r){return 'var(--c'+r.color+')'}
-function nm(r){return r.short||r.title}   // short display name (bench_atlas.short_name); the full title stays in tooltips and on the model page
+function nm(r){return r.short||r.title}
+// engine groups (card 14): the local vLLM models, the local Ollama builds and the hosted references each get their own section
+var KINDS=[['vllm','Local · vLLM'],['ollama','Local · Ollama'],['api','Hosted reference (API)']];
+function kindOrder(r){for(var i=0;i<KINDS.length;i++)if(KINDS[i][0]===(r.kind||'vllm'))return i;return 0}
+function grouped(list){return list.length>1&&list.some(function(r){return (r.kind||'vllm')!==(list[0].kind||'vllm')})}   // short display name (bench_atlas.short_name); the full title stays in tooltips and on the model page
 function gapCell(what,r){return E('button',{class:'cell gap gapbg',title:'Not run yet: '+what,onclick:function(){evidence((r?r.title+': ':'')+'not run yet',[['Status','No result for '+what],['Next step','Scheduled in the next bench pass']])}},E('span',{class:'v',text:'not run'}),E('span',{class:'s',text:what}))}
 __PURE__
 
@@ -325,8 +331,9 @@ function renderVerdict(){
   if(speedOnly.length)says.appendChild(E('div',{class:'note',text:'Speed only, nothing to judge yet: '+speedOnly.map(function(r){return nm(r)}).join(', ')+'.'}));
   if(!ents.length)says.appendChild(E('p',{class:'note',text:'No benchmark results yet.'}));
   add(v,E('div',{class:'row top'},E('div',{class:'card'},E('h2',{class:'cardtitle',text:'Speed against agent readiness'}),sc),E('div',{class:'card'},E('h2',{class:'cardtitle',text:'What the data says'}),says)));
-  var rows=ents.slice().sort(function(a,b){return (b.agents?b.agents.best:-1)-(a.agents?a.agents.best:-1)});
-  var tb=E('tbody');rows.forEach(function(r){tb.appendChild(E('tr',{},E('td',{class:'name'},E('i',{class:'dot',style:'background:'+col(r)+';margin-right:8px'}),E('a',{href:'#m-'+r.id,style:'color:inherit;text-decoration:none',title:r.title,text:nm(r)})),E('td',{},speedCell(r)),E('td',{},agentsCell(r)),E('td',{},ladderCell(r)),E('td',{},prodCell(r)),E('td',{},stackCell(r))))});
+  var score=function(r){return r.ready?r.ready.score:(r.agents?r.agents.best:-1)};
+  var rows=ents.slice().sort(function(a,b){return kindOrder(a)-kindOrder(b)||score(b)-score(a)});
+  var tb=E('tbody'),gk=null,grp=grouped(rows);rows.forEach(function(r){if(grp&&(r.kind||'vllm')!==gk){gk=r.kind||'vllm';tb.appendChild(E('tr',{class:'grp'},E('td',{colspan:'6',text:KINDS[kindOrder(r)][1]})))}tb.appendChild(E('tr',{},E('td',{class:'name'},E('i',{class:'dot',style:'background:'+col(r)+';margin-right:8px'}),E('a',{href:'#m-'+r.id,style:'color:inherit;text-decoration:none',title:r.title,text:nm(r)})),E('td',{},speedCell(r)),E('td',{},agentsCell(r)),E('td',{},ladderCell(r)),E('td',{},prodCell(r)),E('td',{},stackCell(r))))});
   add(v,E('div',{class:'card',style:'margin-top:18px'},E('h2',{class:'cardtitle',text:'The five numbers per model'}),E('table',{},E('thead',{},E('tr',{},E('th',{style:'text-align:left',text:'Model'}),E('th',{title:'Decode tok/s of one request',text:'Speed'}),E('th',{title:'Mean over agents and episodes of pass rate, loops counted against',text:'Agents'}),E('th',{title:'Right tool call with valid arguments over growing context',text:'Context ladder'}),E('th',{title:'Failed share of production requests, runaway generations',text:'Production'}),E('th',{text:'Stack'}))),tb)));
   var gaps=ents.filter(function(r){return r.gaps.length});
   add(v,E('div',{class:'card',style:'margin-top:18px'},E('h2',{class:'cardtitle',text:'Still to run'}),E('div',{class:'cover'},gaps.length?gaps.map(function(r){return E('div',{class:'gapitem'},E('b',{text:nm(r)}),': '+r.gaps.join(', '))}):E('span',{class:'note',text:'Every model has every number.'}))));
@@ -451,7 +458,8 @@ function renderMethod(){
 /* ---------- rail and routing ---------- */
 function renderRail(){
   var n=$('#modelnav');n.textContent='';
-  M().ents.forEach(function(r){n.appendChild(E('a',{href:'#m-'+r.id},E('i',{class:'dot',style:'background:'+col(r)}),nm(r)))});
+  var list=M().ents.slice().sort(function(a,b){return kindOrder(a)-kindOrder(b)}),gk=null,grp=grouped(list);
+  list.forEach(function(r){if(grp&&(r.kind||'vllm')!==gk){gk=r.kind||'vllm';n.appendChild(E('div',{class:'navgrp',text:KINDS[kindOrder(r)][1]}))}n.appendChild(E('a',{href:'#m-'+r.id},E('i',{class:'dot',style:'background:'+col(r)}),nm(r)))});
 }
 function nav(){
   var h=(location.hash||'#verdict').slice(1),key=h.indexOf('m-')===0?'model':h;
