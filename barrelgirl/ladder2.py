@@ -403,9 +403,11 @@ def main(argv=None):
         out = result(sessions)
     else:
         if busy() != 0: sys.exit("engine busy before the run; refusing to run ladder v2")
-        s0 = metric_sum("vllm:request_success_total")
+        nometrics = a.engine_kind in ("ollama", "api")   # no /metrics: served equals sent, contamination cannot be detected (as vbench2)
+        s0 = 0 if nometrics else metric_sum("vllm:request_success_total")
         with cf.ThreadPoolExecutor(max(1, a.parallel)) as ex: sessions = list(ex.map(lambda k: session(k, engine_reply), range(a.reps)))
-        sent = sum(s["turns"] for s in sessions); served = metric_sum("vllm:request_success_total") - s0
+        sent = sum(s["turns"] for s in sessions)
+        served = sent if nometrics else metric_sum("vllm:request_success_total") - s0
         out = result(sessions, sent, served, served > sent * 1.1 + 3)
     for s in sessions:
         print("session %d  success %s  phases %d/%d  turns %2d  max prompt %6d  completion %6d  wall %6.0fs  facts %s" % (

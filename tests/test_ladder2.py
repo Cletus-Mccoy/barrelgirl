@@ -96,5 +96,25 @@ class Scoring(unittest.TestCase):
         self.assertTrue(ladder2.found("critical_count", "4 CRITICAL findings"))
 
 
+class NoMetricsEngine(unittest.TestCase):
+    """An Ollama server or a hosted API has no /metrics (card 14): ladder v2 must not ask for it, and served equals sent."""
+
+    def test_ollama_run_never_reads_metrics(self):
+        def no_metrics(prefix):
+            raise AssertionError("metrics read for an engine without /metrics: " + prefix)
+        orig = (ladder2.metric_sum, ladder2.engine_reply)
+        ladder2.metric_sum, ladder2.engine_reply = no_metrics, ladder2.Player("good", None).reply
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                out = Path(t) / "ladder-x.json"
+                ladder2.main(["x", str(out), "--engine-kind", "ollama", "--model", "qwen3:8b", "--reps", "1"])
+                res = json.loads(out.read_text())
+        finally:
+            ladder2.metric_sum, ladder2.engine_reply = orig
+        self.assertEqual(res["requests_served_by_engine"], res["requests_sent"])
+        self.assertGreater(res["requests_sent"], 0)
+        self.assertFalse(res["contaminated"])
+
+
 if __name__ == "__main__":
     unittest.main()
