@@ -37,10 +37,11 @@ def parse(argv=None):
     ap.add_argument("--fixture-only", action="store_true", help="no engine: replay a canned player (CI, scorer tests)")
     ap.add_argument("--player", default="good", choices=["good", "lost"], help="canned player for --fixture-only")
     ap.add_argument("--key-file", default="")
+    ap.add_argument("--engine-kind", default="vllm", choices=["vllm", "ollama"], help="ollama: no /metrics, so the busy check is skipped and no key is sent (card 14)")
     a = ap.parse_args(argv)
     if not a.fixture_only:
         if not a.model: ap.error("--model is required without --fixture-only")
-        H = {"Authorization": "Bearer " + br.read_key(a.key_file), "Content-Type": "application/json"}
+        H = {"Content-Type": "application/json"} if a.engine_kind == "ollama" else {"Authorization": "Bearer " + br.read_key(a.key_file), "Content-Type": "application/json"}
     return a
 
 
@@ -56,6 +57,7 @@ def metric_sum(prefix):
 
 
 def busy():
+    if a.engine_kind == "ollama": return 0.0   # Ollama reports no queue
     return metric_sum("vllm:num_requests_running") + metric_sum("vllm:num_requests_waiting")
 
 

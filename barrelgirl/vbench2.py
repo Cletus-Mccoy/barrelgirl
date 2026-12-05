@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Speed suite v2 for a vLLM engine (docs: BENCH-PROTOCOL). One model per run, always requested by its real (primary served) name.
+"""Speed suite v2 for a vLLM engine, or an Ollama server with --engine-kind ollama (docs: BENCH-PROTOCOL). One model per run, always requested by its real (primary served) name.
 
 usage: vbench2.py LABEL OUT.json --model REAL_NAME [--thinking default|off] [--base http://127.0.0.1:8000] [--max-ctx 130000]
 
@@ -21,8 +21,12 @@ ap.add_argument("--thinking", default="default", choices=["default", "off"]); ap
 ap.add_argument("--max-ctx", type=int, default=130000, help="skip rows whose prompt would not fit")
 ap.add_argument("--rows", default="1k,16k,80k,120k,c8-1k,c8-16k", help="comma list of rows to run")
 ap.add_argument("--key-file", default="", help="engine api key file (default: BENCH_VLLM_KEY_FILE or the engine's secrets file)")
+ap.add_argument("--engine-kind", default="vllm", choices=["vllm", "ollama"],
+                help="ollama: OpenAI-compatible endpoint without /metrics or /tokenize (card 14); busy and contamination checks are unavailable, "
+                     "prompt sizes are measured with a one-token completion, min_tokens is not honoured")
 a = ap.parse_args()
-H = {"Authorization": "Bearer " + br.read_key(a.key_file), "Content-Type": "application/json"}
+OLLAMA = a.engine_kind == "ollama"
+H = {"Content-Type": "application/json"} if OLLAMA else {"Authorization": "Bearer " + br.read_key(a.key_file), "Content-Type": "application/json"}
 NONCE = int(time.time())
 
 
@@ -41,6 +45,9 @@ CPT = None
 
 
 def ntok(text):
+    if OLLAMA:   # no tokenizer endpoint: the prompt token count of a one-token completion
+        r = json.loads(post("/v1/chat/completions", {"model": a.model, "messages": [{"role": "user", "content": text}], "max_tokens": 1, "temperature": 0}).read())
+        return r["usage"]["prompt_tokens"]
     return json.loads(post("/tokenize", {"model": a.model, "prompt": text}).read())["count"]
 
 
@@ -75,14 +82,20 @@ def one(prompt, out, i):
 
 def metrics():
     m = {}
+    if OLLAMA: return m
     for l in urllib.request.urlopen(urllib.request.Request(a.base + "/metrics", headers=H)).read().decode().splitlines():
         if (l.startswith("vllm:spec_decode") or l.startswith("vllm:prefix_cache")) and "created" not in l:
             k, v = l.rsplit(" ", 1); m[k.split("{")[0]] = m.get(k.split("{")[0], 0) + float(v)
     return m
 
 
+res = []
+SENT = [0]
+
+
 def busy():
     n = 0
+    if OLLAMA: return n   # Ollama reports no queue; the caller keeps other clients off the model
     for l in urllib.request.urlopen(urllib.request.Request(a.base + "/metrics", headers=H)).read().decode().splitlines():
         if l.startswith("vllm:num_requests_running") or l.startswith("vllm:num_requests_waiting"): n += float(l.rsplit(" ", 1)[1])
     return n
@@ -90,13 +103,12 @@ def busy():
 
 def served():
     n = 0
+    if OLLAMA: return SENT[0]   # no request counter: served equals sent, contamination cannot be detected
     for l in urllib.request.urlopen(urllib.request.Request(a.base + "/metrics", headers=H)).read().decode().splitlines():
         if l.startswith("vllm:request_success_total"): n += float(l.rsplit(" ", 1)[1])
     return n
 
 
-res = []
-SENT = [0]
 
 
 def run(name, prompts):
@@ -134,6 +146,6 @@ for row in a.rows.split(","):
         for k in range(1 if n >= 80000 else 2): run("single-%s-warm-%d" % (row, k), [p])
 end_busy = busy(); SERVED = served() - SERVED0
 contaminated = SERVED > SENT[0] * 1.1 + 3   # the engine served clearly more requests than this run sent: someone else used it
-json.dump(dict(label=a.label, model=a.model, thinking_requested=a.thinking, nonce=NONCE, ts=time.time(), engine_busy_after=end_busy, suite="vbench2",
+json.dump(dict(label=a.label, model=a.model, thinking_requested=a.thinking, nonce=NONCE, ts=time.time(), engine_busy_after=end_busy, suite="vbench2", engine_kind=a.engine_kind,
                requests_sent=SENT[0], requests_served_by_engine=SERVED, contaminated=contaminated, results=res), open(a.out, "w"), indent=1)
 print("DONE sent=%d served=%d %s" % (SENT[0], SERVED, "CONTAMINATED: another client used the engine, do not publish these numbers" if contaminated else "clean"), flush=True)

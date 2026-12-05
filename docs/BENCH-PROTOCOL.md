@@ -64,7 +64,7 @@ clean v1 never hides a weak v2. Extra keys:
 ```
 {"gateway": {"route": str, "model": str, "temperature": n, "top_p": n, "top_k": n, "max_tokens": n,
              "drop_params": [str], "config_sha256": str, "differs_from_git": bool},
- "engine": {"recipe_id": str, "recipe_sha256": str, "default_chat_template_kwargs": {}, "max_model_len": int},
+ "engine": {"kind": "vllm" | "ollama", "recipe_id": str, "recipe_sha256": str, "default_chat_template_kwargs": {}, "max_model_len": int},
  "agents": {"<agent>": {"image_digest": str, "settings": {}, "mcp_subset": [str]}},
  "guard": "loop_breaker" | "off",
  "stack_hash": str, "standard_hash": str}
@@ -127,6 +127,20 @@ Add `--agent-prompt` for a second run with the agent-shaped 30k-token system pro
 Copy the folder to the results root as `<YYYYMMDD>-<HHMMSS>-<label>-ladder2`. Without an engine, `ladder2.py <label> out.json --fixture-only
 [--player good|lost]` replays a canned player through the same scorer and writes the same file (flagged `fixture_only`); CI runs it. Agent runs through the gateway (`a2a_episodes.py`) share the engine with real users: their outcomes count, their
 timings are not exclusive.
+
+## Ollama runs (card 14)
+
+Models served by Ollama (the utility and embedding tiers on the GPU host) take the same speed and ladder suites with
+`--engine-kind ollama` on `vbench2.py`, `ladder2.py` and `stamp.py`, against the server's OpenAI-compatible endpoint
+(`--base http://127.0.0.1:<port>`, the model requested by its Ollama name, no API key). What differs, and is recorded as such:
+
+* Ollama has no `/metrics` and no `/tokenize`: the busy check and the contamination check are unavailable (the caller keeps other
+  clients off the model), prompt sizes are measured with a one-token completion, and `min_tokens` is not honoured, so decode rows
+  may stop before 250 tokens. `engine_kind` in the vbench2 file says which path produced the numbers.
+* `stamp.py --engine-kind ollama --container ollama --model <name>` writes the server version and the model's `ollama show`
+  parameters (num_ctx, sampling defaults) as pseudo arguments into `stack.json`; `engine.kind` is `ollama` and the stack hash
+  includes the kind, so an Ollama run is never comparable with the vllm standard stack. The page groups by engine from that field.
+* Agent cells run only where an agent can be routed to the model; the utility tier is not an agent model.
 
 ## The standard stack
 

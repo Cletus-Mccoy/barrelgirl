@@ -176,6 +176,14 @@ class Stack(unittest.TestCase):
         spaced = stamp.default_kwargs(["--default-chat-template-kwargs", "{\"reasoning_effort\": \"low\"}"])
         self.assertEqual(spaced, {"reasoning_effort": "low"})
 
+    def test_ollama_engine_is_its_own_stack(self):
+        oll = stamp.build(self.GW, "ollama", ["ollama", "--version=0.40.19", "--model=qwen3-8b-64k", "--num_ctx=65536", "--top_k=20"], {"recipe_id": "ollama-qwen3-8b-64k"}, kind="ollama")
+        self.assertNotEqual(oll["stack_hash"], oll["standard_hash"])   # another engine, never comparable with the vllm standard
+        self.assertEqual((oll["engine"]["kind"], oll["engine"]["max_model_len"], oll["engine"]["container"]), ("ollama", 65536, "ollama"))
+        self.assertIn("--version=0.40.19", oll["engine"]["args"])
+        std = stamp.build(self.GW, "vllm", ["--max-model-len=262144"], {"recipe_id": "r"})
+        self.assertEqual(std["engine"]["kind"], "vllm")
+
     def test_other_gateway_sampling_changes_the_hash(self):
         hot = json.loads(json.dumps(self.GW)); hot["gateway"]["temperature"] = 1.0
         self.assertNotEqual(stamp.build(hot, "v", [], {})["stack_hash"], stamp.build(self.GW, "v", [], {})["stack_hash"])
