@@ -131,6 +131,7 @@ function f0(v){return v==null?'–':String(Math.round(v))}
 function M(){return D.modes[NC?'all':'std']}
 function byId(id){var a=M().ents.filter(function(r){return r.id===id});return a[0]||D.modes.all.ents.filter(function(r){return r.id===id})[0]}
 function col(r){return 'var(--c'+r.color+')'}
+function nm(r){return r.short||r.title}   // short display name (bench_atlas.short_name); the full title stays in tooltips and on the model page
 function gapCell(what,r){return E('button',{class:'cell gap gapbg',title:'Not run yet: '+what,onclick:function(){evidence((r?r.title+': ':'')+'not run yet',[['Status','No result for '+what],['Next step','Scheduled in the next bench pass']])}},E('span',{class:'v',text:'not run'}),E('span',{class:'s',text:what}))}
 __PURE__
 
@@ -272,24 +273,29 @@ function openRead(r){
 
 /* ---------- charts ---------- */
 function scatter(ents){
+  // Y is agent readiness (agent score x weakest context rung); a model without a context ladder sits at its raw agent score, hollow
+  function yv(r){return r.ready?r.ready.score:r.agents.best}
   var pts=ents.filter(function(r){return r.speed&&r.agents}),W=700,H=400,L=56,B=46,T=48,Rr=24;   // T leaves room for the label of a dot on the 100 percent line
   var svg=S('svg',{viewBox:'0 0 '+W+' '+H,width:'100%',role:'img','aria-label':'Decode speed against agent score'});
   if(!pts.length){svg.appendChild(S('text',{x:W/2,y:H/2,'text-anchor':'middle',text:'No model has both a speed and an agent result yet'}));return svg}
-  var xmax=niceMax(Math.max.apply(null,pts.map(function(r){return r.speed.x}))*1.12),ys=pts.map(function(r){return r.agents.best}),ymin=Math.max(0,10*Math.floor((Math.min.apply(null,ys)-10)/10)),ymax=100;
+  var xmax=niceMax(Math.max.apply(null,pts.map(function(r){return r.speed.x}))*1.12),ys=pts.map(function(r){return yv(r)}),ymin=Math.max(0,10*Math.floor((Math.min.apply(null,ys)-10)/10)),ymax=100;
   function X(v){return L+(W-L-Rr)*v/xmax}function Y(v){return T+(H-T-B)*(1-(v-ymin)/(ymax-ymin))}
   for(var v=ymin;v<=ymax;v+=10){svg.appendChild(S('line',{x1:L,x2:W-Rr,y1:Y(v),y2:Y(v),stroke:'var(--line)'}));svg.appendChild(S('text',{x:L-8,y:Y(v)+4,'text-anchor':'end',text:v+'%'}))}
   for(var i=0;i<=5;i++){var xv=xmax*i/5;svg.appendChild(S('line',{y1:T,y2:H-B,x1:X(xv),x2:X(xv),stroke:'var(--line)','stroke-dasharray':'2 4'}));svg.appendChild(S('text',{x:X(xv),y:H-B+18,'text-anchor':'middle',text:f0(xv)}))}
   svg.appendChild(S('text',{x:(L+W-Rr)/2,y:H-6,'text-anchor':'middle',text:'Decode tok/s, one request, higher is faster'}));
-  svg.appendChild(S('text',{transform:'translate(14 '+((T+H-B)/2)+') rotate(-90)','text-anchor':'middle',text:'Agent score'}));
-  var placed=[];
+  svg.appendChild(S('text',{transform:'translate(14 '+((T+H-B)/2)+') rotate(-90)','text-anchor':'middle',text:'Agent readiness: agent score x weakest context rung'}));
+  var placed=[],rings=pts.map(function(r){return [X(r.speed.x),Y(yv(r))]});
   pts.forEach(function(r){
-    var cx=X(r.speed.x),cy=Y(r.agents.best),ring=r.prod?(r.prod.tone==='good'?'var(--good)':'var(--warn)'):'var(--mute)',ly=cy-27;
-    placed.forEach(function(p){if(Math.abs(p[0]-cx)<110&&Math.abs(p[1]-ly)<14)ly=p[1]+(ly<=p[1]?-15:15)});if(ly<12)ly=cy+36;placed.push([cx,ly]);   // never above the canvas: below the ring instead
-    var g=S('g',{style:'cursor:pointer'},S('title',{text:r.title+': '+f1(r.speed.x)+' tok/s, agents '+f0(r.agents.best)+'%'+(r.prod?', production failed '+f1(r.prod.failed_pct)+'%':', no production data')}),
+    var cx=X(r.speed.x),cy=Y(yv(r)),ring=r.prod?(r.prod.tone==='good'?'var(--good)':'var(--warn)'):'var(--mute)',lab=nm(r),lw=lab.length*7.4+6;
+    // label spots in order: above, below, right, left of the ring; the first that stays on the canvas and clears every ring and label
+    var spots=[[cx,cy-27,'middle'],[cx,cy+38,'middle'],[cx+26,cy+4,'start'],[cx-26,cy+4,'end']],box=function(s){var x0=s[2]==='middle'?s[0]-lw/2:s[2]==='start'?s[0]:s[0]-lw;return [x0,s[1]-12,x0+lw,s[1]+3]},
+      hit=function(b){return b[1]<2||b[0]<L||b[2]>W||b[3]>H-B||rings.some(function(c){return b[0]<c[0]+22&&b[2]>c[0]-22&&b[1]<c[1]+22&&b[3]>c[1]-22})||placed.some(function(q){return b[0]<q[2]&&b[2]>q[0]&&b[1]<q[3]&&b[3]>q[1]})},
+      spot=spots.filter(function(s){return !hit(box(s))})[0]||spots[0];placed.push(box(spot));var ly=spot[1];
+    var g=S('g',{style:'cursor:pointer'},S('title',{text:r.title+': '+f1(r.speed.x)+' tok/s, '+(r.ready?'readiness '+f0(r.ready.score)+' (agents '+f0(r.agents.best)+'% x weakest context rung '+f0(r.ready.ctx_min)+'%)':'agents '+f0(r.agents.best)+'%, context not run')+(r.prod?', production failed '+f1(r.prod.failed_pct)+'%':', no production data')}),
       S('circle',{cx:cx,cy:cy,r:20,fill:'none',stroke:ring,'stroke-width':3,'stroke-dasharray':r.prod?null:'3 4'}),
-      S('circle',{cx:cx,cy:cy,r:12,fill:col(r),'fill-opacity':r.agents.partial?.45:1}),
-      S('text',{x:cx,y:ly,'text-anchor':'middle',style:'fill:var(--ink);font-weight:600',text:r.title}));
-    if(r.agents.latest!=null&&Math.abs(r.agents.latest-r.agents.best)>=1){g.appendChild(S('line',{x1:cx,x2:cx,y1:cy,y2:Y(r.agents.latest),stroke:'var(--mute)','stroke-dasharray':'3 3'}));g.appendChild(S('circle',{cx:cx,cy:Y(r.agents.latest),r:5,fill:'var(--panel)',stroke:col(r),'stroke-width':2}))}
+      r.ready?S('circle',{cx:cx,cy:cy,r:12,fill:col(r),'fill-opacity':r.ready.partial?.45:1}):S('circle',{cx:cx,cy:cy,r:11,fill:'var(--panel)',stroke:col(r),'stroke-width':3}),
+      S('text',{x:spot[0],y:ly,'text-anchor':spot[2],style:'fill:var(--ink);font-weight:600',text:lab}));
+    var yl=r.ready?r.ready.latest:r.agents.latest;if(yl!=null&&Math.abs(yl-yv(r))>=1){g.appendChild(S('line',{x1:cx,x2:cx,y1:cy,y2:Y(yl),stroke:'var(--mute)','stroke-dasharray':'3 3'}));g.appendChild(S('circle',{cx:cx,cy:Y(yl),r:5,fill:'var(--panel)',stroke:col(r),'stroke-width':2}))}
     g.addEventListener('click',function(){location.hash='m-'+r.id});svg.appendChild(g);
   });
   return svg;
@@ -308,22 +314,22 @@ function lineChart(vals,labels,color,max,unit){
 /* ---------- Verdict ---------- */
 function renderVerdict(){
   var v=$('#v-verdict');v.textContent='';var ents=M().ents;
-  add(v,[E('h1',{text:'Which model should serve production?'}),E('p',{class:'lead',text:'Speed against agent score, with production reliability as the ring around each dot. Open any number for the runs behind it.'}),ncBar()]);
+  add(v,[E('h1',{text:'Which model should serve production?'}),E('p',{class:'lead',text:'Speed against agent readiness (agent score times the weakest context rung), with production reliability as the ring around each dot. Open any number for the runs behind it.'}),ncBar()]);
   var sc=E('div'),says=E('div',{style:'display:grid;gap:12px'});
   sc.appendChild(scatter(ents));
-  sc.appendChild(E('div',{class:'legend'},E('span',{},E('i',{class:'dot',style:'border:3px solid var(--good)'}),'Ring green: failed and runaway under 2 percent'),E('span',{},E('i',{class:'dot',style:'border:3px solid var(--warn)'}),'Ring amber: watch'),E('span',{},E('i',{class:'dot',style:'border:2px dashed var(--mute)'}),'No production data'),E('span',{},'Hollow dot at the end of a dashed line: latest result, when it differs from the best')));
+  sc.appendChild(E('div',{class:'legend'},E('span',{},E('i',{class:'dot',style:'border:3px solid var(--good)'}),'Ring green: failed and runaway under 2 percent'),E('span',{},E('i',{class:'dot',style:'border:3px solid var(--warn)'}),'Ring amber: watch'),E('span',{},E('i',{class:'dot',style:'border:2px dashed var(--mute)'}),'No production data'),E('span',{},'Hollow dot at the end of a dashed line: latest result, when it differs from the best'),E('span',{},'Large hollow dot: no context ladder yet, placed at its raw agent score')));
   var base=M().production;
   says.appendChild(E('div',{class:'note',style:'margin:0',text:base?'Compared with '+base+' (production: '+M().production_how+'). Click a sentence for its numbers.':'No production model known (needs reliability.json), so nothing is compared. Click a sentence for its numbers.'}));
   var judged=ents.filter(function(r){return r.agents||r.ladder||r.prod}),speedOnly=ents.filter(function(r){return judged.indexOf(r)<0});
-  judged.forEach(function(r){var t=r.read.tone;says.appendChild(E('div',{class:'say'},E('b',{},r.title+' ',r.production?E('span',{class:'chip good',text:'production'}):null,' ',t?E('span',{class:'chip '+(t==='steady'?'good':'warn'),text:t}):null),E('button',{class:'cell',style:'display:block;margin:0 auto;min-width:0;max-width:62ch;color:var(--mute)',onclick:function(){openRead(r)},text:r.read.text})))});
-  if(speedOnly.length)says.appendChild(E('div',{class:'note',text:'Speed only, nothing to judge yet: '+speedOnly.map(function(r){return r.title}).join(', ')+'.'}));
+  judged.forEach(function(r){var t=r.read.tone;says.appendChild(E('div',{class:'say'},E('b',{},nm(r)+' ',r.production?E('span',{class:'chip good',text:'production'}):null,' ',t?E('span',{class:'chip '+(t==='steady'?'good':'warn'),text:t}):null),E('button',{class:'cell',style:'display:block;margin:0 auto;min-width:0;max-width:62ch;color:var(--mute)',onclick:function(){openRead(r)},text:r.read.text})))});
+  if(speedOnly.length)says.appendChild(E('div',{class:'note',text:'Speed only, nothing to judge yet: '+speedOnly.map(function(r){return nm(r)}).join(', ')+'.'}));
   if(!ents.length)says.appendChild(E('p',{class:'note',text:'No benchmark results yet.'}));
-  add(v,E('div',{class:'row top'},E('div',{class:'card'},E('h2',{class:'cardtitle',text:'Speed against agent score'}),sc),E('div',{class:'card'},E('h2',{class:'cardtitle',text:'What the data says'}),says)));
+  add(v,E('div',{class:'row top'},E('div',{class:'card'},E('h2',{class:'cardtitle',text:'Speed against agent readiness'}),sc),E('div',{class:'card'},E('h2',{class:'cardtitle',text:'What the data says'}),says)));
   var rows=ents.slice().sort(function(a,b){return (b.agents?b.agents.best:-1)-(a.agents?a.agents.best:-1)});
-  var tb=E('tbody');rows.forEach(function(r){tb.appendChild(E('tr',{},E('td',{class:'name'},E('i',{class:'dot',style:'background:'+col(r)+';margin-right:8px'}),E('a',{href:'#m-'+r.id,style:'color:inherit;text-decoration:none',text:r.title})),E('td',{},speedCell(r)),E('td',{},agentsCell(r)),E('td',{},ladderCell(r)),E('td',{},prodCell(r)),E('td',{},stackCell(r))))});
+  var tb=E('tbody');rows.forEach(function(r){tb.appendChild(E('tr',{},E('td',{class:'name'},E('i',{class:'dot',style:'background:'+col(r)+';margin-right:8px'}),E('a',{href:'#m-'+r.id,style:'color:inherit;text-decoration:none',title:r.title,text:nm(r)})),E('td',{},speedCell(r)),E('td',{},agentsCell(r)),E('td',{},ladderCell(r)),E('td',{},prodCell(r)),E('td',{},stackCell(r))))});
   add(v,E('div',{class:'card',style:'margin-top:18px'},E('h2',{class:'cardtitle',text:'The five numbers per model'}),E('table',{},E('thead',{},E('tr',{},E('th',{style:'text-align:left',text:'Model'}),E('th',{title:'Decode tok/s of one request',text:'Speed'}),E('th',{title:'Mean over agents and episodes of pass rate, loops counted against',text:'Agents'}),E('th',{title:'Right tool call with valid arguments over growing context',text:'Context ladder'}),E('th',{title:'Failed share of production requests, runaway generations',text:'Production'}),E('th',{text:'Stack'}))),tb)));
   var gaps=ents.filter(function(r){return r.gaps.length});
-  add(v,E('div',{class:'card',style:'margin-top:18px'},E('h2',{class:'cardtitle',text:'Still to run'}),E('div',{class:'cover'},gaps.length?gaps.map(function(r){return E('div',{class:'gapitem'},E('b',{text:r.title}),': '+r.gaps.join(', '))}):E('span',{class:'note',text:'Every model has every number.'}))));
+  add(v,E('div',{class:'card',style:'margin-top:18px'},E('h2',{class:'cardtitle',text:'Still to run'}),E('div',{class:'cover'},gaps.length?gaps.map(function(r){return E('div',{class:'gapitem'},E('b',{text:nm(r)}),': '+r.gaps.join(', '))}):E('span',{class:'note',text:'Every model has every number.'}))));
 }
 function ncBar(){
   var n=D.nc_runs;
@@ -338,7 +344,7 @@ function renderCompare(){
   SEL=SEL.filter(function(id){return ents.some(function(r){return r.id===id})});
   add(v,[E('h1',{text:'Compare'}),E('p',{class:'lead',text:'Pick two to four models. Rows where everything is equal are hidden.'}),ncBar()]);
   var pick=E('div',{class:'toolbar'});
-  ents.forEach(function(r){pick.appendChild(E('button',{class:'pill','aria-pressed':SEL.indexOf(r.id)>=0?'true':'false',onclick:function(){var i=SEL.indexOf(r.id);if(i>=0){if(SEL.length>2)SEL.splice(i,1)}else if(SEL.length<4)SEL.push(r.id);renderCompare()}},E('i',{class:'dot',style:'background:'+col(r)}),r.title))});
+  ents.forEach(function(r){pick.appendChild(E('button',{class:'pill','aria-pressed':SEL.indexOf(r.id)>=0?'true':'false',onclick:function(){var i=SEL.indexOf(r.id);if(i>=0){if(SEL.length>2)SEL.splice(i,1)}else if(SEL.length<4)SEL.push(r.id);renderCompare()}},E('i',{class:'dot',style:'background:'+col(r)}),nm(r)))});
   add(v,[pick,E('div',{class:'toolbar'},E('button',{class:'pill','aria-pressed':DIFF?'true':'false',onclick:function(){DIFF=!DIFF;renderCompare()}},'Differences only'))]);
   var ms=SEL.map(function(id){return ents.filter(function(r){return r.id===id})[0]}),tb=E('tbody'),last=null;
   M().rows.forEach(function(row){
@@ -355,7 +361,7 @@ function renderCompare(){
     });
     tb.appendChild(tr);
   });
-  var th=E('tr',{},E('th',{style:'width:260px'}));ms.forEach(function(m){th.appendChild(E('th',{},E('i',{class:'dot',style:'background:'+col(m)+';margin-right:6px'}),m.title))});
+  var th=E('tr',{},E('th',{style:'width:260px'}));ms.forEach(function(m){th.appendChild(E('th',{},E('i',{class:'dot',style:'background:'+col(m)+';margin-right:6px'}),nm(m)))});
   add(v,E('div',{class:'card'},tb.children.length?E('table',{},E('thead',{},th),tb):E('p',{class:'note',text:DIFF?'These models do not differ on any measure both have. Switch Differences only off to see every row.':'No numbers for these models yet.'})));
 }
 
@@ -445,7 +451,7 @@ function renderMethod(){
 /* ---------- rail and routing ---------- */
 function renderRail(){
   var n=$('#modelnav');n.textContent='';
-  M().ents.forEach(function(r){n.appendChild(E('a',{href:'#m-'+r.id},E('i',{class:'dot',style:'background:'+col(r)}),r.title))});
+  M().ents.forEach(function(r){n.appendChild(E('a',{href:'#m-'+r.id},E('i',{class:'dot',style:'background:'+col(r)}),nm(r)))});
 }
 function nav(){
   var h=(location.hash||'#verdict').slice(1),key=h.indexOf('m-')===0?'model':h;

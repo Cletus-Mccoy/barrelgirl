@@ -448,5 +448,28 @@ class LadderV2(unittest.TestCase):
         self.assertIn("ladder v2 (multi-step)", ink["gaps"])
 
 
+
+class ShortNameTests(unittest.TestCase):
+    def test_short_names(self):
+        import bench_atlas as atlas
+        self.assertEqual(atlas.short_name("Qwen3-Next-80B-A3B-Instruct-NVFP4"), "Qwen3 Next 80B-A3B")
+        self.assertEqual(atlas.short_name("NVIDIA-Nemotron-3-Nano-30B-A3B-FP8"), "Nemotron 3 Nano 30B-A3B")
+        self.assertEqual(atlas.short_name("Gemma-4-31B-IT-NVFP4"), "Gemma 4 31B")
+        self.assertEqual(atlas.short_name("hermes3:8b"), "hermes3 8B")
+        self.assertEqual(atlas.short_name("Inkling-2-Mini · medium"), "Inkling 2 Mini · medium")
+        recs = [{"title": "Qwen4-35B-A3B-NVFP4"}, {"title": "Qwen4-35B-A3B-FP8"}, {"title": "GLM-4.7-Flash"}]
+        atlas.short_names(recs)
+        self.assertEqual([r["short"] for r in recs], ["Qwen4 35B-A3B NVFP4", "Qwen4 35B-A3B FP8", "GLM 4.7 Flash"])
+
+    def test_ready_clause(self):
+        import bench_atlas as atlas
+        r = {"title": "A", "ready": {"score": 78.4, "agents": 98, "ctx_min": 80, "v2": False}}
+        base = {"title": "B", "short": "B", "ready": {"score": 97.8}}
+        flags = []
+        c = atlas.ready_clause(r, base, flags)
+        self.assertEqual(c["text"], "readiness 78 against 98 (-20)")
+        self.assertIn("readiness", flags)
+        self.assertIsNone(atlas.ready_clause({"title": "C", "ready": None}, base, []))
+
 if __name__ == "__main__":
     unittest.main()

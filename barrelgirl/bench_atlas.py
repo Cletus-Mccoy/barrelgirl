@@ -282,7 +282,7 @@ def speed_clause(r, base):
     mine, theirs = s["best"]["dec"][size], b["best"]["dec"][size]
     ratio = mine / theirs
     word = "about the same speed as" if 0.9 <= ratio <= 1.1 else f"{ratio:.1f}x the speed of"
-    return {"text": f"{word} {base['title']} ({mine:g} against {theirs:g} tok/s at {size})",
+    return {"text": f"{word} {base.get('short') or base['title']} ({mine:g} against {theirs:g} tok/s at {size})",
             "facts": [[f"{r['title']} decode at {size}", f"{mine:g} tok/s"], [f"{base['title']} decode at {size}", f"{theirs:g} tok/s"]]}
 
 
@@ -304,10 +304,26 @@ def agent_clause(r, base, flags):
         b = base["agents"]
         d = round(a["best"]) - round(b["best"])
         facts.append([f"{base['title']} agent score", f"{b['best']:.0f}% over {b['n']} of {b['N']} cells"])
-        text = f"agents {a['best']:.0f}% against {b['best']:.0f}% ({d:+d} points)" if d else f"agents {a['best']:.0f}%, level with {base['title']}"
+        text = f"agents {a['best']:.0f}% against {b['best']:.0f}% ({d:+d} points)" if d else f"agents {a['best']:.0f}%, level with {base.get('short') or base['title']}"
         if d <= -AGENT_DELTA:
             flags.append("agents")
     return {"text": text + (f" [{', '.join(notes)}]" if notes else ""), "facts": facts}
+
+
+def ready_clause(r, base, flags):
+    """Agent readiness: agent score times the weakest context rung (entity_record)."""
+    g = r.get("ready")
+    if not g:
+        return None
+    facts = [[f"{r['title']} agent readiness", f"{g['score']:.0f} = agents {g['agents']:.0f}% x weakest context rung {g['ctx_min']:.0f}%" + (" (ladder v2)" if g["v2"] else "")]]
+    b = (base or {}).get("ready")
+    if not b:
+        return {"text": f"readiness {g['score']:.0f}", "facts": facts}
+    d = round(g["score"]) - round(b["score"])
+    facts.append([f"{base['title']} agent readiness", f"{b['score']:.0f}"])
+    if d <= -AGENT_DELTA:
+        flags.append("readiness")
+    return {"text": f"readiness {g['score']:.0f} against {b['score']:.0f}" + (f" ({d:+d})" if d else ""), "facts": facts}
 
 
 def ladder_clause(r, base, flags):
@@ -369,7 +385,7 @@ def reads(recs, prod_key):
         is_base = base_rec is not None and r["id"] == base_rec["id"]
         base = None if is_base else base_rec
         flags = []
-        clauses = [speed_clause(r, base), agent_clause(r, base, flags), ladder_clause(r, base, flags)] + prod_clauses(r, base, flags)
+        clauses = [ready_clause(r, base, flags), speed_clause(r, base), agent_clause(r, base, flags), ladder_clause(r, base, flags)] + prod_clauses(r, base, flags)
         clauses = [c for c in clauses if c]
         text = "; ".join(c["text"] for c in clauses)
         text = text[:1].upper() + text[1:] + "." if text else ""
@@ -379,7 +395,7 @@ def reads(recs, prod_key):
             text = (text + " Newest run is on a non-standard stack, not comparable.").strip()
         r["production"] = is_base
         r["read"] = {"text": text or "Nothing measured yet.", "tone": "watch" if flags else "steady" if r["agents"] and r["ladder"] else "",
-                     "facts": [f for c in clauses for f in c["facts"]], "base": base["title"] if base else ""}
+                     "facts": [f for c in clauses for f in c["facts"]], "base": (base.get("short") or base["title"]) if base else ""}
 
 
 # ---- the record of one entity -----------------------------------------------------------------------
@@ -408,9 +424,53 @@ def entity_record(e, idx, std, include_nc, cells, rel):
     if not pr:
         gaps.append("production")
     m = e["model"]
-    return {"id": e["key"], "model": m.key, "title": e["title"], "org": m.org, "variant": e["variant"], "color": idx % 8,
+    # agent readiness (owner 2026-12-05): an agent is only as good as the context it can still use, so the agent score is
+    # multiplied by the weakest context rung. 98% agents on a ladder that drops to 80% at 8k reads 78, not 98.
+    ready = None
+    if ag and lg and lg.get("min") is not None:
+        ready = {"score": round(ag["best"] * lg["min"] / 100, 1), "agents": ag["best"], "ctx_min": lg["min"], "v2": bool(lg.get("v2")),
+                 "partial": not ag["complete"] or not lg["complete"],
+                 "latest": round(ag["latest"] * lg["min"] / 100, 1) if ag.get("latest") is not None else None}
+    return {"id": e["key"], "model": m.key, "ready": ready, "title": e["title"], "org": m.org, "variant": e["variant"], "color": idx % 8,
             "speed": sp, "agents": ag, "ladder": lg, "ladder2": l2, "prod": pr, "stack": st, "gaps": gaps,
             "empty": not (sp or ag or lg or l2)}
+
+
+QUANT = {"nvfp4", "fp8", "fp16", "bf16", "int4", "int8", "awq", "gptq", "mxfp4", "gguf"}
+NOISE = {"instruct", "it", "chat", "hf"}
+
+
+def short_name(title, keep_quant=False):
+    """A short display name for charts and lists: no org, no NVIDIA prefix, no instruct/it marker, no quantization (unless keep_quant),
+    words split on hyphens except inside sizes (35B-A3B). 'Qwen3-Next-80B-A3B-Instruct-NVFP4' -> 'Qwen3 Next 80B-A3B',
+    'hermes3:8b' -> 'hermes3 8B'. The variant after ' · ' is kept. The full title stays in tooltips and on the model page."""
+    base, sep, variant = str(title).partition(" · ")
+    base = base.split("/")[-1].replace(":", "-")
+    words = [w for w in base.split("-") if w]
+    if words and words[0].lower() == "nvidia" and len(words) > 1:
+        words = words[1:]
+    quant = [w for w in words if w.lower() in QUANT]
+    words = [w for w in words if w.lower() not in NOISE and w.lower() not in QUANT] + (quant if keep_quant else [])
+    words = [w.upper() if re.fullmatch(r"\d+(\.\d+)?b", w) else w for w in words]
+    out = ""
+    for i, w in enumerate(words):
+        size = re.fullmatch(r"A?\d+(\.\d+)?B", w)
+        prev_size = i and re.fullmatch(r"A?\d+(\.\d+)?B", words[i - 1])
+        out += ("" if i == 0 else "-" if size and prev_size else " ") + w
+    return (out or base) + (sep + variant if sep else "")
+
+
+def short_names(recs):
+    """Set r['short'] on every record; two models that only differ by quantization keep it (Qwen4 FP8 and NVFP4)."""
+    for r in recs:
+        r["short"] = short_name(r["title"])
+    seen = {}
+    for r in recs:
+        seen.setdefault(r["short"], []).append(r)
+    for same in seen.values():
+        if len(same) > 1:
+            for r in same:
+                r["short"] = short_name(r["title"], keep_quant=True)
 
 
 def build_mode(ents, std, include_nc, rel):
@@ -419,7 +479,8 @@ def build_mode(ents, std, include_nc, rel):
     cells = lad.universe(fents)
     recs = [entity_record(e, i, std, include_nc, cells, rel) for i, e in enumerate(ents)]
     # models with the most of the five numbers first (rail, pickers, tables), colours handed out in that order
-    recs = sorted((r for r in recs if not r["empty"]), key=lambda r: (-sum(1 for k in ("speed", "agents", "ladder", "ladder2", "prod") if r[k]), r["title"].lower()))
+    recs = sorted((r for r in recs if not r["empty"]), key=lambda r: (-sum(1 for k in ("speed", "agents", "ladder", "ladder2", "prod") if r[k]), -((r["ready"] or {}).get("score") or 0), r["title"].lower()))
+    short_names(recs)
     prod_key, how = production_model(rel, recs)
     reads(recs, prod_key)
     return {"ents": recs, "cells": [list(c) for c in cells], "production": next((r["title"] for r in recs if r["production"]), ""), "production_how": how}
