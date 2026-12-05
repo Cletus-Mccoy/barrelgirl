@@ -272,7 +272,7 @@ function openRead(r){
 
 /* ---------- charts ---------- */
 function scatter(ents){
-  var pts=ents.filter(function(r){return r.speed&&r.agents}),W=700,H=400,L=56,B=46,T=20,Rr=24;
+  var pts=ents.filter(function(r){return r.speed&&r.agents}),W=700,H=400,L=56,B=46,T=48,Rr=24;   // T leaves room for the label of a dot on the 100 percent line
   var svg=S('svg',{viewBox:'0 0 '+W+' '+H,width:'100%',role:'img','aria-label':'Decode speed against agent score'});
   if(!pts.length){svg.appendChild(S('text',{x:W/2,y:H/2,'text-anchor':'middle',text:'No model has both a speed and an agent result yet'}));return svg}
   var xmax=niceMax(Math.max.apply(null,pts.map(function(r){return r.speed.x}))*1.12),ys=pts.map(function(r){return r.agents.best}),ymin=Math.max(0,10*Math.floor((Math.min.apply(null,ys)-10)/10)),ymax=100;
@@ -284,7 +284,7 @@ function scatter(ents){
   var placed=[];
   pts.forEach(function(r){
     var cx=X(r.speed.x),cy=Y(r.agents.best),ring=r.prod?(r.prod.tone==='good'?'var(--good)':'var(--warn)'):'var(--mute)',ly=cy-27;
-    placed.forEach(function(p){if(Math.abs(p[0]-cx)<110&&Math.abs(p[1]-ly)<14)ly=p[1]+(ly<=p[1]?-15:15)});placed.push([cx,ly]);
+    placed.forEach(function(p){if(Math.abs(p[0]-cx)<110&&Math.abs(p[1]-ly)<14)ly=p[1]+(ly<=p[1]?-15:15)});if(ly<12)ly=cy+36;placed.push([cx,ly]);   // never above the canvas: below the ring instead
     var g=S('g',{style:'cursor:pointer'},S('title',{text:r.title+': '+f1(r.speed.x)+' tok/s, agents '+f0(r.agents.best)+'%'+(r.prod?', production failed '+f1(r.prod.failed_pct)+'%':', no production data')}),
       S('circle',{cx:cx,cy:cy,r:20,fill:'none',stroke:ring,'stroke-width':3,'stroke-dasharray':r.prod?null:'3 4'}),
       S('circle',{cx:cx,cy:cy,r:12,fill:col(r),'fill-opacity':r.agents.partial?.45:1}),
