@@ -7,6 +7,7 @@ Every /api call needs "Authorization: Bearer TOKEN" (the token file is readable 
 socket and cannot start anything: a swap or revert is written as one JSON file into STATE/spool, and switch_exec.py (root, started by
 a systemd path unit) checks it again against the site policy and does the work. Bind it to the tailnet address only.
 
+  GET  /                        redirect to the switcher page next to the bench page (ORIGIN/switcher.html, from the first --origin)
   GET  /healthz                 ok (no token; for the unit and the proxy)
   GET  /api/status              engine (health, running and waiting requests, KV use, served model from the metrics), the active
                                 switch (recipe, version, label, end time, unit state), whether another swap or hold runs, policy summary
@@ -174,6 +175,12 @@ def handler(app):
             u = urlparse(self.path)
             if u.path == "/healthz":
                 return self.reply(200, {"ok": True})
+            if u.path == "/" and app.origins:   # the page lives next to the bench page (switcher.html); a tile or bookmark lands here
+                self.send_response(302)
+                self.send_header("Location", app.origins[0].rstrip("/") + "/switcher.html")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if not self.authed():
                 return self.reply(401, {"error": "token required"})
             try:

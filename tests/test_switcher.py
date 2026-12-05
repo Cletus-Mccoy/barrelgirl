@@ -253,5 +253,37 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.call("/api/log?rid=../../etc/passwd")[0], 400)
 
 
+
+class PageTests(unittest.TestCase):
+    def test_page_carries_adopted_recipes_and_escapes(self):
+        import recipes, switcher_page
+        with tempfile.TemporaryDirectory() as tmp:
+            db = recipes.open_db(os.path.join(tmp, "bench.sqlite"))
+            r = br.load(str(ROLE / "tests/fixtures/example-recipe.yml"))
+            r["title"] = "x </script><b>y"
+            recipes.store(db, r)
+            d2 = copy.deepcopy(r); d2["id"] = "draft-one"
+            recipes.store(db, d2, state="draft")
+            rs = switcher_page.store_recipes(db)
+            self.assertEqual([x["id"] for x in rs], ["example-recipe"])
+            self.assertEqual(rs[0]["hash"], br.recipe_hash(r))
+            html = switcher_page.page(rs, "2026-12-05 10:00")
+            self.assertNotIn("</script><b>", html)
+            data = html.split('<script id="recipes" type="application/json">')[1].split("</script>")[0]
+            self.assertEqual(json.loads(data)[0]["recipe"]["title"], "x </script><b>y")
+
+    def test_root_redirects_to_page(self):
+        tmp = tempfile.TemporaryDirectory()
+        pol, _ = site(tmp.name)
+        app = switcher.App("t" * 32, os.path.join(tmp.name, "state"), pol, "http://127.0.0.1:1", ["https://bench.example"])
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), switcher.handler(app))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
+        c.request("GET", "/")
+        r = c.getresponse()
+        self.assertEqual((r.status, r.getheader("Location")), (302, "https://bench.example/switcher.html"))
+        srv.shutdown(); srv.server_close(); tmp.cleanup()
+
 if __name__ == "__main__":
     unittest.main()
