@@ -240,7 +240,7 @@ function openEv(r,kind){
     var lk=[runLink(b.dir)];lk[0].l='Best run · '+lk[0].l;if(s.differs){var l2=runLink(lt.dir);l2.l='Latest run · '+l2.l;lk.push(l2)}
     return evidence(r.title+': speed',rows.concat(stackRows(r)),lk);
   }
-  if(kind==='agents'){var a=r.agents,rows2=[['Score (best)',f1(a.best)+'%'],['Score (latest)',f1(a.latest)+'%'],['Cells',a.n+' of '+a.N+(a.partial?' · includes a partial run':'')]];
+  if(kind==='agents'){var a=r.agents,rows2=[['Score (best)',f1(a.best)+'%'],['Score (latest)',f1(a.latest)+'%'],['Cells',a.n+' of '+a.N+(a.partial?' · includes a partial run':'')+(a.nodata?' · '+a.nodata+' without reply text, not scored':'')]];
     rows2.push(['#','Pass rate by agent']);Object.keys(a.by_agent).forEach(function(k){rows2.push([k,a.by_agent[k],'bar'])});
     if(a.empty)rows2.push(['No reply text',a.empty+' runs completed without answer text (counted as not passed)']);
     var dirs={};a.grid.forEach(function(g){dirs[g.dir]=1});
@@ -382,9 +382,12 @@ function agentsPane(r,el){
   if(!r.agents){add(el,E('p',{class:'note',text:'No agent runs for '+r.title+' yet.'}));return}
   var agents=[],eps=[];r.agents.grid.forEach(function(g){if(agents.indexOf(g.agent)<0)agents.push(g.agent);if(eps.indexOf(g.ep)<0)eps.push(g.ep)});
   var heat=E('div',{class:'heat',style:'grid-template-columns:130px repeat('+eps.length+',minmax(0,1fr))'},E('div'));eps.forEach(function(e){heat.appendChild(E('div',{class:'h',text:e}))});
-  agents.forEach(function(a){heat.appendChild(E('div',{class:'r',title:'Mean '+f0(r.agents.by_agent[a])+'% over its cells',text:a}));
+  agents.forEach(function(a){heat.appendChild(E('div',{class:'r',title:a in r.agents.by_agent?'Mean '+f0(r.agents.by_agent[a])+'% over its cells':'No scored cells',text:a}));
     eps.forEach(function(e){var g=r.agents.grid.filter(function(x){return x.agent===a&&x.ep===e})[0];
       if(!g){heat.appendChild(E('div',{class:'hc none'},E('b',{text:'–'}),E('span',{text:'not run'})));return}
+      if(g.nodata){heat.appendChild(E('button',{class:'hc none',title:g.mode+' · every run came back without reply text: the channel failed, not the model; not scored',onclick:function(){
+        evidence(r.title+': '+a+' '+e,[['No data',g.n+' runs completed without answer text (not scored)'],['Outcomes',g.mode],['Run',g.dir],['When',g.when]].concat(stackRows(r)),g.links.concat([runLink(g.dir)]))
+      }},E('b',{text:'no data'}),E('span',{text:g.n+' runs, no reply text'})));return}
       var rate=g.passed/g.n,c=rate>=.8?'var(--good)':rate>=.5?'var(--warn)':'var(--bad)';
       heat.appendChild(E('button',{class:'hc',style:'border-color:'+c,title:g.mode+(g.partial?' · partial run':'')+(g.latest?' · latest '+g.latest.passed+'/'+g.latest.n:''),onclick:function(){
         evidence(r.title+': '+a+' '+e,[['Passed',g.passed+' of '+g.n+(g.partial?' (partial run, cut early)':'')],['Outcomes',g.mode],['Loop rate',g.loop+'%'],['Run',g.dir],['When',g.when]].concat(g.latest?[['Latest run',g.latest.passed+' of '+g.latest.n+' on '+g.latest.when]]:[]).concat(g.empty?[['No reply text',g.empty+' runs completed without answer text']]:[]).concat(stackRows(r)),g.links.concat([runLink(g.dir)]))}},E('b',{text:g.passed+'/'+g.n}),E('span',{text:(g.mode||'–')+(g.empty?' · no reply text (agent completed empty) ×'+g.empty:'')+(g.no_trace?' · no trace':'')})));

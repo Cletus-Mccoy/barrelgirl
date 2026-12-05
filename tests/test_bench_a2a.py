@@ -131,6 +131,8 @@ class UiRender(unittest.TestCase):
         rep["target"], rep["model"] = "openclaw-a2a", "openclaw"
         for r in rep["runs"]:
             r.update({"outcome": "gave_up", "steps": 0, "passed": False, "final_source": "status_message_placeholder", "no_trace": True})
+        # a second answered repeat per episode: cells with only empty replies are no data and would not render (card 1215)
+        rep["runs"] += [dict(r, repeat=2, outcome="solved", passed=True, final_source="artifacts", no_trace=False, steps=2) for r in rep["runs"]]
         page = history.render([lrun("20261202-010000-a2a-claw", 10, None, None, agents=[rep])])
         self.assertIn("no reply text (agent completed empty)", page)
         self.assertIn("no trace", page)

@@ -126,14 +126,22 @@ def agent_record(fe, a2a_cells):
         es = fe["cells"].get(c)
         if not es:
             continue
-        b, l = lad.pick_best(es), lad.pick_latest(es)
+        us = lad.usable(es)
+        if not us:   # only runs without any reply text: shown as no data, not scored (card 1215)
+            l = lad.pick_latest(es)
+            grid.append({"agent": c[1], "ep": c[2], "nodata": True, "passed": None, "n": l["n"], "loop": None, "mode": outcome_text(l["outcomes"]),
+                         "when": l["when"][:10], "dir": l["run"]["dir"], "hash": l["hash"], "partial": False, "empty": l["empty"], "no_trace": l["no_trace"],
+                         "latest": None, "links": transcript_links(l, c[1], c[2])})
+            continue
+        b, l = lad.pick_best(us), lad.pick_latest(us)
         per_agent.setdefault(c[1], []).append(b["value"])
         grid.append({"agent": c[1], "ep": c[2], "passed": b["passed"], "n": b["n"], "loop": round(100 * b["loop"]), "mode": outcome_text(b["outcomes"]),
                      "when": b["when"][:10], "dir": b["run"]["dir"], "hash": b["hash"], "partial": b["partial"], "empty": b["empty"], "no_trace": b["no_trace"],
                      "latest": None if l is b else {"passed": l["passed"], "n": l["n"], "when": l["when"][:10]},
                      "links": transcript_links(b, c[1], c[2])})
     return {"best": num(sc["best"]), "latest": num(sc["latest"]), "n": sc["n"], "N": sc["N"], "complete": sc["complete"],
-            "partial": any(g["partial"] for g in grid), "empty": sum(g["empty"] for g in grid),
+            "partial": any(g["partial"] for g in grid), "empty": sum(g["empty"] for g in grid if not g.get("nodata")),
+            "nodata": sum(1 for g in grid if g.get("nodata")),
             "by_agent": {a: num(100 * sum(v) / len(v)) for a, v in per_agent.items()},
             "grid": grid}
 
@@ -256,7 +264,7 @@ def production_model(rel, recs):
 
 
 def small_agent_sample(a):
-    return a["partial"] or any(g["n"] < SMALL_REPS for g in a["grid"])
+    return a["partial"] or any(g["n"] < SMALL_REPS for g in a["grid"] if not g.get("nodata"))
 
 
 def speed_clause(r, base):
@@ -288,6 +296,8 @@ def agent_clause(r, base, flags):
         notes.append("small sample")
     if not a["complete"]:
         notes.append(f"{a['n']} of {a['N']} cells")
+    if a.get("nodata"):
+        notes.append(f"{a['nodata']} cell{'s' if a['nodata'] > 1 else ''} without reply text, not scored")
     if base is None or not base["agents"]:
         text = f"agents {a['best']:.0f}%"
     else:

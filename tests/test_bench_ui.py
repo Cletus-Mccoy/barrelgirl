@@ -237,10 +237,35 @@ class Ladder(unittest.TestCase):
         rep["target"], rep["model"] = "openclaw-a2a", "openclaw"
         for r in rep["runs"]:
             r.update({"outcome": "gave_up", "steps": 0, "passed": False, "final_source": "status_message_placeholder", "no_trace": True})
+        # a second repeat of every episode answered: the cells carry data, and the empty repeats count as not passed
+        rep["runs"] += [dict(r, repeat=2, outcome="solved", passed=True, final_source="artifacts", no_trace=False, steps=2) for r in rep["runs"]]
         page = history.render([lrun("20261202-010000-a2a-claw", 10, None, None, agents=[rep])])
-        cell = atlas_data(page)["modes"]["std"]["ents"][0]["agents"]["grid"][0]
-        self.assertEqual((cell["passed"], cell["empty"], cell["no_trace"]), (0, 1, 1))   # still counts as not passed
+        ag = atlas_data(page)["modes"]["std"]["ents"][0]["agents"]
+        cell = [g for g in ag["grid"] if g["ep"] == "empty_search"][0]
+        self.assertEqual((cell["passed"], cell["n"], cell["empty"], cell["no_trace"]), (1, 2, 1, 1))
         self.assertIn("no reply text (agent completed empty)", page)
+
+    def test_cells_with_only_empty_replies_are_no_data_not_fails(self):
+        # every episode of the run came back without reply text (OpenClaw with block streaming on, card 1215): the channel failed,
+        # so the cells carry no data and are not scored; a later run with answers is the only one that counts.
+        empty = a2a_full("openclaw", passed=False)
+        empty["target"], empty["model"] = "openclaw-a2a", "openclaw"
+        for r in empty["runs"]:
+            r.update({"outcome": "gave_up", "steps": 0, "passed": False, "final_source": "status_message_placeholder", "no_trace": True})
+        page = history.render([lrun("20261202-010000-a2a-claw", 10, None, None, agents=[empty])])
+        self.assertEqual(atlas_data(page)["modes"]["std"]["ents"], [])   # nothing scored, so no atlas entity yet
+        good = a2a_full("openclaw", passed=True)
+        good["target"], good["model"] = "openclaw-a2a", "openclaw"
+        for r in good["runs"]:
+            r.update({"outcome": "solved", "steps": 2, "final_source": "artifacts"})
+        page = history.render([lrun("20261202-010000-a2a-claw", 10, None, None, agents=[empty]), lrun("20261203-010000-a2a-claw", 20, None, None, agents=[good])])
+        ag = atlas_data(page)["modes"]["std"]["ents"][0]["agents"]
+        self.assertEqual((ag["best"], ag["nodata"]), (100.0, 0))   # the empty run neither lowers the score nor shows as a fail
+        mixed = history.render([lrun("20261202-010000-a2a-claw", 10, None, None, agents=[empty]), lrun("20261203-010000-a2a-hermes", 20, None, None, agents=[a2a_full("hermes")])])
+        ag = atlas_data(mixed)["modes"]["std"]["ents"][0]["agents"]
+        self.assertEqual(ag["nodata"], 3)
+        self.assertTrue(all(g["nodata"] for g in ag["grid"] if g["agent"] == "openclaw"))
+        self.assertEqual(ag["best"], 100.0)
 
 
 # ---- Bench Atlas: the five numbers, comparability, production data, sentences, differences only ---------

@@ -138,9 +138,13 @@ def entities(models):
             for ep, rs in by_ep.items():
                 n = len(rs)
                 p, lp = sum(1 for r in rs if r["passed"]) / n, sum(1 for r in rs if r["looped"]) / n
+                empties = sum(1 for r in rs if is_empty_run(st["run"], st["stem"], r))
                 e["cells"].setdefault(("a2a", agent, ep), []).append({
                     "epoch": st["epoch"], "when": st["when"], "value": p * (1 - lp), "pass": p, "loop": lp, "n": n, "run": st["run"],
-                    "bad_args": bad_args_mean(rs), "no_trace": sum(1 for r in rs if r.get("no_trace")), "empty": sum(1 for r in rs if is_empty_run(st["run"], st["stem"], r)),
+                    "bad_args": bad_args_mean(rs), "no_trace": sum(1 for r in rs if r.get("no_trace")), "empty": empties,
+                    # every episode completed without reply text: the channel failed, not the model (card 1215); such a run is
+                    # no data for the cell and never a fail. A run with some empty episodes still counts them as not passed.
+                    "nodata": empties == n,
                     "seconds": sum(r.get("seconds", 0) for r in rs) / n, "hash": stack_hash(st["run"]),
                     "passed": sum(1 for r in rs if r["passed"]), "outcomes": dict(Counter(r.get("outcome") or "?" for r in rs)),
                     "stem": st["stem"], "repeats": sorted(r.get("repeat", 1) for r in rs),
@@ -181,6 +185,11 @@ def universe(ents):
     return [("a2a", a, ep) for a in agents for ep in eps] + [("ladder", t) for t in sorted(rungs)] + [("ladder2", t) for t in sorted(rungs2)]
 
 
+def usable(entries):
+    """The entries of a cell that carry data: runs where every episode came back without reply text are left out."""
+    return [x for x in entries if not x.get("nodata")]
+
+
 def pick_best(entries):
     return max(entries, key=lambda x: (x["value"], x["epoch"]))
 
@@ -190,11 +199,11 @@ def pick_latest(entries):
 
 
 def score(ent, cells):
-    present = [c for c in cells if c in ent["cells"]]
+    present = [c for c in cells if usable(ent["cells"].get(c, []))]
     if not present:
         return None
-    best = [pick_best(ent["cells"][c]) for c in present]
-    lat = [pick_latest(ent["cells"][c]) for c in present]
+    best = [pick_best(usable(ent["cells"][c])) for c in present]
+    lat = [pick_latest(usable(ent["cells"][c])) for c in present]
     return {"best": 100 * sum(x["value"] for x in best) / len(best), "latest": 100 * sum(x["value"] for x in lat) / len(lat),
             "n": len(present), "N": len(cells), "best_dates": (min(x["when"] for x in best)[:10], max(x["when"] for x in best)[:10]),
             "latest_when": max(x["when"] for x in lat)[:10], "complete": len(present) == len(cells)}
