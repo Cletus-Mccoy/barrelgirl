@@ -465,6 +465,9 @@ class ShortNameTests(unittest.TestCase):
         recs = [{"title": "Qwen4-35B-A3B-NVFP4"}, {"title": "Qwen4-35B-A3B-FP8"}, {"title": "GLM-4.7-Flash"}]
         atlas.short_names(recs)
         self.assertEqual([r["short"] for r in recs], ["Qwen4 35B-A3B NVFP4", "Qwen4 35B-A3B FP8", "GLM 4.7 Flash"])
+        recs = [{"title": "qwen3.8-flash-next:iq4xs", "kind": "ollama"}, {"title": "ollama/qwen3.8-flash-next:iq4xs", "kind": "ollama"}]
+        atlas.short_names(recs)   # one model under two titles (speed and ladder): same quantization, so no quant in the name
+        self.assertEqual([r["short"] for r in recs], ["qwen3.8 flash next · Ollama"] * 2)
 
     def test_ready_clause(self):
         import bench_atlas as atlas

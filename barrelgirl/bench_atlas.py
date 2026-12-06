@@ -482,8 +482,8 @@ def short_names(recs):
     seen = {}
     for r in recs:
         seen.setdefault(r["short"], []).append(r)
-    for same in seen.values():
-        if len(same) > 1:
+    for same in seen.values():   # only when the quantization is what tells them apart: one model under two titles keeps the short name
+        if len({short_name(r["title"], keep_quant=True) for r in same}) > 1:
             for r in same:
                 r["short"] = short_name(r["title"], keep_quant=True)
     for r in recs:   # another engine is named on the label: an Ollama build or a hosted reference is not the vLLM one (card 14, 18)
