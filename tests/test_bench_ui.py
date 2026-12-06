@@ -458,6 +458,9 @@ class ShortNameTests(unittest.TestCase):
         self.assertEqual(atlas.short_name("hermes3:8b"), "hermes3 8B")
         self.assertEqual(atlas.short_name("qwen3-8b-64k:latest"), "qwen3 8B 64k")   # Ollama default tag dropped
         self.assertEqual(atlas.short_name("ollama/qwen3:8b"), "qwen3 8B")
+        self.assertEqual(atlas.short_name("qwen3.8-flash-next:iq4xs"), "qwen3.8 flash next")   # GGUF quant tag dropped
+        self.assertEqual(atlas.short_name("llama3:8b-instruct-q4_K_M"), "llama3 8B")
+        self.assertEqual(atlas.short_name("Qwen3-Next-80B-A3B-Instruct"), "Qwen3 Next 80B-A3B")   # words like Next and sizes untouched
         self.assertEqual(atlas.short_name("Inkling-2-Mini · medium"), "Inkling 2 Mini · medium")
         recs = [{"title": "Qwen4-35B-A3B-NVFP4"}, {"title": "Qwen4-35B-A3B-FP8"}, {"title": "GLM-4.7-Flash"}]
         atlas.short_names(recs)

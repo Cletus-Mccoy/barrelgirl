@@ -444,6 +444,8 @@ def entity_record(e, idx, std, include_nc, cells, rel):
 
 
 QUANT = {"nvfp4", "fp8", "fp16", "bf16", "int4", "int8", "awq", "gptq", "mxfp4", "gguf"}
+# GGUF quantization types as Ollama tags carry them (qwen3.8-flash-next:iq4xs, model:q4_k_m, :ud-iq4_xs): a quantization, not a name part
+GGUF_QUANT = re.compile(r"(ud_?)?(i?q\d(_?[a-z0-9]+)*|f16|f32)")
 NOISE = {"instruct", "it", "chat", "hf"}
 
 
@@ -459,8 +461,9 @@ def short_name(title, keep_quant=False):
     words = [w for w in base.split("-") if w]
     if words and words[0].lower() == "nvidia" and len(words) > 1:
         words = words[1:]
-    quant = [w for w in words if w.lower() in QUANT]
-    words = [w for w in words if w.lower() not in NOISE and w.lower() not in QUANT] + (quant if keep_quant else [])
+    isq = lambda w: w.lower() in QUANT or bool(GGUF_QUANT.fullmatch(w.lower()))
+    quant = [w for w in words if isq(w)]
+    words = [w for w in words if w.lower() not in NOISE and not isq(w)] + (quant if keep_quant else [])
     words = [w.upper() if re.fullmatch(r"\d+(\.\d+)?b", w) else w for w in words]
     out = ""
     for i, w in enumerate(words):
