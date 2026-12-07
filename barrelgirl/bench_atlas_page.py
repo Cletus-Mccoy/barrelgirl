@@ -331,16 +331,27 @@ function scatter(ents){
   var placed=[],crowd=function(i){return discs.filter(function(d){return Math.hypot(d.x-discs[i].x,d.y-discs[i].y)<120}).length};
   pts.map(function(r,i){return i}).sort(function(a,b){return crowd(b)-crowd(a)}).forEach(function(i){
     var r=pts[i],c=discs[i],lab=nm(r),lw=lab.length*7.9+14,lh=21,best=null;
-    var dirs=[[0,-1],[0,1],[1,0],[-1,0],[.8,-.7],[-.8,-.7],[.8,.7],[-.8,.7]];
-    [c.r+4,c.r+26,c.r+52].forEach(function(dist,step){dirs.forEach(function(d){
-      var ax=c.x+d[0]*dist,ay=c.y+d[1]*dist,anchor=d[0]>.3?'start':d[0]<-.3?'end':'middle';
-      var x0=anchor==='middle'?ax-lw/2:anchor==='start'?ax:ax-lw,y0=(d[1]<-.3?ay-lh:d[1]>.3?ay:ay-lh/2),bx=[x0,y0,x0+lw,y0+lh];
-      var cost=step*40;   // nearer is better
+    // candidates: beside the dot (right, left) sliding up or down a little, then above or below sliding sideways;
+    // cost grows with every pixel away from the dot, so a label only moves off when it must
+    var cands=[];
+    [4,18,36,60].forEach(function(gap){
+      [0,-12,12,-24,24,-38,38].forEach(function(dy){
+        var y0=c.y-lh/2+dy;cands.push([c.x+c.r+gap,y0,gap*2+Math.abs(dy)*1.2]);cands.push([c.x-c.r-gap-lw,y0,gap*2+Math.abs(dy)*1.2+3]);
+      });
+      [0,-lw/3,lw/3,-lw/2,lw/2].forEach(function(dx){
+        var x0=c.x-lw/2+dx;cands.push([x0,c.y-c.r-gap-lh,gap*2+Math.abs(dx)*.5+10]);cands.push([x0,c.y+c.r+gap,gap*2+Math.abs(dx)*.5+12]);
+      });
+    });
+    function segHits(o,x1,y1,x2,y2){var dx=x2-x1,dy=y2-y1,t=Math.max(0,Math.min(1,((o.x-x1)*dx+(o.y-y1)*dy)/((dx*dx+dy*dy)||1)));return Math.hypot(x1+t*dx-o.x,y1+t*dy-o.y)<o.r-2}
+    cands.forEach(function(cd){
+      var bx=[cd[0],cd[1],cd[0]+lw,cd[1]+lh],cost=cd[2];
       if(bx[0]<L||bx[2]>W-2||bx[1]<2||bx[3]>H-B)cost+=10000;
-      discs.forEach(function(o){var nx=Math.max(bx[0],Math.min(o.x,bx[2])),ny=Math.max(bx[1],Math.min(o.y,bx[3]));var dd=Math.hypot(nx-o.x,ny-o.y);if(dd<o.r)cost+=(o.r-dd)*30})
+      var nx=Math.max(bx[0],Math.min(c.x,bx[2])),ny=Math.max(bx[1],Math.min(c.y,bx[3]));
+      discs.forEach(function(o,j){var px=Math.max(bx[0],Math.min(o.x,bx[2])),py=Math.max(bx[1],Math.min(o.y,bx[3]));var dd=Math.hypot(px-o.x,py-o.y);if(dd<o.r)cost+=(o.r-dd)*30;
+        if(j!==i&&segHits(o,c.x,c.y,nx,ny))cost+=400});   // the connector must not run through another dot
       placed.forEach(function(q){var ox=Math.max(0,Math.min(bx[2],q[2])-Math.max(bx[0],q[0])),oy=Math.max(0,Math.min(bx[3],q[3])-Math.max(bx[1],q[1]));cost+=ox*oy*4});
-      if(!best||cost<best.cost)best={cost:cost,bx:bx,anchor:anchor,ax:ax,ay:ay,far:step>0};
-    })});
+      if(!best||cost<best.cost)best={cost:cost,bx:bx};
+    });
     placed.push(best.bx);var bx=best.bx,lg=S('g',{class:'lb',style:'cursor:pointer'});
     // connector in the model's colour from the edge of its ring to the nearest point of the label
     var nx=Math.max(bx[0],Math.min(c.x,bx[2])),ny=Math.max(bx[1],Math.min(c.y,bx[3])),dd=Math.hypot(nx-c.x,ny-c.y),rr=c.r-1;
