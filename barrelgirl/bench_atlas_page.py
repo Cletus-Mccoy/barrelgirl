@@ -89,6 +89,11 @@ tr:last-child td{border-bottom:0}
 .legend span{display:inline-flex;gap:6px;align-items:center}
 svg text{font-family:var(--sans);fill:var(--mute);font-size:11px}
 svg.verdict text{font-size:14px}
+svg.verdict{display:block;max-height:calc(100vh - 310px);min-height:340px;margin:0 auto}
+.says{display:grid;gap:12px;max-height:calc(100vh - 250px);min-height:400px;overflow-y:auto;padding-right:6px;align-content:start}
+svg.verdict g.pt,svg.verdict g.lb{transition:opacity .12s}
+svg.verdict.on g.pt:not(.hl),svg.verdict.on g.lb:not(.hl){opacity:.18}
+svg.verdict g.lb.hl rect{stroke-width:3}
 .heat{display:grid;grid-template-columns:110px repeat(3,minmax(0,1fr));gap:8px;align-items:stretch}
 .heat .h{font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:var(--mute);text-align:center;align-self:end;font-weight:600}
 .heat .r{align-self:center;font-weight:600}
@@ -309,6 +314,10 @@ function scatter(ents){
   // draw the big dots first so small ones stay on top
   var order=pts.map(function(r,i){return i}).sort(function(a,b){return dotR(pts[b])-dotR(pts[a])});
   var layer=S('g'),labels=S('g');svg.appendChild(layer);svg.appendChild(labels);
+  // a dot and its label belong together: hovering either lights both and fades the rest
+  var dotG=[],labG=[];
+  function link(el,i){el.addEventListener('mouseenter',function(){svg.classList.add('on');[dotG[i],labG[i]].forEach(function(e){e&&e.classList.add('hl')})});
+    el.addEventListener('mouseleave',function(){svg.classList.remove('on');[dotG[i],labG[i]].forEach(function(e){e&&e.classList.remove('hl')})})}
   order.forEach(function(i){
     var r=pts[i],cx=discs[i].x,cy=discs[i].y,rd=dotR(r),ring=r.prod?(r.prod.tone==='good'?'var(--good)':'var(--warn)'):'var(--mute)';
     var size=(r.weights?'weights '+f1(r.weights.gb)+' GB':'weights unknown')+(r.params?', '+r.params.total+'B parameters'+(r.params.active?' ('+r.params.active+'B active)':''):'');
@@ -316,12 +325,12 @@ function scatter(ents){
       S('circle',{cx:cx,cy:cy,r:rd+5,fill:'none',stroke:ring,'stroke-width':2.5,'stroke-dasharray':r.prod?null:'3 3'}),
       r.ready?S('circle',{cx:cx,cy:cy,r:rd,fill:col(r),'fill-opacity':r.ready.partial?.45:.92,stroke:r.ready.provisional?'var(--ink)':'none','stroke-width':r.ready.provisional?1.5:0,'stroke-dasharray':r.ready.provisional?'2 2':null}):S('circle',{cx:cx,cy:cy,r:rd-1.5,fill:'var(--panel)',stroke:col(r),'stroke-width':3}));
     var yl=r.ready?r.ready.latest:r.agents.latest;if(yl!=null&&Math.abs(yl-yv(r))>=1){g.appendChild(S('line',{x1:cx,x2:cx,y1:cy,y2:Y(yl),stroke:'var(--mute)','stroke-dasharray':'3 3'}));g.appendChild(S('circle',{cx:cx,cy:Y(yl),r:4,fill:'var(--panel)',stroke:col(r),'stroke-width':2}))}
-    g.addEventListener('click',function(){location.hash='m-'+r.id});layer.appendChild(g);
+    g.setAttribute('class','pt');g.addEventListener('click',function(){location.hash='m-'+r.id});link(g,i);layer.appendChild(g);dotG[i]=g;
   });
   // labels: crowded points first, each takes the free spot that overlaps the least with dots, labels and the plot edge
   var placed=[],crowd=function(i){return discs.filter(function(d){return Math.hypot(d.x-discs[i].x,d.y-discs[i].y)<120}).length};
   pts.map(function(r,i){return i}).sort(function(a,b){return crowd(b)-crowd(a)}).forEach(function(i){
-    var r=pts[i],c=discs[i],lab=nm(r),lw=lab.length*7.9+6,lh=16,best=null;
+    var r=pts[i],c=discs[i],lab=nm(r),lw=lab.length*7.9+14,lh=21,best=null;
     var dirs=[[0,-1],[0,1],[1,0],[-1,0],[.8,-.7],[-.8,-.7],[.8,.7],[-.8,.7]];
     [c.r+4,c.r+26,c.r+52].forEach(function(dist,step){dirs.forEach(function(d){
       var ax=c.x+d[0]*dist,ay=c.y+d[1]*dist,anchor=d[0]>.3?'start':d[0]<-.3?'end':'middle';
@@ -332,9 +341,13 @@ function scatter(ents){
       placed.forEach(function(q){var ox=Math.max(0,Math.min(bx[2],q[2])-Math.max(bx[0],q[0])),oy=Math.max(0,Math.min(bx[3],q[3])-Math.max(bx[1],q[1]));cost+=ox*oy*4});
       if(!best||cost<best.cost)best={cost:cost,bx:bx,anchor:anchor,ax:ax,ay:ay,far:step>0};
     })});
-    placed.push(best.bx);var ty=best.bx[1]+lh-3;
-    if(best.far)labels.appendChild(S('line',{x1:c.x,y1:c.y,x2:Math.max(best.bx[0],Math.min(c.x,best.bx[2])),y2:Math.max(best.bx[1],Math.min(c.y,best.bx[3])),stroke:'var(--mute)','stroke-width':1}));
-    labels.appendChild(S('text',{x:best.anchor==='middle'?(best.bx[0]+best.bx[2])/2:best.anchor==='start'?best.bx[0]:best.bx[2],y:ty,'text-anchor':best.anchor,style:'fill:var(--ink);font-weight:600;paint-order:stroke;stroke:var(--panel);stroke-width:3px',text:lab}));
+    placed.push(best.bx);var bx=best.bx,lg=S('g',{class:'lb',style:'cursor:pointer'});
+    // connector in the model's colour from the edge of its ring to the nearest point of the label
+    var nx=Math.max(bx[0],Math.min(c.x,bx[2])),ny=Math.max(bx[1],Math.min(c.y,bx[3])),dd=Math.hypot(nx-c.x,ny-c.y),rr=c.r-1;
+    if(dd>rr+3)lg.appendChild(S('line',{x1:c.x+(nx-c.x)*rr/dd,y1:c.y+(ny-c.y)*rr/dd,x2:nx,y2:ny,stroke:col(r),'stroke-width':2}));
+    lg.appendChild(S('rect',{x:bx[0],y:bx[1],width:bx[2]-bx[0],height:lh,rx:5,fill:'var(--panel)',stroke:col(r),'stroke-width':2}));
+    lg.appendChild(S('text',{x:(bx[0]+bx[2])/2,y:bx[1]+lh-6,'text-anchor':'middle',style:'fill:var(--ink);font-weight:600',text:lab}));
+    lg.addEventListener('click',function(){location.hash='m-'+r.id});link(lg,i);labels.appendChild(lg);labG[i]=lg;
   });
   return svg;
 }
@@ -367,7 +380,7 @@ function lineChart(vals,labels,color,max,unit){
 function renderVerdict(){
   var v=$('#v-verdict');v.textContent='';var ents=M().ents;
   add(v,[E('h1',{text:'Which model should serve production?'}),E('p',{class:'lead',text:'Speed against agent readiness (agent score times the weakest context rung), with production reliability as the ring around each dot. Open any number for the runs behind it.'}),ncBar()]);
-  var sc=E('div'),says=E('div',{style:'display:grid;gap:12px'});
+  var sc=E('div'),says=E('div',{class:'says'});
   sc.appendChild(scatter(ents));
   sc.appendChild(chartLegend());
   var base=M().production;
