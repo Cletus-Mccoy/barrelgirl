@@ -53,11 +53,15 @@ The switcheroo (`switcheroo.py` HTTP API without docker access, `switcheroo_exec
 `switcheroo_page.py` the page) serves a stored recipe for a fixed time and brings production back on its own, within a site
 policy (`swap_policy.py`).
 
-The host helpers (`recipe_swap.py`, `vbench2.py`, `ladder.py`, `ladder2.py`, `stamp.py`, `waitrun.sh`, `stack_gateway.py`) run next to
-the engine and find it through flags, else these variables, else discovery of a compose layout (`<root>/services/vllm`):
+The host helpers (`recipe_swap.py`, `vbench2.py`, `ladder.py`, `ladder2.py`, `stamp.py`, `waitrun.sh`, `stack_gateway.py`) find the
+engine through flags, else these variables, else defaults (for vLLM, discovery of a compose layout `<root>/services/vllm`).
+A plain Ollama install needs nothing: `--engine-kind ollama` (or `BENCH_ENGINE_KIND=ollama`) talks to `127.0.0.1:11434`.
 
 | variable | meaning | default |
 |---|---|---|
+| `BENCH_ENGINE_KIND` | `vllm`, `ollama` or `api` when no `--engine-kind` is given | `vllm` |
+| `BENCH_VLLM_URL` | the vLLM engine when no `--base` is given | `http://127.0.0.1:8000` |
+| `BENCH_OLLAMA_URL` | the Ollama server for the suites, `stamp.py` (HTTP API, `docker exec` as fallback) and `weights.py` | `http://127.0.0.1:11434` |
 | `BENCH_VLLM_SERVICE_DIR` | the engine's compose directory (serve.sh, secrets/) | first `/opt/docker/*/services/vllm` |
 | `BENCH_VLLM_KEY_FILE` | the engine api key file | `<service dir>/secrets/api_key` |
 | `BENCH_RECIPES_DIR` | serving recipes of the site | `/usr/local/share/llm-bench-recipes` |

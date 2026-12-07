@@ -19,17 +19,44 @@ def digest(obj):
     return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()[:12]
 
 
+def _get_json(url):
+    import urllib.request
+    with urllib.request.urlopen(url, timeout=15) as f:
+        return json.loads(f.read())
+
+
+def _post_json(url, body):
+    import urllib.request
+    req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as f:
+        return json.loads(f.read())
+
+
 def engine_args(kind="vllm", container="", model=""):
     """The live engine half: for vllm the container's arguments; for ollama (card 14) the server version and the model's parameters
     as `ollama show --parameters` prints them (num_ctx and the sampling defaults), rendered as pseudo arguments."""
     if kind == "api":   # a hosted model through the gateway (card 16): nothing to inspect on an engine host
         return "api", ["api", "--model=" + model]
     if kind == "ollama":
-        name = container or "ollama"
-        ver = subprocess.check_output(["docker", "exec", name, "ollama", "--version"], text=True).strip().split()[-1]
+        # the server's HTTP API first (works for a native install, a remote server or a container alike), docker exec as the fallback;
+        # both give the same version string and the same parameter lines, so the stack hash does not depend on the route
+        name, ver, params = container or "ollama", None, ""
+        if not container:
+            try:
+                base = br.engine_url("ollama")
+                ver = _get_json(base + "/api/version")["version"]
+                if model:
+                    params = _post_json(base + "/api/show", {"model": model}).get("parameters") or ""
+                name = base
+            except Exception:
+                ver = None
+        if ver is None:
+            ver = subprocess.check_output(["docker", "exec", name, "ollama", "--version"], text=True).strip().split()[-1]
+            if model:
+                params = subprocess.check_output(["docker", "exec", name, "ollama", "show", model, "--parameters"], text=True)
         args = ["ollama", "--version=" + ver, "--model=" + model]
         if model:
-            for line in subprocess.check_output(["docker", "exec", name, "ollama", "show", model, "--parameters"], text=True).splitlines():
+            for line in params.splitlines():
                 parts = line.split(None, 1)
                 if len(parts) == 2 and parts[0] in ("num_ctx", "temperature", "top_p", "top_k", "repeat_penalty", "num_batch"):
                     args.append("--%s=%s" % (parts[0], parts[1].strip()))
@@ -67,7 +94,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("src_label"); ap.add_argument("dest")
     ap.add_argument("--gw-json", default=br.stack_gw_json()); ap.add_argument("--results", default=br.results_dir())
-    ap.add_argument("--engine-kind", default="vllm", choices=["vllm", "ollama", "api"]); ap.add_argument("--container", default="", help="engine container name (default: the vllm one)")
+    ap.add_argument("--engine-kind", default=br.engine_kind(), choices=["vllm", "ollama", "api"]); ap.add_argument("--container", default="", help="engine container name (default: the vllm one; ollama: the HTTP API at BENCH_OLLAMA_URL, else docker exec into ollama)")
     ap.add_argument("--model", default="", help="ollama: the model whose parameters go into the stack")
     a = ap.parse_args()
     os.makedirs(a.dest, exist_ok=True)

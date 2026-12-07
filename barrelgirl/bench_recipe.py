@@ -45,6 +45,21 @@ def read_key(path=""):
         raise SystemExit("no engine api key at %s: set BENCH_VLLM_KEY_FILE or pass --key-file" % path)
 
 
+def engine_kind(default="vllm"):
+    """vllm, ollama or api: BENCH_ENGINE_KIND, else DEFAULT (the --engine-kind flag still wins)."""
+    return os.environ.get("BENCH_ENGINE_KIND") or default
+
+
+def engine_url(kind="vllm"):
+    """Base URL of the engine the suites talk to when no --base is given: vllm BENCH_VLLM_URL (127.0.0.1:8000),
+    ollama BENCH_OLLAMA_URL (127.0.0.1:11434, Ollama's own default), api BENCH_GATEWAY_URL (the gateway, required)."""
+    if kind == "ollama":
+        return (os.environ.get("BENCH_OLLAMA_URL") or "http://127.0.0.1:11434").rstrip("/")
+    if kind == "api":
+        return (os.environ.get("BENCH_GATEWAY_URL") or "").rstrip("/")
+    return (os.environ.get("BENCH_VLLM_URL") or "http://127.0.0.1:8000").rstrip("/")
+
+
 def recipes_dir():
     return os.environ.get("BENCH_RECIPES_DIR") or "/usr/local/share/llm-bench-recipes"
 

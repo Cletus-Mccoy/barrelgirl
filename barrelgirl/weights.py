@@ -3,7 +3,7 @@
 
 Writes RESULTS_DIR/weights.json: {model key: {"gb": weight files in GB, "src": where the number comes from}} for every model the
 results know. A model named by a Hugging Face repo id (org/name) gets the summed size of its .safetensors files from the Hub API,
-which is what the engine loads; an Ollama model gets the size Ollama reports for it (--ollama, the server's base URL). Hosted API
+which is what the engine loads; an Ollama model gets the size Ollama reports for it (--ollama, the server's base URL, default BENCH_OLLAMA_URL). Hosted API
 models have no weights here and are left out. Known entries are kept unless --refresh. No keys are needed or sent.
 """
 import argparse, json, os, sys, urllib.request
@@ -40,7 +40,7 @@ def ollama_sizes(base):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("results"); ap.add_argument("--ollama", default=""); ap.add_argument("--refresh", action="store_true")
+    ap.add_argument("results"); ap.add_argument("--ollama", default=os.environ.get("BENCH_OLLAMA_URL", ""), help="Ollama base URL (default BENCH_OLLAMA_URL)"); ap.add_argument("--refresh", action="store_true")
     a = ap.parse_args(argv)
     root = Path(a.results); out = root / "weights.json"
     known = {} if a.refresh or not out.exists() else json.loads(out.read_text())

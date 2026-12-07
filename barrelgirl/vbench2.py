@@ -17,16 +17,18 @@ import bench_recipe as br  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("label"); ap.add_argument("out"); ap.add_argument("--model", required=True)
-ap.add_argument("--thinking", default="default", choices=["default", "off"]); ap.add_argument("--base", default="http://127.0.0.1:8000")
+ap.add_argument("--thinking", default="default", choices=["default", "off"]); ap.add_argument("--base", default="", help="engine base URL (default by --engine-kind: BENCH_VLLM_URL, BENCH_OLLAMA_URL or BENCH_GATEWAY_URL)")
 ap.add_argument("--max-ctx", type=int, default=130000, help="skip rows whose prompt would not fit")
 ap.add_argument("--rows", default="1k,16k,80k,120k,c8-1k,c8-16k", help="comma list of rows to run")
 ap.add_argument("--key-file", default="", help="engine api key file (default: BENCH_VLLM_KEY_FILE or the engine's secrets file)")
-ap.add_argument("--engine-kind", default="vllm", choices=["vllm", "ollama", "api"],
+ap.add_argument("--engine-kind", default=br.engine_kind(), choices=["vllm", "ollama", "api"],
                 help="ollama: OpenAI-compatible endpoint without /metrics or /tokenize (card 14); busy and contamination checks are unavailable, "
                      "prompt sizes are measured with a one-token completion, min_tokens is not honoured; "
                      "api: a hosted model through the gateway (card 16), --base is the gateway and --key-file its key, the same limits as ollama, "
                      "and the gateway response cache is bypassed on every request")
 a = ap.parse_args()
+a.base = (a.base or br.engine_url(a.engine_kind)).rstrip("/")
+if not a.base: ap.error("--base is required for --engine-kind api (or set BENCH_GATEWAY_URL)")
 OLLAMA = a.engine_kind == "ollama"
 API = a.engine_kind == "api"
 NOMETRICS = OLLAMA or API   # no /metrics and no /tokenize: served equals sent, sizes from a one-token completion

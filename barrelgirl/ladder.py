@@ -23,7 +23,7 @@ def parse(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("label"); ap.add_argument("out"); ap.add_argument("--model", required=True, help="served name used in the requests (the gateway alias)")
     ap.add_argument("--real-model", default="", help="real (primary served) model name for the result file; --model is the request alias")
-    ap.add_argument("--base", default="http://127.0.0.1:8000")
+    ap.add_argument("--base", default="", help="engine base URL (default by --engine-kind: BENCH_VLLM_URL or BENCH_GATEWAY_URL)")
     ap.add_argument("--rungs", default="8000,20000,40000,60000,80000,100000,130000")
     ap.add_argument("--reps", type=int, default=5); ap.add_argument("--max-ctx", type=int, default=262144)
     ap.add_argument("--max-turns", type=int, default=6); ap.add_argument("--turn-max-tokens", type=int, default=8192)
@@ -31,6 +31,7 @@ def parse(argv=None):
     ap.add_argument("--engine-kind", default="vllm", choices=["vllm", "api"], help="api: a hosted model through the gateway (card 16): no /metrics, "
                     "served equals sent, the gateway response cache is bypassed")
     a = ap.parse_args(argv)
+    a.base = (a.base or br.engine_url(a.engine_kind)).rstrip("/")
     H = {"Authorization": "Bearer " + br.read_key(a.key_file), "Content-Type": "application/json"}
     return a
 
