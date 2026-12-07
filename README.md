@@ -9,9 +9,10 @@ engine and shows it on one static page:
 - **agents**: scripted A2A episodes against real agent frameworks (control, empty search, blocked tool), pass rate per agent and episode, loop detection (`a2a_episodes.py`, `agent_episodes.py`, `a2a_discovery.py`);
 - **context ladders**: one correct tool call after a schema lookup at rungs up to 130k tokens (`ladder.py`), and a scripted multi-step session with injected errors (`ladder2.py`);
 - **production reliability**: failed and runaway percent per model from a LiteLLM usage database, with engine-down slots and benchmark windows left out (`usage_export.py`);
+- **engines**: a local vLLM engine, a local Ollama server or a hosted model behind the gateway (`--engine-kind vllm|ollama|api` on `vbench2.py`, `ladder2.py`, `stamp.py`; `ladder.py` takes `vllm|api`). Ollama and hosted runs have no `/metrics`, so the busy check is skipped;
 - **stack snapshots**: every run carries the effective gateway sampling, the engine's chat template defaults and the agent images (`stack_gateway.py`, `stamp.py`), so results from different stacks are never compared silently.
 
-`history.py` reads the result folders and writes `index.html`: a verdict page (speed against agent quality, one dot per model, production reliability as the ring), a compare view, one screen per model and an evidence drawer behind every number.
+`history.py` reads the result folders and writes `index.html`: a verdict page, a compare view, one screen per model and an evidence drawer behind every number. The verdict chart plots speed against agent readiness (agent score times the weakest context rung), one dot per model sized by its weights in GB (`weights.json`), production reliability as the ring, and pills to show or hide local vLLM, local Ollama and hosted models.
 
 ## Running it
 
@@ -24,6 +25,8 @@ results/
     stack.json                  # gateway sampling, engine defaults, agent images, stack_hash
     *.json, transcripts/        # the suite's own files
   reliability.json              # optional, from usage_export.py
+  weights.json                  # optional, from weights.py: model size in GB for the chart
+  bench.sqlite                  # result tables (rebuilt on every render) and the recipe store (kept)
   index.html                    # rendered by history.py
 ```
 
@@ -34,12 +37,21 @@ python3 barrelgirl/a2a_episodes.py --help                   # agent episodes ove
 python3 barrelgirl/ladder.py --help                         # context ladder v1
 python3 barrelgirl/ladder2.py --fixture-only ...            # ladder v2 against the canned fixture (no engine)
 python3 barrelgirl/usage_export.py config.json results/reliability.json
+python3 barrelgirl/weights.py results/ --ollama http://HOST:11434   # model sizes: Hub safetensors, Ollama tags
+python3 barrelgirl/recipes.py list                          # the recipe store in bench.sqlite (import, add, show, docker-run, ...)
+python3 barrelgirl/coverage.py results/                     # model x agent x episode coverage of the newest runs
+python3 barrelgirl/search_ranking.py --help                 # gateway search_tools ranking check
 ```
 
 Or with the image: `docker build -t barrelgirl .` then `docker run --rm -v "$PWD/results:/results" barrelgirl`.
 
-Serving recipes (which engine flags make a model "the standard") are site data and live next to the deployment, not here;
-`docs/RECIPES.md` describes the format and `docs/BENCH-PROTOCOL.md` the measurement protocol and file formats.
+Serving recipes (which engine flags make a model "the standard") are site data, not part of this repo. They are stored in
+`bench.sqlite` next to the results (`recipes.py`, versioned, YAML files import once); `recipe_swap.py` also reads YAML from
+`BENCH_RECIPES_DIR`. `docs/RECIPES.md` describes the format and `docs/BENCH-PROTOCOL.md` the measurement protocol and file formats.
+
+The switcheroo (`switcheroo.py` HTTP API without docker access, `switcheroo_exec.py` the root side behind a systemd path unit,
+`switcheroo_page.py` the page) serves a stored recipe for a fixed time and brings production back on its own, within a site
+policy (`swap_policy.py`).
 
 The host helpers (`recipe_swap.py`, `vbench2.py`, `ladder.py`, `ladder2.py`, `stamp.py`, `waitrun.sh`, `stack_gateway.py`) run next to
 the engine and find it through flags, else these variables, else discovery of a compose layout (`<root>/services/vllm`):
@@ -54,6 +66,9 @@ the engine and find it through flags, else these variables, else discovery of a 
 | `BENCH_STACK_GW_JSON` | the gateway half of the stack snapshot (engine host) | `~/stack-gw.json` |
 | `BENCH_GATEWAY_URL`, `BENCH_GATEWAY_KEY_FILE` | the gateway for the A2A suites | required, next to the package |
 | `BENCH_TZ` | time zone of the report page | `UTC` |
+| `BENCH_RECIPES_DB` | the recipe store | `<results dir>/bench.sqlite` |
+| `BENCH_PROXY_URL` | the gateway MCP proxy for `search_ranking.py` | `http://localhost:4040/mcp/proxy` |
+| `BENCH_TICKY_CARD` | the board card the discovery episode looks up, `title\|column regex` | the site's test card |
 
 ## Tests
 
@@ -61,7 +76,7 @@ the engine and find it through flags, else these variables, else discovery of a 
 
 ## Layout
 
-- `barrelgirl/`: the package (renderer, suites, exporters, host helpers `recipe_swap.py`, `waitrun.sh`, `stamp.py`)
+- `barrelgirl/`: the package (renderer, suites, exporters, recipe store, switcheroo, host helpers `recipe_swap.py`, `waitrun.sh`, `stamp.py`)
 - `tests/`: unit tests and fixtures
 - `docs/`: protocol, recipe format, the deployment role's notes
 - `assets/`: logo and banner
