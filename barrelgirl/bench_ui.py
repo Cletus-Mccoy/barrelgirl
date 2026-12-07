@@ -12,9 +12,11 @@ from collections import OrderedDict
 
 def clean_name(name):
     """Drop the engine marks around a model name: the suffix of an alias map entry ('Inferact/Qwen (vllm)' -> 'Inferact/Qwen') and
-    the ollama/ prefix the Ollama ladder runs record ('ollama/qwen3:8b' -> 'qwen3:8b', so speed and ladder land on one model)."""
+    the ollama/ prefix the Ollama ladder runs record ('ollama/qwen3:8b' -> 'qwen3:8b', so speed and ladder land on one model) and
+    Ollama's default tag :latest (the gateway's usage export names the same model without it)."""
     name = re.sub(r"\s*\([^)]*\)\s*$", "", str(name or "")).strip()
-    return name[len("ollama/"):] if name.startswith("ollama/") else name
+    name = name[len("ollama/"):] if name.startswith("ollama/") else name
+    return name[: -len(":latest")] if name.endswith(":latest") else name   # Ollama's default tag: qwen3-8b-64k:latest is qwen3-8b-64k
 
 
 def slug(name):
@@ -125,6 +127,7 @@ def build_models(runs, h):
     models = {}
 
     def get(real):
+        real = clean_name(real)   # one key per model whatever path named it (an engine-reported ollama/<model> included)
         m = models.setdefault(slug(real), Model(slug(real)))
         m.note_name(real)
         return m

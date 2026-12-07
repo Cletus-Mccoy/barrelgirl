@@ -481,7 +481,8 @@ class ShortNameTests(unittest.TestCase):
 
     def test_ollama_prefix_joins_one_model(self):
         import bench_ui as ui
-        self.assertEqual(ui.concrete("ollama/qwen3-8b-64k:latest"), "qwen3-8b-64k:latest")
+        self.assertEqual(ui.concrete("ollama/qwen3-8b-64k:latest"), "qwen3-8b-64k")
+        self.assertEqual(ui.slug(ui.concrete("qwen3-8b-64k:latest")), ui.slug(ui.concrete("qwen3-8b-64k")))   # usage export name
         self.assertEqual(ui.slug(ui.concrete("ollama/qwen3:8b")), ui.slug(ui.concrete("qwen3:8b")))
         self.assertEqual(ui.concrete("Inferact/Qwen3.8-27B-NVFP4 (vllm)"), "Inferact/Qwen3.8-27B-NVFP4")
 
