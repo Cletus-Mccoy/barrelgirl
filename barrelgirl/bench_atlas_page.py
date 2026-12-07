@@ -81,8 +81,14 @@ tr:last-child td{border-bottom:0}
 .msg pre{margin:0;padding:.5rem .7rem;white-space:pre-wrap;word-break:break-word;font:12px var(--mono);max-height:320px;overflow:auto}
 .view{display:none}.view.on{display:block}
 .legend{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;font-size:12px;color:var(--mute);margin-top:8px}
+.legend2{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:4px 12px;font-size:12px;color:var(--mute);margin-top:10px}
+.legend2 b{font-weight:600;color:var(--ink);margin-left:8px}
+.legend2 span{display:inline-flex;gap:3px;align-items:center;cursor:help}
+.legend2 svg{flex:none}
+.legend2 .lggrp{display:inline-flex;align-items:center;gap:4px 10px;white-space:nowrap}
 .legend span{display:inline-flex;gap:6px;align-items:center}
 svg text{font-family:var(--sans);fill:var(--mute);font-size:11px}
+svg.verdict text{font-size:14px}
 .heat{display:grid;grid-template-columns:110px repeat(3,minmax(0,1fr));gap:8px;align-items:stretch}
 .heat .h{font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:var(--mute);text-align:center;align-self:end;font-weight:600}
 .heat .r{align-self:center;font-weight:600}
@@ -291,7 +297,7 @@ function scatter(ents){
   // Dot size: model weights in GB (weights.json), so a small but capable model stands out. Labels: 8 directions at two distances, the spot that overlaps least.
   function yv(r){return r.ready?r.ready.score:r.agents.best}
   var pts=ents.filter(function(r){return r.speed&&r.agents}),W=760,H=440,L=56,B=46,T=44,Rr=24;
-  var svg=S('svg',{viewBox:'0 0 '+W+' '+H,width:'100%',role:'img','aria-label':'Decode speed against agent readiness, dot size by model weights in GB'});
+  var svg=S('svg',{viewBox:'0 0 '+W+' '+H,width:'100%',role:'img',class:'verdict','aria-label':'Decode speed against agent readiness, dot size by model weights in GB'});
   if(!pts.length){svg.appendChild(S('text',{x:W/2,y:H/2,'text-anchor':'middle',text:'No model has both a speed and an agent result yet'}));return svg}
   var xmax=niceMax(Math.max.apply(null,pts.map(function(r){return r.speed.x}))*1.12),ys=pts.map(function(r){return yv(r)}),ymin=Math.max(0,10*Math.floor((Math.min.apply(null,ys)-10)/10)),ymax=100;
   function X(v){return L+(W-L-Rr)*v/xmax}function Y(v){return T+(H-T-B)*(1-(v-ymin)/(ymax-ymin))}
@@ -315,7 +321,7 @@ function scatter(ents){
   // labels: crowded points first, each takes the free spot that overlaps the least with dots, labels and the plot edge
   var placed=[],crowd=function(i){return discs.filter(function(d){return Math.hypot(d.x-discs[i].x,d.y-discs[i].y)<120}).length};
   pts.map(function(r,i){return i}).sort(function(a,b){return crowd(b)-crowd(a)}).forEach(function(i){
-    var r=pts[i],c=discs[i],lab=nm(r),lw=lab.length*7.2+6,lh=15,best=null;
+    var r=pts[i],c=discs[i],lab=nm(r),lw=lab.length*7.9+6,lh=16,best=null;
     var dirs=[[0,-1],[0,1],[1,0],[-1,0],[.8,-.7],[-.8,-.7],[.8,.7],[-.8,.7]];
     [c.r+4,c.r+26,c.r+52].forEach(function(dist,step){dirs.forEach(function(d){
       var ax=c.x+d[0]*dist,ay=c.y+d[1]*dist,anchor=d[0]>.3?'start':d[0]<-.3?'end':'middle';
@@ -332,10 +338,19 @@ function scatter(ents){
   });
   return svg;
 }
-function sizeLegend(){
-  var svg=S('svg',{viewBox:'0 0 340 56',width:'340',role:'img','aria-label':'Dot size: model weights in GB'});
-  var x=8;[[5,'5 GB'],[20,'20 GB'],[80,'80 GB']].forEach(function(p){var rd=dotR({weights:{gb:p[0]}});x+=rd;svg.appendChild(S('circle',{cx:x,cy:28,r:rd,fill:'var(--mute)','fill-opacity':.35}));svg.appendChild(S('text',{x:x+rd+5,y:32,text:p[1]}));x+=rd+50});
-  svg.appendChild(S('text',{x:x-6,y:32,text:'model weights'}));return svg;
+function glyph(draw,w){var svg=S('svg',{viewBox:'0 0 '+(w||26)+' 26',width:w||26,height:26,'aria-hidden':'true'});draw(svg);return svg}
+function chartLegend(){
+  // one line of marks with one or two words each; the explanation is the tooltip of every item
+  var C=function(a){return S('circle',a)},it=function(g,txt,tip){return E('span',{title:tip},g,txt)},sep=function(h){return E('b',{text:h})};
+  var ring=function(stroke,dash){return glyph(function(s){s.appendChild(C({cx:13,cy:13,r:8,fill:'none',stroke:stroke,'stroke-width':2.5,'stroke-dasharray':dash||null}))})};
+  var size=function(gb){var rd=dotR({weights:{gb:gb}}),w=2*rd+2,g=S('svg',{viewBox:'0 0 '+w+' '+w,width:w,height:w,'aria-hidden':'true'});g.appendChild(C({cx:rd+1,cy:rd+1,r:rd,fill:'var(--mute)','fill-opacity':.4}));return g};
+  var grp=function(){return E('span',{class:'lggrp'},Array.prototype.slice.call(arguments))};
+  return E('div',{class:'legend2'},
+    grp(sep('Ring'),it(ring('var(--good)'),'healthy','Production healthy: under 2 percent failed requests and under 2 percent runaway generations'),it(ring('var(--warn)'),'watch','Production needs a look: failed requests or runaway generations at 2 percent or more'),it(ring('var(--mute)','3 3'),'no data','No production data for this model')),
+    grp(sep('Dot'),it(glyph(function(s){s.appendChild(C({cx:13,cy:13,r:7,fill:'var(--mute)',stroke:'var(--ink)','stroke-width':1.5,'stroke-dasharray':'2 2'}))}),'<130k','Provisional readiness: the context ladder stops short of 130k'),
+      it(glyph(function(s){s.appendChild(C({cx:13,cy:13,r:6,fill:'var(--panel)',stroke:'var(--mute)','stroke-width':2.5}))}),'no ladder','No context ladder yet: placed at its raw agent score'),
+      it(glyph(function(s){s.appendChild(S('line',{x1:13,x2:13,y1:2,y2:17,stroke:'var(--mute)','stroke-dasharray':'3 3'}));s.appendChild(C({cx:13,cy:20,r:4,fill:'var(--panel)',stroke:'var(--mute)','stroke-width':2}))}),'latest','Latest run, when it differs from the best')),
+    grp(sep('GB'),it(size(5),'5','Dot size: model weights, 5 GB'),it(size(20),'20','20 GB'),it(size(80),'80','80 GB')));
 }
 function lineChart(vals,labels,color,max,unit){
   var W=760,H=322,L=52,B=38,T=40,Rr=28,n=vals.length;
@@ -354,7 +369,7 @@ function renderVerdict(){
   add(v,[E('h1',{text:'Which model should serve production?'}),E('p',{class:'lead',text:'Speed against agent readiness (agent score times the weakest context rung), with production reliability as the ring around each dot. Open any number for the runs behind it.'}),ncBar()]);
   var sc=E('div'),says=E('div',{style:'display:grid;gap:12px'});
   sc.appendChild(scatter(ents));
-  sc.appendChild(E('div',{class:'legend'},E('span',{},E('i',{class:'dot',style:'border:3px solid var(--good)'}),'Ring green: failed and runaway under 2 percent'),E('span',{},E('i',{class:'dot',style:'border:3px solid var(--warn)'}),'Ring amber: watch'),E('span',{},E('i',{class:'dot',style:'border:2px dashed var(--mute)'}),'No production data'),E('span',{},'Hollow dot at the end of a dashed line: latest result, when it differs from the best'),E('span',{},'Large hollow dot: no context ladder yet, placed at its raw agent score'),E('span',{},'Dotted edge: provisional, the context ladder stops short of 130k'),E('span',{},sizeLegend())));
+  sc.appendChild(chartLegend());
   var base=M().production;
   says.appendChild(E('div',{class:'note',style:'margin:0',text:base?'Compared with '+base+' (production: '+M().production_how+'). Click a sentence for its numbers.':'No production model known (needs reliability.json), so nothing is compared. Click a sentence for its numbers.'}));
   var judged=ents.filter(function(r){return r.agents||r.ladder||r.prod}),speedOnly=ents.filter(function(r){return judged.indexOf(r)<0});
