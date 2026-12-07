@@ -26,6 +26,8 @@ def parse(argv=None):
     ap.add_argument("--base", default="", help="engine base URL (default by --engine-kind: BENCH_VLLM_URL, BENCH_OLLAMA_URL or BENCH_GATEWAY_URL)")
     ap.add_argument("--rungs", default="8000,20000,40000,60000,80000,100000,130000")
     ap.add_argument("--reps", type=int, default=5); ap.add_argument("--max-ctx", type=int, default=262144)
+    ap.add_argument("--max-workers", type=int, default=0, help="cap on parallel reps (0: 5, 3 or 2 by rung); set it to the engine's slots "
+                    "(OLLAMA_NUM_PARALLEL) so queueing does not count as time to first token")
     ap.add_argument("--max-turns", type=int, default=6); ap.add_argument("--turn-max-tokens", type=int, default=8192)
     ap.add_argument("--key-file", default="", help="engine api key file (default: BENCH_VLLM_KEY_FILE or the engine's secrets file)")
     ap.add_argument("--engine-kind", default=br.engine_kind(), choices=["vllm", "ollama", "api"], help="api: a hosted model through the gateway (card 16): no /metrics, "
@@ -233,6 +235,7 @@ def main(argv=None):
     for tgt in [int(x) for x in a.rungs.split(",")]:
         if tgt > a.max_ctx - 8192: print("skip rung", tgt, "(above context)", flush=True); continue
         workers = 5 if tgt <= 60000 else 3 if tgt <= 100000 else 2
+        if a.max_workers: workers = min(workers, a.max_workers)
         t = time.time(); h1 = metric_sum("vllm:prefix_cache_hits_total"); q1 = metric_sum("vllm:prefix_cache_queries_total")
         with cf.ThreadPoolExecutor(workers) as ex: res = list(ex.map(lambda k: rep(tgt, k), range(a.reps)))
         sent += sum(x["turns"] for x in res)
