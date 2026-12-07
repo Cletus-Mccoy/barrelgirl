@@ -22,9 +22,17 @@ SIZES = ("1k", "16k", "80k", "120k")
 RUNAWAY_BUCKET = "80k+"
 
 
+import stamp as _stamp  # noqa: E402  (the standard stack definition lives with the stamper)
+
+# The standard protocol on another engine (card 14): stamp.py hashes an Ollama stack with its engine kind, so a run with the
+# standard sampling and guard on Ollama gets this hash. It is comparable on its own engine; the engine stays visible as its group.
+ENGINE_STANDARDS = {_stamp.digest([_stamp.STANDARD_SAMPLING, _stamp.STANDARD_GUARD, {}, k]): k for k in ("ollama",)}
+
+
 def ok_stack(hash_, std):
-    """True when a result may be compared: its stack is the standard one, or nothing is known (old runs) or no standard exists."""
-    return not hash_ or not std or hash_ == std
+    """True when a result may be compared: its stack is the standard one (on vLLM, or the standard protocol on another engine),
+    or nothing is known (old runs) or no standard exists."""
+    return not hash_ or not std or hash_ == std or hash_ in ENGINE_STANDARDS
 
 
 def num(v, nd=1):

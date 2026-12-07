@@ -130,7 +130,14 @@ function S(tag,p){var e=document.createElementNS(NS,tag);p=p||{};for(var k in p)
   for(var i=2;i<arguments.length;i++)add(e,arguments[i]);return e}
 function f1(v){return v==null?'–':String(Math.round(v*10)/10)}
 function f0(v){return v==null?'–':String(Math.round(v))}
-function M(){return D.modes[NC?'all':'std']}
+var KON=(function(){try{return JSON.parse(localStorage.getItem('bg-kinds'))||{}}catch(e){return {}}})();   // engine groups switched off by the viewer
+function kindOn(k){return KON[k||'vllm']!==false}
+function M(){var m=D.modes[NC?'all':'std'];return Object.assign({},m,{ents:m.ents.filter(function(r){return kindOn(r.kind)})})}
+function kindPills(){
+  var present=KINDS.filter(function(k){return D.modes[NC?'all':'std'].ents.some(function(r){return (r.kind||'vllm')===k[0]})});
+  if(present.length<2)return null;
+  return E('span',{style:'display:inline-flex;gap:6px'},present.map(function(k){return E('button',{class:'pill','aria-pressed':kindOn(k[0])?'true':'false',title:'Show or hide the '+k[1]+' models in every chart, table and list',
+    onclick:function(){KON[k[0]]=!kindOn(k[0]);try{localStorage.setItem('bg-kinds',JSON.stringify(KON))}catch(e){}SEL=null;renderAll()}},k[1])}))}
 function byId(id){var a=M().ents.filter(function(r){return r.id===id});return a[0]||D.modes.all.ents.filter(function(r){return r.id===id})[0]}
 function col(r){return 'var(--c'+r.color+')'}
 function nm(r){return r.short||r.title}
@@ -341,6 +348,7 @@ function renderVerdict(){
 function ncBar(){
   var n=D.nc_runs;
   return E('div',{class:'toolbar'},E('button',{class:'pill',id:'nc','aria-pressed':NC?'true':'false',title:'Results whose stack differs from the standard stack (sampling, effort default, guard) are left out unless you switch this on',onclick:function(){NC=!NC;SEL=null;renderAll()}},'Show not-comparable runs'+(n?' ('+n+')':'')),
+    kindPills(),
     E('span',{class:'note',style:'margin:0',text:D.std?'Standard stack '+D.std.slice(0,8)+' · '+D.std_src:'No standard stack known yet'}));
 }
 
@@ -451,7 +459,7 @@ function renderMethod(){
     s('Context ladder','Does the model still call the right tool with valid arguments when the history grows from 8k to 130k tokens? It is a single call after a schema lookup, so a clean ladder does not prove a model survives a long multi-step session.'),
     s('Production','Failed (5xx) share of gateway requests and the share of successful calls that ran to 32,000 tokens or more, from the LiteLLM usage database export. Windows that attribute the shared alias to an engine are listed in the evidence. The gateway does not record tool-call failures or loops.'),
     s('What the data says','Built by fixed rules, no model writes it. Every model is compared with the production model (known from reliability.json): speed ratio at the same context size, agent score difference, lowest ladder rung, failed and runaway share. Under 3 repetitions or 100 calls is marked small sample; a missing number is not mentioned. Watch: agents 5 points or more below production, a ladder rung more than 5 points lower, more than 3 points more failed requests, or 5 percent or more runaway at 80k and over.'),
-    s('Stack and comparable','Every run records the gateway sampling, the engine defaults and the agent guard as a stack hash. Results whose hash differs from the standard are not comparable and stay out of the numbers until Show not-comparable runs is switched on. Older runs without a snapshot count as comparable and say stack unknown.'),
+    s('Stack and comparable','Every run records the gateway sampling, the engine defaults and the agent guard as a stack hash. Results whose hash differs from the standard are not comparable and stay out of the numbers until Show not-comparable runs is switched on. The standard protocol on Ollama counts as comparable on its own engine; the engine pills above the chart show or hide each engine group. Older runs without a snapshot count as comparable and say stack unknown.'),
     s('Where files are','Every number opens its run folder, its stack and, for agent cells, the transcripts. The Run log lists all runs.')));
 }
 

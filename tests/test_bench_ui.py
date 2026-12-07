@@ -479,6 +479,22 @@ class ShortNameTests(unittest.TestCase):
         self.assertIn("readiness", flags)
         self.assertIsNone(atlas.ready_clause({"title": "C", "ready": None}, base, []))
 
+    def test_standard_protocol_on_ollama_is_comparable(self):
+        import bench_atlas as atlas
+        import stamp
+        std = stamp.digest([stamp.STANDARD_SAMPLING, stamp.STANDARD_GUARD, {}])
+        ollama_std = stamp.digest([stamp.STANDARD_SAMPLING, stamp.STANDARD_GUARD, {}, "ollama"])
+        self.assertTrue(atlas.ok_stack(ollama_std, std))   # standard sampling and guard on Ollama: comparable on its engine
+        other = stamp.digest([dict(stamp.STANDARD_SAMPLING, temperature=1.0), stamp.STANDARD_GUARD, {}, "ollama"])
+        self.assertFalse(atlas.ok_stack(other, std))       # another sampling on Ollama stays not comparable
+        self.assertFalse(atlas.ok_stack("0123456789ab", std))
+
+    def test_page_has_engine_pills(self):
+        import bench_atlas_page as page
+        src = page.JS if hasattr(page, "JS") else open(page.__file__).read()
+        self.assertIn("function kindPills()", src)
+        self.assertIn("kindOn(r.kind)", src)
+
     def test_engine_kind_on_short_names(self):
         import bench_atlas as atlas
         recs = [{"title": "hermes3:8b", "kind": "ollama"}, {"title": "claude-haiku-5.5", "kind": "api"}, {"title": "GLM-4.7-Flash", "kind": "vllm"}]
