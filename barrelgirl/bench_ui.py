@@ -11,8 +11,10 @@ from collections import OrderedDict
 # ---- model identity -----------------------------------------------------------------------------
 
 def clean_name(name):
-    """Drop the engine suffix of an alias map entry: 'Inferact/Qwen (vllm)' -> 'Inferact/Qwen'."""
-    return re.sub(r"\s*\([^)]*\)\s*$", "", str(name or "")).strip()
+    """Drop the engine marks around a model name: the suffix of an alias map entry ('Inferact/Qwen (vllm)' -> 'Inferact/Qwen') and
+    the ollama/ prefix the Ollama ladder runs record ('ollama/qwen3:8b' -> 'qwen3:8b', so speed and ladder land on one model)."""
+    name = re.sub(r"\s*\([^)]*\)\s*$", "", str(name or "")).strip()
+    return name[len("ollama/"):] if name.startswith("ollama/") else name
 
 
 def slug(name):

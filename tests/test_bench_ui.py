@@ -479,6 +479,12 @@ class ShortNameTests(unittest.TestCase):
         self.assertIn("readiness", flags)
         self.assertIsNone(atlas.ready_clause({"title": "C", "ready": None}, base, []))
 
+    def test_ollama_prefix_joins_one_model(self):
+        import bench_ui as ui
+        self.assertEqual(ui.concrete("ollama/qwen3-8b-64k:latest"), "qwen3-8b-64k:latest")
+        self.assertEqual(ui.slug(ui.concrete("ollama/qwen3:8b")), ui.slug(ui.concrete("qwen3:8b")))
+        self.assertEqual(ui.concrete("Inferact/Qwen3.8-27B-NVFP4 (vllm)"), "Inferact/Qwen3.8-27B-NVFP4")
+
     def test_standard_protocol_on_ollama_is_comparable(self):
         import bench_atlas as atlas
         import stamp
