@@ -446,7 +446,7 @@ def entity_record(e, idx, std, include_nc, cells, rel):
                  # the weakest rung only counts over the depth that was run: a ladder that stops short (v2 sessions end at 40k) is provisional
                  "provisional": bool(lg.get("v2")) or (lg.get("max_tokens") or 0) < 100000, "depth": lg.get("max_tokens"),
                  "latest": round(ag["latest"] * lg["min"] / 100, 1) if ag.get("latest") is not None else None}
-    return {"id": e["key"], "model": m.key, "ready": ready, "kind": st.get("kind", "vllm"), "title": e["title"], "org": m.org, "variant": e["variant"], "color": idx % 8,
+    return {"id": e["key"], "model": m.key, "ready": ready, "kind": st.get("kind", "vllm"), "title": e["title"], "org": m.org, "variant": e["variant"], "color": idx % 8, "params": model_params(e["title"]),
             "speed": sp, "agents": ag, "ladder": lg, "ladder2": l2, "prod": pr, "stack": st, "gaps": gaps,
             "empty": not (sp or ag or lg or l2)}
 
@@ -455,6 +455,24 @@ QUANT = {"nvfp4", "fp8", "fp16", "bf16", "int4", "int8", "awq", "gptq", "mxfp4",
 # GGUF quantization types as Ollama tags carry them (qwen3.8-flash-next:iq4xs, model:q4_k_m, :ud-iq4_xs): a quantization, not a name part
 GGUF_QUANT = re.compile(r"(ud_?)?(i?q\d(_?[a-z0-9]+)*|f16|f32)")
 NOISE = {"instruct", "it", "chat", "hf"}
+
+
+# total and active parameters (billions) for names that do not carry them; the model cards' figures
+KNOWN_PARAMS = {"glm-4.7-flash": (31.2, None), "qwen3.8-flash-next": (180.0, 6.0)}
+_PARAMS_RE = re.compile(r"(?<![0-9.])(\d+(?:\.\d+)?)b(?:-a(\d+(?:\.\d+)?)b)?(?![a-z0-9])")
+
+
+def model_params(title):
+    """{'total', 'active', 'src'} in billions from the model name (27B, 35B-A3B, qwen3:8b), else from KNOWN_PARAMS, else None.
+    The chart sizes each dot by it, so a small but capable model stands out (owner 2026-12-07)."""
+    base = str(title).partition(" · ")[0].split("/")[-1].lower().replace(":", "-")
+    m = _PARAMS_RE.search(base)
+    if m:
+        return {"total": float(m.group(1)), "active": float(m.group(2)) if m.group(2) else None, "src": "name"}
+    for k, (tot, act) in KNOWN_PARAMS.items():
+        if k in base:
+            return {"total": tot, "active": act, "src": "model card"}
+    return None
 
 
 def short_name(title, keep_quant=False):
