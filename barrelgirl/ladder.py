@@ -23,16 +23,17 @@ def parse(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("label"); ap.add_argument("out"); ap.add_argument("--model", required=True, help="served name used in the requests (the gateway alias)")
     ap.add_argument("--real-model", default="", help="real (primary served) model name for the result file; --model is the request alias")
-    ap.add_argument("--base", default="", help="engine base URL (default by --engine-kind: BENCH_VLLM_URL or BENCH_GATEWAY_URL)")
+    ap.add_argument("--base", default="", help="engine base URL (default by --engine-kind: BENCH_VLLM_URL, BENCH_OLLAMA_URL or BENCH_GATEWAY_URL)")
     ap.add_argument("--rungs", default="8000,20000,40000,60000,80000,100000,130000")
     ap.add_argument("--reps", type=int, default=5); ap.add_argument("--max-ctx", type=int, default=262144)
     ap.add_argument("--max-turns", type=int, default=6); ap.add_argument("--turn-max-tokens", type=int, default=8192)
     ap.add_argument("--key-file", default="", help="engine api key file (default: BENCH_VLLM_KEY_FILE or the engine's secrets file)")
-    ap.add_argument("--engine-kind", default="vllm", choices=["vllm", "api"], help="api: a hosted model through the gateway (card 16): no /metrics, "
-                    "served equals sent, the gateway response cache is bypassed")
+    ap.add_argument("--engine-kind", default=br.engine_kind(), choices=["vllm", "ollama", "api"], help="api: a hosted model through the gateway (card 16): no /metrics, "
+                    "served equals sent, the gateway response cache is bypassed; ollama (card 14): no /metrics, no /tokenize and no key, served equals sent, "
+                    "prompt sizes measured with one-token completions, the standard sampling is kept")
     a = ap.parse_args(argv)
     a.base = (a.base or br.engine_url(a.engine_kind)).rstrip("/")
-    H = {"Authorization": "Bearer " + br.read_key(a.key_file), "Content-Type": "application/json"}
+    H = {"Content-Type": "application/json"} if a.engine_kind == "ollama" else {"Authorization": "Bearer " + br.read_key(a.key_file), "Content-Type": "application/json"}
     return a
 
 
@@ -41,7 +42,7 @@ def post(path, body, timeout=1800):
 
 
 def metric_sum(prefix):
-    if a.engine_kind == "api": return 0.0   # no engine metrics behind a hosted API
+    if a.engine_kind in ("api", "ollama"): return 0.0   # no engine metrics behind a hosted API or Ollama
     n = 0.0
     for l in urllib.request.urlopen(urllib.request.Request(a.base + "/metrics", headers=H)).read().decode().splitlines():
         if l.startswith(prefix): n += float(l.rsplit(" ", 1)[1])
@@ -145,8 +146,10 @@ API_CPT = []   # api kind: characters per token, measured once
 
 
 def ntok(messages):
-    if a.engine_kind != "api":
+    if a.engine_kind == "vllm":
         return post("/tokenize", {"model": a.model, "messages": messages, "tools": GATE_TOOLS})["count"]
+    if a.engine_kind == "ollama":   # exact: a local one-token completion reports the prompt tokens (the growing history reuses the cached prefix)
+        return post("/v1/chat/completions", {"model": a.model, "messages": messages, "tools": GATE_TOOLS, "max_tokens": 1})["usage"]["prompt_tokens"]
     # a hosted API has no tokenizer endpoint: one paid one-token call on a sample fixes the characters per token, then estimate
     if not API_CPT:
         sample = [{"role": "user", "content": "".join(t for _, t in corpus())[:40000]}]
@@ -244,7 +247,7 @@ def main(argv=None):
               tgt, rung["actual_prompt_tokens"], 100 * rung["tool_correct"], 100 * rung["bad_args"], 100 * rung["no_call"], 100 * rung["loop"],
               rung["reasoning_tokens_mean"], rung["ttft_mean"], rung["wall_mean"], time.time() - t), flush=True)
         json.dump(dict(label=a.label, model=a.real_model or a.model, suite="ladder", ts=time.time(), partial=True, rungs=rungs), open(a.out + ".partial", "w"))
-    served = sent if a.engine_kind == "api" else metric_sum("vllm:request_success_total") - s0
+    served = sent if a.engine_kind in ("api", "ollama") else metric_sum("vllm:request_success_total") - s0
     contaminated = served > sent * 1.1 + 3
     json.dump(dict(label=a.label, model=a.real_model or a.model, request_alias=a.model, suite="ladder", ts=time.time(), thinking_requested="default", temperature=0.6, top_p=0.95, top_k=20,
                    contaminated=contaminated, requests_sent=sent, requests_served_by_engine=served, engine_busy_after=busy(), rungs=rungs), open(a.out, "w"), indent=1)
