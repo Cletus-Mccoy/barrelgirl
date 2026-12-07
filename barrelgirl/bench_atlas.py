@@ -195,6 +195,21 @@ def ladder2_record(fe, cells):
 
 # ---- production reliability (optional file) -----------------------------------------------------------
 
+WEIGHTS = {}   # model key -> {"gb", "src"} from weights.json (weights.py), set by build()
+
+
+def load_weights(runs):
+    """weights.json next to the result folders (weights.py writes it), or {}."""
+    for r in runs:
+        if r.get("path"):
+            try:
+                d = json.loads((Path(r["path"]).parent / "weights.json").read_text())
+                return d if isinstance(d, dict) else {}
+            except (OSError, ValueError):
+                return {}
+    return {}
+
+
 def load_reliability(runs):
     """reliability.json next to the result folders, or None when the export has not run (the page then shows gaps)."""
     for r in runs:
@@ -446,7 +461,7 @@ def entity_record(e, idx, std, include_nc, cells, rel):
                  # the weakest rung only counts over the depth that was run: a ladder that stops short (v2 sessions end at 40k) is provisional
                  "provisional": bool(lg.get("v2")) or (lg.get("max_tokens") or 0) < 100000, "depth": lg.get("max_tokens"),
                  "latest": round(ag["latest"] * lg["min"] / 100, 1) if ag.get("latest") is not None else None}
-    return {"id": e["key"], "model": m.key, "ready": ready, "kind": st.get("kind", "vllm"), "title": e["title"], "org": m.org, "variant": e["variant"], "color": idx % 8, "params": model_params(e["title"]),
+    return {"id": e["key"], "model": m.key, "ready": ready, "kind": st.get("kind", "vllm"), "title": e["title"], "org": m.org, "variant": e["variant"], "color": idx % 8, "params": model_params(e["title"]), "weights": WEIGHTS.get(m.key),
             "speed": sp, "agents": ag, "ladder": lg, "ladder2": l2, "prod": pr, "stack": st, "gaps": gaps,
             "empty": not (sp or ag or lg or l2)}
 
@@ -599,6 +614,8 @@ def build(runs, h):
     models = sorted(ui.build_models(runs, h).values(), key=lambda m: m.title.lower())
     ents = all_entities(models)
     rel = load_reliability(runs)
+    global WEIGHTS
+    WEIGHTS = load_weights(runs)
     out = {"std": std, "std_src": lad._STD["source"], "reliability": bool(rel), "reliability_generated": (rel or {}).get("generated", ""),
            "windows": (rel or {}).get("windows", []), "modes": {}, "runs": run_log(runs, models, std), "latest": runs[-1]["when"] if runs else ""}
     for key, nc in (("std", False), ("all", True)):

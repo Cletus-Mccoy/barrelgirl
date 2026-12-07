@@ -285,13 +285,13 @@ function openRead(r){
 }
 
 /* ---------- charts ---------- */
-function dotR(r){var b=r.params&&r.params.total;return b?Math.max(7,Math.min(24,5+3*Math.log2(1+b/4))):10}   // area grows with total parameters (log scale)
+function dotR(r){var g=r.weights&&r.weights.gb;return g?Math.max(7,Math.min(24,5+3*Math.log2(1+g/2.5))):9}   // area grows with the weight in GB (log scale); unknown: small neutral dot
 function scatter(ents){
   // Y is agent readiness (agent score x weakest context rung); a model without a context ladder sits at its raw agent score, hollow.
-  // Dot size: total parameters, so a small but capable model stands out. Labels: 8 directions at two distances, the spot that overlaps least.
+  // Dot size: model weights in GB (weights.json), so a small but capable model stands out. Labels: 8 directions at two distances, the spot that overlaps least.
   function yv(r){return r.ready?r.ready.score:r.agents.best}
   var pts=ents.filter(function(r){return r.speed&&r.agents}),W=760,H=440,L=56,B=46,T=44,Rr=24;
-  var svg=S('svg',{viewBox:'0 0 '+W+' '+H,width:'100%',role:'img','aria-label':'Decode speed against agent readiness, dot size by parameters'});
+  var svg=S('svg',{viewBox:'0 0 '+W+' '+H,width:'100%',role:'img','aria-label':'Decode speed against agent readiness, dot size by model weights in GB'});
   if(!pts.length){svg.appendChild(S('text',{x:W/2,y:H/2,'text-anchor':'middle',text:'No model has both a speed and an agent result yet'}));return svg}
   var xmax=niceMax(Math.max.apply(null,pts.map(function(r){return r.speed.x}))*1.12),ys=pts.map(function(r){return yv(r)}),ymin=Math.max(0,10*Math.floor((Math.min.apply(null,ys)-10)/10)),ymax=100;
   function X(v){return L+(W-L-Rr)*v/xmax}function Y(v){return T+(H-T-B)*(1-(v-ymin)/(ymax-ymin))}
@@ -305,7 +305,7 @@ function scatter(ents){
   var layer=S('g'),labels=S('g');svg.appendChild(layer);svg.appendChild(labels);
   order.forEach(function(i){
     var r=pts[i],cx=discs[i].x,cy=discs[i].y,rd=dotR(r),ring=r.prod?(r.prod.tone==='good'?'var(--good)':'var(--warn)'):'var(--mute)';
-    var size=r.params?(r.params.total+'B'+(r.params.active?' total, '+r.params.active+'B active':'')+' ('+r.params.src+')'):'size unknown';
+    var size=(r.weights?'weights '+f1(r.weights.gb)+' GB':'weights unknown')+(r.params?', '+r.params.total+'B parameters'+(r.params.active?' ('+r.params.active+'B active)':''):'');
     var g=S('g',{style:'cursor:pointer'},S('title',{text:r.title+': '+f1(r.speed.x)+' tok/s, '+(r.ready?'readiness '+f0(r.ready.score)+' (agents '+f0(r.agents.best)+'% x weakest context rung '+f0(r.ready.ctx_min)+'%'+(r.ready.provisional?', provisional: ladder only to '+Math.round((r.ready.depth||0)/1000)+'k':'')+')':'agents '+f0(r.agents.best)+'%, context not run')+', '+size+(r.prod?', production failed '+f1(r.prod.failed_pct)+'%':', no production data')}),
       S('circle',{cx:cx,cy:cy,r:rd+5,fill:'none',stroke:ring,'stroke-width':2.5,'stroke-dasharray':r.prod?null:'3 3'}),
       r.ready?S('circle',{cx:cx,cy:cy,r:rd,fill:col(r),'fill-opacity':r.ready.partial?.45:.92,stroke:r.ready.provisional?'var(--ink)':'none','stroke-width':r.ready.provisional?1.5:0,'stroke-dasharray':r.ready.provisional?'2 2':null}):S('circle',{cx:cx,cy:cy,r:rd-1.5,fill:'var(--panel)',stroke:col(r),'stroke-width':3}));
@@ -333,9 +333,9 @@ function scatter(ents){
   return svg;
 }
 function sizeLegend(){
-  var svg=S('svg',{viewBox:'0 0 300 56',width:'300',role:'img','aria-label':'Dot size: total parameters'});
-  var x=8;[[8,'8B'],[30,'30B'],[120,'120B']].forEach(function(p){var rd=dotR({params:{total:p[0]}});x+=rd;svg.appendChild(S('circle',{cx:x,cy:28,r:rd,fill:'var(--mute)','fill-opacity':.35}));svg.appendChild(S('text',{x:x+rd+5,y:32,text:p[1]}));x+=rd+44});
-  svg.appendChild(S('text',{x:x,y:32,text:'total parameters'}));return svg;
+  var svg=S('svg',{viewBox:'0 0 340 56',width:'340',role:'img','aria-label':'Dot size: model weights in GB'});
+  var x=8;[[5,'5 GB'],[20,'20 GB'],[80,'80 GB']].forEach(function(p){var rd=dotR({weights:{gb:p[0]}});x+=rd;svg.appendChild(S('circle',{cx:x,cy:28,r:rd,fill:'var(--mute)','fill-opacity':.35}));svg.appendChild(S('text',{x:x+rd+5,y:32,text:p[1]}));x+=rd+50});
+  svg.appendChild(S('text',{x:x-6,y:32,text:'model weights'}));return svg;
 }
 function lineChart(vals,labels,color,max,unit){
   var W=760,H=322,L=52,B=38,T=40,Rr=28,n=vals.length;
