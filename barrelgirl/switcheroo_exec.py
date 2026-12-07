@@ -30,11 +30,21 @@ def run(cmd):
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 
+def share_group(path):
+    """Give a file the group of its folder. The executor runs as root and the unprivileged daemon reads its files through
+    that group; without this they stay root:root 0640 and the daemon answers 404 for a request that has a result."""
+    try:
+        os.chown(path, -1, os.stat(os.path.dirname(path)).st_gid)
+    except OSError:
+        pass
+
+
 def write_json(path, data, mode=0o640):
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         json.dump(data, f, indent=1, sort_keys=True)
     os.chmod(tmp, mode)
+    share_group(tmp)
     os.replace(tmp, path)
 
 
@@ -56,7 +66,9 @@ def active_switch_units(runner=run):
 
 def other_swap_running(runner=run):
     rc, out = runner(["pgrep", "-f", "recipe_swap.py"])
-    return rc == 0 and bool(out.strip())
+    # pgrep -f matches whole command lines, and this executor is started with --swap-tool .../recipe_swap.py: it finds itself
+    # (the pgrep process excludes only itself). Every request was refused as "another swap running" until it left itself out.
+    return rc == 0 and any(p.isdigit() and int(p) != os.getpid() for p in out.split())
 
 
 class Exec:
@@ -115,7 +127,7 @@ class Exec:
         rfile = os.path.join(self.state, "recipes", rid + ".json")
         write_json(rfile, recipe)
         log = os.path.join(self.state, "logs", rid + ".log")
-        open(log, "a").close(); os.chmod(log, 0o640)
+        open(log, "a").close(); os.chmod(log, 0o640); share_group(log)
         unit = UNIT + rid
         label = "switch-%s-%s" % (recipe["id"], rid)
         cmd = ["systemd-run", "--unit", unit, "--collect", "--quiet",

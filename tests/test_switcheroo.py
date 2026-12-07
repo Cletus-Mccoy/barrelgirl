@@ -167,6 +167,29 @@ class ExecTests(unittest.TestCase):
         res = self.ex(FakeRunner()).handle("20261205-090000-000003", dict(self.req, force=True))
         self.assertEqual(res["state"], "started")
 
+    def test_the_executor_does_not_count_itself_as_another_swap(self):
+        # its own command line carries --swap-tool .../recipe_swap.py, so pgrep -f finds the executor itself
+        run = FakeRunner()
+        res = self.ex(lambda c: (0, str(os.getpid())) if c[0] == "pgrep" else run(c)).handle("20261205-090000-000005", self.req)
+        self.assertEqual(res["state"], "started", res)
+        self.assertFalse(sx.other_swap_running(lambda c: (0, str(os.getpid()) + "\n")))
+        self.assertTrue(sx.other_swap_running(lambda c: (0, str(os.getpid()) + "\n4242\n")))
+        self.assertFalse(sx.other_swap_running(lambda c: (1, "")))
+
+    def test_results_and_logs_take_the_group_of_their_folder(self):
+        seen = []
+        real = sx.os.chown
+        sx.os.chown = lambda path, uid, gid: seen.append((os.path.basename(path), uid, gid))
+        try:
+            ex = self.ex(FakeRunner())
+            ex.handle("20261205-090000-000006", self.req)
+        finally:
+            sx.os.chown = real
+        gid = os.stat(os.path.join(self.state, "results")).st_gid
+        names = {n for n, u, g in seen if (u, g) == (-1, gid)}
+        self.assertIn("20261205-090000-000006.json.tmp", names)
+        self.assertIn("20261205-090000-000006.log", names)
+
     def test_policy_checked_again(self):
         bad = copy.deepcopy(self.r); bad["serve"]["docker"].append("--volume=/:/host")
         run = FakeRunner()
