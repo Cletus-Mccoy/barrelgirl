@@ -297,6 +297,8 @@ function openRead(r){
 
 /* ---------- charts ---------- */
 function dotR(r){var g=r.weights&&r.weights.gb;return g?Math.max(7,Math.min(24,5+3*Math.log2(1+g/2.5))):9}   // area grows with the weight in GB (log scale); unknown: small neutral dot
+function evPct(r){return r.evidence?Math.max(0,Math.min(100,r.evidence.pct)):0}
+function evTip(r){var e=r.evidence;if(!e)return '';return '. Evidence behind the score: '+e.pct+'% of the full bench'+(e.thin&&e.thin.length?' (thin: '+e.thin.join(', ')+')':'')}
 function scatter(ents){
   // Y is agent readiness (agent score x weakest context rung); a model without a context ladder sits at its raw agent score, hollow.
   // Dot size: model weights in GB (weights.json), so a small but capable model stands out. Labels: 8 directions at two distances, the spot that overlaps least.
@@ -324,8 +326,11 @@ function scatter(ents){
     var r=pts[i],cx=discs[i].x,cy=discs[i].y,rd=dotR(r),ring=r.prod?(r.prod.tone==='good'?'var(--good)':'var(--warn)'):'var(--mute)';
     var size=(r.weights?'weights '+f1(r.weights.gb)+' GB':'weights unknown')+(r.params?', '+r.params.total+'B parameters'+(r.params.active?' ('+r.params.active+'B active)':''):'');
     var g=S('g',{style:'cursor:pointer'},S('title',{text:r.title+': '+f1(r.speed.x)+' tok/s, '+(r.ready?'readiness '+f0(r.ready.score)+' (agents '+f0(r.agents.best)+'% x weakest context rung '+f0(r.ready.ctx_min)+'%'+(r.ready.provisional?', provisional: ladder only to '+Math.round((r.ready.depth||0)/1000)+'k':'')+')':'agents '+f0(r.agents.best)+'%, context not run')+', '+size+(r.prod?', production failed '+f1(r.prod.failed_pct)+'%':', no production data')}),
-      S('circle',{cx:cx,cy:cy,r:rd+5,fill:'none',stroke:ring,'stroke-width':2.5,'stroke-dasharray':r.prod?null:'3 3'}),
+      // the ring (card 27): a faint full track, and an arc as long as the evidence behind the score, coloured by production reliability
+      S('circle',{cx:cx,cy:cy,r:rd+5,fill:'none',stroke:'var(--line)','stroke-width':2.5}),
+      S('circle',{cx:cx,cy:cy,r:rd+5,fill:'none',stroke:ring,'stroke-width':2.5,pathLength:100,'stroke-dasharray':evPct(r)+' 100',transform:'rotate(-90 '+cx+' '+cy+')'}),
       r.ready?S('circle',{cx:cx,cy:cy,r:rd,fill:col(r),'fill-opacity':r.ready.partial?.45:.92,stroke:r.ready.provisional?'var(--ink)':'none','stroke-width':r.ready.provisional?1.5:0,'stroke-dasharray':r.ready.provisional?'2 2':null}):S('circle',{cx:cx,cy:cy,r:rd-1.5,fill:'var(--panel)',stroke:col(r),'stroke-width':3}));
+    g.firstChild.textContent+=evTip(r);
     var yl=r.ready?r.ready.latest:r.agents.latest;if(yl!=null&&Math.abs(yl-yv(r))>=1){g.appendChild(S('line',{x1:cx,x2:cx,y1:cy,y2:Y(yl),stroke:'var(--mute)','stroke-dasharray':'3 3'}));g.appendChild(S('circle',{cx:cx,cy:Y(yl),r:4,fill:'var(--panel)',stroke:col(r),'stroke-width':2}))}
     g.setAttribute('class','pt');g.addEventListener('click',function(){location.hash='m-'+r.id});link(g,i);layer.appendChild(g);dotG[i]=g;
   });
@@ -368,11 +373,11 @@ function glyph(draw,w){var svg=S('svg',{viewBox:'0 0 '+(w||26)+' 26',width:w||26
 function chartLegend(){
   // one line of marks with one or two words each; the explanation is the tooltip of every item
   var C=function(a){return S('circle',a)},it=function(g,txt,tip){return E('span',{title:tip},g,txt)},sep=function(h){return E('b',{text:h})};
-  var ring=function(stroke,dash){return glyph(function(s){s.appendChild(C({cx:13,cy:13,r:8,fill:'none',stroke:stroke,'stroke-width':2.5,'stroke-dasharray':dash||null}))})};
+  var ring=function(stroke,pct){return glyph(function(s){s.appendChild(C({cx:13,cy:13,r:8,fill:'none',stroke:'var(--line)','stroke-width':2.5}));s.appendChild(C({cx:13,cy:13,r:8,fill:'none',stroke:stroke,'stroke-width':2.5,pathLength:100,'stroke-dasharray':(pct==null?100:pct)+' 100',transform:'rotate(-90 13 13)'}))})};
   var size=function(gb){var rd=dotR({weights:{gb:gb}}),w=2*rd+2,g=S('svg',{viewBox:'0 0 '+w+' '+w,width:w,height:w,'aria-hidden':'true'});g.appendChild(C({cx:rd+1,cy:rd+1,r:rd,fill:'var(--mute)','fill-opacity':.4}));return g};
   var grp=function(){return E('span',{class:'lggrp'},Array.prototype.slice.call(arguments))};
   return E('div',{class:'legend2'},
-    grp(sep('Ring'),it(ring('var(--good)'),'healthy','Production healthy: under 2 percent failed requests and under 2 percent runaway generations'),it(ring('var(--warn)'),'watch','Production needs a look: failed requests or runaway generations at 2 percent or more'),it(ring('var(--mute)','3 3'),'no data','No production data for this model')),
+    grp(sep('Ring'),it(ring('var(--mute)',35),'length: evidence','How well the score is backed: the share of the full bench behind it. Harder evidence weighs more (deeper context rungs, ladder v2, hard agent tasks) and every cell counts by its repetitions out of 5. No-data and not runnable cells add nothing. Hover a dot for what is thin.'),it(ring('var(--good)',100),'healthy','Ring colour, production healthy: under 2 percent failed requests and under 2 percent runaway generations'),it(ring('var(--warn)',100),'watch','Ring colour, production needs a look: failed requests or runaway generations at 2 percent or more'),it(ring('var(--mute)',100),'no prod data','Ring colour grey: no production data for this model')),
     grp(sep('Dot'),it(glyph(function(s){s.appendChild(C({cx:13,cy:13,r:7,fill:'var(--mute)',stroke:'var(--ink)','stroke-width':1.5,'stroke-dasharray':'2 2'}))}),'<130k','Provisional readiness: the context ladder stops short of 130k'),
       it(glyph(function(s){s.appendChild(C({cx:13,cy:13,r:6,fill:'var(--panel)',stroke:'var(--mute)','stroke-width':2.5}))}),'no ladder','No context ladder yet: placed at its raw agent score'),
       it(glyph(function(s){s.appendChild(S('line',{x1:13,x2:13,y1:2,y2:17,stroke:'var(--mute)','stroke-dasharray':'3 3'}));s.appendChild(C({cx:13,cy:20,r:4,fill:'var(--panel)',stroke:'var(--mute)','stroke-width':2}))}),'latest','Latest run, when it differs from the best')),
@@ -520,6 +525,7 @@ function renderMethod(){
   add(v,E('div',{class:'method'},E('h1',{text:'How to read this'}),
     s('Model','One row per real model and recipe variant. A gateway alias such as chat is resolved per run, never taken at face value, so a model that later sits behind the same alias is not mixed in.'),
     s('Speed','Decode tokens per second of one request at 1k context, from the speed suite (GuideLLM single stream if there is no suite run). The best run is shown; when the latest run is different its number and the reason are shown under it.'),
+    s('Evidence ring','The ring around each dot is as long as the evidence behind its score: the share of the full bench that feeds it. Weights favour harder evidence: an A2A cell 1, context ladder rungs 1 (8k, 20k), 2 (40k, 60k), 3 (80k, 100k) and 4 (130k), ladder v2 up to 12 by the depth its sessions reached (full at 40k), agent tasks 2 (medium) or 3 (hard) on the small and realistic profiles. Every cell counts by its repetitions out of 5. No-data and not runnable cells, runs that never reached the model, non-comparable stacks and agent tasks on an older tool catalogue add nothing. The colour is production reliability.'),
     s('Agents','Per agent and episode the cell value is pass rate times one minus the loop rate. The agent score is the mean over the cells a model has, best result per cell. A partial run is flagged and a model with fewer cells than the others says so. A missing cell is missing, never zero.'),
     s('Context ladder','Does the model still call the right tool with valid arguments when the history grows from 8k to 130k tokens? It is a single call after a schema lookup, so a clean ladder does not prove a model survives a long multi-step session.'),
     s('Production','Failed (5xx) share of gateway requests and the share of successful calls that ran to 32,000 tokens or more, from the LiteLLM usage database export. Windows that attribute the shared alias to an engine are listed in the evidence. The gateway does not record tool-call failures or loops.'),

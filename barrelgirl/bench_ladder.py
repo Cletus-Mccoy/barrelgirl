@@ -125,7 +125,7 @@ def entities(models):
         variants = {}
 
         def ent(vn):
-            return variants.setdefault(vn, {"model": m, "variant": vn, "tags": tags, "cells": {}, "ladders": [], "stacks": []})
+            return variants.setdefault(vn, {"model": m, "variant": vn, "tags": tags, "cells": {}, "ladders": [], "tasks": [], "stacks": []})
         for st in m.setups:
             agent = st.get("agent")
             if not agent or agent == "chat":
@@ -159,6 +159,8 @@ def entities(models):
                     "passed": sum(1 for r in rs if r["passed"]), "outcomes": dict(Counter(r.get("outcome") or "?" for r in rs)),
                     "stem": st["stem"], "repeats": sorted(r.get("repeat", 1) for r in rs),
                     "partial": bool((st["rep"].get("params") or {}).get("partial"))})
+        for tk in getattr(m, "tasks", []):
+            ent(variant_name(tag_of(tk["run"]), tags))["tasks"].append(tk)
         for lad in getattr(m, "ladders", []):
             e = ent(variant_name(tag_of(lad["run"]), tags))
             e["ladders"].append(lad)

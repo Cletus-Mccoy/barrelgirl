@@ -340,6 +340,68 @@ def by_title(data, mode="std"):
     return {r["title"]: r for r in data["modes"][mode]["ents"]}
 
 
+class Evidence(unittest.TestCase):
+    """card 27: the ring shows how well a score is backed, not how complete the bench is."""
+    FULL_LADDER = {"rungs": [{"tokens": t, "label": f"{t // 1000}k", "n": 5} for t in bench_atlas.LADDER_WEIGHTS], "max_tokens": 130000}
+    FULL_L2 = {"max_tokens": 40000, "sessions": 5}
+
+    def grid(self, n=5, cells=9, nodata=0):
+        return {"grid": [{"n": n, "nodata": i < nodata} for i in range(cells)]}
+
+    def test_full_without_tasks_is_the_share_of_the_rest(self):
+        ev = bench_atlas.evidence_record({"tasks": []}, self.grid(), self.FULL_LADDER, self.FULL_L2, 9)
+        self.assertEqual(ev["pct"], round(100 * (9 + 16 + 12) / (9 + 16 + 12 + 20)))
+        self.assertEqual(ev["thin"], ["no agent tasks"])
+
+    def test_repetitions_scale_the_weight(self):
+        one = bench_atlas.evidence_record({"tasks": []}, self.grid(n=1), self.FULL_LADDER, self.FULL_L2, 9)
+        five = bench_atlas.evidence_record({"tasks": []}, self.grid(n=5), self.FULL_LADDER, self.FULL_L2, 9)
+        self.assertEqual(one["parts"][0]["earned"], 9 * 1 / 5)
+        self.assertLess(one["pct"], five["pct"])
+        self.assertIn("9 agent cells under 5 repetitions", one["thin"])
+
+    def test_no_data_and_not_runnable_cells_add_nothing(self):
+        ev = bench_atlas.evidence_record({"tasks": []}, self.grid(nodata=4), self.FULL_LADDER, self.FULL_L2, 9)
+        self.assertEqual(ev["parts"][0]["earned"], 5.0)
+        self.assertIn("agents 5 of 9 cells", ev["thin"])
+
+    def test_deep_rungs_weigh_more(self):
+        shallow = {"rungs": [{"tokens": 8000, "label": "8k", "n": 5}, {"tokens": 20000, "label": "20k", "n": 5}], "max_tokens": 20000}
+        deep = {"rungs": [{"tokens": 100000, "label": "100k", "n": 5}, {"tokens": 130000, "label": "130k", "n": 5}], "max_tokens": 130000}
+        a = bench_atlas.evidence_record({"tasks": []}, self.grid(), shallow, None, 9)
+        b = bench_atlas.evidence_record({"tasks": []}, self.grid(), deep, None, 9)
+        self.assertEqual((a["parts"][1]["earned"], b["parts"][1]["earned"]), (2.0, 7.0))
+        self.assertIn("context ladder only to 20k", a["thin"])
+        self.assertIn("no ladder v2", a["thin"])
+
+    def test_ladder_v2_by_depth_and_sessions(self):
+        half = bench_atlas.evidence_record({"tasks": []}, self.grid(), self.FULL_LADDER, {"max_tokens": 20000, "sessions": 5}, 9)
+        few = bench_atlas.evidence_record({"tasks": []}, self.grid(), self.FULL_LADDER, {"max_tokens": 60000, "sessions": 2}, 9)
+        self.assertEqual(half["parts"][2]["earned"], 6.0)
+        self.assertEqual(few["parts"][2]["earned"], round(12 * 2 / 5, 2))
+        self.assertIn("ladder v2 only to 20k", half["thin"])
+        self.assertIn("ladder v2 2 sessions", few["thin"])
+
+    def test_nothing_measured_is_zero(self):
+        ev = bench_atlas.evidence_record({"tasks": []}, None, None, None, 9)
+        self.assertEqual(ev["pct"], 0)
+
+    @unittest.skipUnless((FILES / "tool_profiles.py").exists(), "tool profiles land with card 25")
+    def test_agent_tasks_count_only_on_todays_catalogue(self):
+        import tool_profiles as tp
+        def run(profile, hsh=None, n=5):
+            rec = tp.Profile(profile).record()
+            if hsh: rec = dict(rec, hash=hsh)
+            return {"data": {"profile": rec, "summary": {t: {"n": n} for t in bench_atlas.TASK_WEIGHTS}}}
+        full = bench_atlas.evidence_record({"tasks": [run("small"), run("realistic")]}, self.grid(), self.FULL_LADDER, self.FULL_L2, 9)
+        self.assertEqual((full["pct"], full["thin"]), (100, []))
+        old = bench_atlas.evidence_record({"tasks": [run("small", hsh="0" * 16)]}, self.grid(), self.FULL_LADDER, self.FULL_L2, 9)
+        self.assertIn("no agent tasks", old["thin"])
+        one = bench_atlas.evidence_record({"tasks": [run("small")]}, self.grid(), self.FULL_LADDER, self.FULL_L2, 9)
+        self.assertIn("agent tasks not on realistic", one["thin"])
+        self.assertEqual(one["parts"][3]["earned"], 10.0)
+
+
 class Atlas(unittest.TestCase):
     def test_five_numbers(self):
         ink = by_title(build(rel=reliability(failed_pct=4.0)))["Ink"]

@@ -62,7 +62,8 @@ def filtered(e, std, include_nc):
     keep = (lambda x: True) if include_nc else (lambda x: ok_stack(x.get("hash"), std))
     cells = {c: [x for x in es if keep(x)] for c, es in e["cells"].items()}
     return dict(e, cells={c: es for c, es in cells.items() if es},
-                ladders=[l for l in e["ladders"] if include_nc or ok_stack(lad.stack_hash(l["run"]), std)])
+                ladders=[l for l in e["ladders"] if include_nc or ok_stack(lad.stack_hash(l["run"]), std)],
+                tasks=[t for t in e.get("tasks", []) if include_nc or ok_stack(lad.stack_hash(t["run"]), std)])
 
 
 # ---- speed -----------------------------------------------------------------------------------------
@@ -191,6 +192,93 @@ def ladder2_record(fe, cells):
                 "fixture_only": bool(d.get("fixture_only")), "when": newest["when"][:10] if newest else None, "dir": newest["dir"] if newest else None})
     rec["ttft_top"] = None
     return rec
+
+
+# ---- evidence: how well a model's score is backed (card 27) -------------------------------------------
+# Not how complete the bench is, but how representative the score is: only results that feed the score count (no-data and
+# not runnable cells, runs that never reached the model and non-comparable stacks add nothing), a cell earns its weight times
+# repetitions over FULL_REPS, and harder evidence weighs more (deeper context, tougher tasks).
+FULL_REPS = 5
+LADDER_WEIGHTS = {8000: 1, 20000: 1, 40000: 2, 60000: 2, 80000: 3, 100000: 3, 130000: 4}
+LADDER2_WEIGHT, LADDER2_DEPTH = 12, 40000   # a v2 session is built to grow to about 40k; deeper counts the same
+TASK_WEIGHTS = {"multistep": 2, "discovery": 2, "recovery": 3, "stop": 3}
+TASK_PROFILES = ("small", "realistic")
+
+
+def _reps(n):
+    return min(max(n or 0, 0), FULL_REPS) / FULL_REPS
+
+
+def evidence_record(fe, ag, lg, l2, n_a2a):
+    """{pct, parts: [{name, earned, max}], thin: [what is thin or missing]}. lg is the v1 ladder record (None when only v2 exists)."""
+    parts, thin = [], []
+    # agents over A2A: one point per cell of the comparison set, scaled by repetitions
+    a_max = float(n_a2a or 0)
+    rows = [g for g in (ag or {}).get("grid", []) if not g.get("nodata")]
+    a_got = sum(_reps(g.get("n")) for g in rows)
+    if a_max:
+        parts.append({"name": "agents", "earned": round(a_got, 2), "max": a_max})
+        if not rows:
+            thin.append("no agent cells")
+        else:
+            low = sum(1 for g in rows if (g.get("n") or 0) < FULL_REPS)
+            if len(rows) < a_max:
+                thin.append(f"agents {len(rows)} of {int(a_max)} cells")
+            if low:
+                thin.append(f"{low} agent cell{'s' if low > 1 else ''} under {FULL_REPS} repetitions")
+    # ladder v1 by depth
+    l_max = float(sum(LADDER_WEIGHTS.values()))
+    l_got = sum(LADDER_WEIGHTS.get(r["tokens"], 0) * _reps(r.get("n")) for r in (lg or {}).get("rungs", []))
+    parts.append({"name": "context ladder", "earned": round(l_got, 2), "max": l_max})
+    if not lg:
+        thin.append("no context ladder")
+    else:
+        if (lg.get("max_tokens") or 0) < 130000:
+            thin.append(f"context ladder only to {(lg.get('max_tokens') or 0) // 1000}k")
+        low = [r["label"] for r in lg.get("rungs", []) if (r.get("n") or 0) < FULL_REPS]
+        if low:
+            thin.append("ladder rungs under %d repetitions: %s" % (FULL_REPS, ", ".join(low)))
+    # ladder v2: the deepest rung reached, scaled by sessions
+    l2_got = 0.0
+    if l2:
+        depth = min((l2.get("max_tokens") or 0) / LADDER2_DEPTH, 1.0)
+        l2_got = LADDER2_WEIGHT * depth * _reps(l2.get("sessions"))
+    parts.append({"name": "ladder v2", "earned": round(l2_got, 2), "max": float(LADDER2_WEIGHT)})
+    if not l2:
+        thin.append("no ladder v2")
+    else:
+        if (l2.get("max_tokens") or 0) < LADDER2_DEPTH:
+            thin.append(f"ladder v2 only to {(l2.get('max_tokens') or 0) // 1000}k")
+        if (l2.get("sessions") or 0) < FULL_REPS:
+            thin.append(f"ladder v2 {l2.get('sessions') or 0} sessions")
+    # agent tasks on the standard profiles, only with today's catalogue hash
+    hashes = {}
+    try:
+        import tool_profiles as tp
+        hashes = {p: tp.Profile(p).record()["hash"] for p in TASK_PROFILES}
+    except Exception:  # noqa: BLE001 - no profiles module: tasks simply earn nothing
+        pass
+    t_max = float(sum(TASK_WEIGHTS.values()) * len(TASK_PROFILES))
+    best = {}
+    for t in fe.get("tasks", []):
+        d = t["data"]; prof = d.get("profile") or {}
+        if prof.get("name") not in hashes or prof.get("hash") != hashes[prof["name"]] or d.get("contaminated"):
+            continue
+        for task, sm in (d.get("summary") or {}).items():
+            if task in TASK_WEIGHTS:
+                k = (prof["name"], task)
+                best[k] = max(best.get(k, 0), sm.get("n") or 0)
+    t_got = sum(TASK_WEIGHTS[k[1]] * _reps(n) for k, n in best.items())
+    parts.append({"name": "agent tasks", "earned": round(t_got, 2), "max": t_max})
+    if not best:
+        thin.append("no agent tasks")
+    else:
+        missing = [p for p in TASK_PROFILES if not any(k[0] == p for k in best)]
+        if missing:
+            thin.append("agent tasks not on " + " or ".join(missing))
+    total = sum(p["max"] for p in parts)
+    got = sum(p["earned"] for p in parts)
+    return {"pct": round(100 * got / total) if total else 0, "parts": parts, "thin": thin}
 
 
 # ---- production reliability (optional file) -----------------------------------------------------------
@@ -439,6 +527,7 @@ def entity_record(e, idx, std, include_nc, cells, rel):
         lg = dict(l2, v2=True)
     pr = prod_record(rel, e["key"])
     st = stack_record(e, std)
+    ev = evidence_record(fe, ag, None if (lg or {}).get("v2") else lg, l2, len(a2a))
     gaps = []
     if not sp:
         gaps.append("speed")
@@ -463,7 +552,7 @@ def entity_record(e, idx, std, include_nc, cells, rel):
                  "provisional": bool(lg.get("v2")) or (lg.get("max_tokens") or 0) < 100000, "depth": lg.get("max_tokens"),
                  "latest": round(ag["latest"] * lg["min"] / 100, 1) if ag.get("latest") is not None else None}
     return {"id": e["key"], "model": m.key, "ready": ready, "kind": st.get("kind", "vllm"), "title": e["title"], "org": m.org, "variant": e["variant"], "color": idx % 8, "params": model_params(e["title"]), "weights": WEIGHTS.get(m.key),
-            "speed": sp, "agents": ag, "ladder": lg, "ladder2": l2, "prod": pr, "stack": st, "gaps": gaps,
+            "speed": sp, "agents": ag, "ladder": lg, "ladder2": l2, "prod": pr, "stack": st, "gaps": gaps, "evidence": ev,
             "empty": not (sp or ag or lg or l2)}
 
 
