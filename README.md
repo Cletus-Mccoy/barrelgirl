@@ -13,6 +13,8 @@ engine and shows it on one static page:
 - **engines**: a local vLLM engine, a local Ollama server or a hosted model behind the gateway (`--engine-kind vllm|ollama|api` on `vbench2.py`, `ladder2.py`, `stamp.py`; `ladder.py` takes `vllm|api`). Ollama and hosted runs have no `/metrics`, so the busy check is skipped;
 - **stack snapshots**: every run carries the effective gateway sampling, the engine's chat template defaults and the agent images (`stack_gateway.py`, `stamp.py`), so results from different stacks are never compared silently.
 
+**The bench standard** (`standard.py`, docs/BENCH-PROTOCOL.md): every model runs the same full suite, nothing is optional; the page shows how much of it backs each score.
+
 `history.py` reads the result folders and writes `index.html`: a verdict page, a compare view, one screen per model and an evidence drawer behind every number. The verdict chart plots speed against agent readiness (agent score times the weakest context rung), one dot per model sized by its weights in GB (`weights.json`), production reliability as the ring, and pills to show or hide local vLLM, local Ollama and hosted models.
 
 ## Running it

@@ -10,7 +10,8 @@ a fixed, versioned catalogue of synthetic tools (no real service behind them, a 
   eager      the realistic catalogue sent up front as plain functions, the way an agent without deferred discovery gets it
 
 Every result file carries the profile name, its mode, its tool count and a hash of the canonical catalogue (profile_record), so a
-page compares only cells with the same profile and a changed catalogue can never pass for the old one.
+page compares only cells with the same profile and a changed catalogue can never pass for the old one. All three profiles are part of
+the bench standard (standard.py, card 29): every model runs every profile, none is optional.
 
 usage: tool_profiles.py [PROFILE]   print the record of one profile (default: all)"""
 import hashlib, json, sys

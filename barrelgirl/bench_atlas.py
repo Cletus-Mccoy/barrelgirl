@@ -197,23 +197,28 @@ def ladder2_record(fe, cells):
 # ---- evidence: how well a model's score is backed (card 27) -------------------------------------------
 # Not how complete the bench is, but how representative the score is: only results that feed the score count (no-data and
 # not runnable cells, runs that never reached the model and non-comparable stacks add nothing), a cell earns its weight times
-# repetitions over FULL_REPS, and harder evidence weighs more (deeper context, tougher tasks).
-FULL_REPS = 5
-LADDER_WEIGHTS = {8000: 1, 20000: 1, 40000: 2, 60000: 2, 80000: 3, 100000: 3, 130000: 4}
-LADDER2_WEIGHT, LADDER2_DEPTH = 12, 40000   # a v2 session is built to grow to about 40k; deeper counts the same
-TASK_WEIGHTS = {"multistep": 2, "discovery": 2, "recovery": 3, "stop": 3}
-TASK_PROFILES = ("small", "realistic")
+# its repetitions over the standard's repetitions, and harder evidence weighs more. The suite and the weights are the bench
+# standard (standard.py, card 29): every model is measured against the same full suite.
+import standard as _std  # noqa: E402
+FULL_REPS = _std.STANDARD["a2a"]["reps"]
+LADDER_REPS = _std.STANDARD["ladder"]["reps"]
+LADDER_WEIGHTS = _std.WEIGHTS["ladder_rung"]
+LADDER2_WEIGHT, LADDER2_DEPTH, LADDER2_SESSIONS = _std.WEIGHTS["ladder2"], _std.STANDARD["ladder2"]["depth"], _std.STANDARD["ladder2"]["sessions"]
+TASK_WEIGHTS = _std.WEIGHTS["task"]
+TASK_PROFILES = tuple(_std.STANDARD["tasks"]["profiles"])
+TASK_REPS = _std.STANDARD["tasks"]["reps"]
 
 
-def _reps(n):
-    return min(max(n or 0, 0), FULL_REPS) / FULL_REPS
+def _reps(n, full=None):
+    full = full or FULL_REPS
+    return min(max(n or 0, 0), full) / full
 
 
-def evidence_record(fe, ag, lg, l2, n_a2a):
+def evidence_record(fe, ag, lg, l2):
     """{pct, parts: [{name, earned, max}], thin: [what is thin or missing]}. lg is the v1 ladder record (None when only v2 exists)."""
     parts, thin = [], []
-    # agents over A2A: one point per cell of the comparison set, scaled by repetitions
-    a_max = float(n_a2a or 0)
+    # agents over A2A: one point per cell of the standard (every agent x every episode), scaled by repetitions
+    a_max = float(_std.a2a_cells() * _std.WEIGHTS["a2a_cell"])
     rows = [g for g in (ag or {}).get("grid", []) if not g.get("nodata")]
     a_got = sum(_reps(g.get("n")) for g in rows)
     if a_max:
@@ -228,28 +233,28 @@ def evidence_record(fe, ag, lg, l2, n_a2a):
                 thin.append(f"{low} agent cell{'s' if low > 1 else ''} under {FULL_REPS} repetitions")
     # ladder v1 by depth
     l_max = float(sum(LADDER_WEIGHTS.values()))
-    l_got = sum(LADDER_WEIGHTS.get(r["tokens"], 0) * _reps(r.get("n")) for r in (lg or {}).get("rungs", []))
+    l_got = sum(LADDER_WEIGHTS.get(r["tokens"], 0) * _reps(r.get("n"), LADDER_REPS) for r in (lg or {}).get("rungs", []))
     parts.append({"name": "context ladder", "earned": round(l_got, 2), "max": l_max})
     if not lg:
         thin.append("no context ladder")
     else:
         if (lg.get("max_tokens") or 0) < 130000:
             thin.append(f"context ladder only to {(lg.get('max_tokens') or 0) // 1000}k")
-        low = [r["label"] for r in lg.get("rungs", []) if (r.get("n") or 0) < FULL_REPS]
+        low = [r["label"] for r in lg.get("rungs", []) if (r.get("n") or 0) < LADDER_REPS]
         if low:
-            thin.append("ladder rungs under %d repetitions: %s" % (FULL_REPS, ", ".join(low)))
+            thin.append("ladder rungs under %d repetitions: %s" % (LADDER_REPS, ", ".join(low)))
     # ladder v2: the deepest rung reached, scaled by sessions
     l2_got = 0.0
     if l2:
         depth = min((l2.get("max_tokens") or 0) / LADDER2_DEPTH, 1.0)
-        l2_got = LADDER2_WEIGHT * depth * _reps(l2.get("sessions"))
+        l2_got = LADDER2_WEIGHT * depth * _reps(l2.get("sessions"), LADDER2_SESSIONS)
     parts.append({"name": "ladder v2", "earned": round(l2_got, 2), "max": float(LADDER2_WEIGHT)})
     if not l2:
         thin.append("no ladder v2")
     else:
         if (l2.get("max_tokens") or 0) < LADDER2_DEPTH:
             thin.append(f"ladder v2 only to {(l2.get('max_tokens') or 0) // 1000}k")
-        if (l2.get("sessions") or 0) < FULL_REPS:
+        if (l2.get("sessions") or 0) < LADDER2_SESSIONS:
             thin.append(f"ladder v2 {l2.get('sessions') or 0} sessions")
     # agent tasks on the standard profiles, only with today's catalogue hash
     hashes = {}
@@ -268,7 +273,7 @@ def evidence_record(fe, ag, lg, l2, n_a2a):
             if task in TASK_WEIGHTS:
                 k = (prof["name"], task)
                 best[k] = max(best.get(k, 0), sm.get("n") or 0)
-    t_got = sum(TASK_WEIGHTS[k[1]] * _reps(n) for k, n in best.items())
+    t_got = sum(TASK_WEIGHTS[k[1]] * _reps(n, TASK_REPS) for k, n in best.items())
     parts.append({"name": "agent tasks", "earned": round(t_got, 2), "max": t_max})
     if not best:
         thin.append("no agent tasks")
@@ -527,7 +532,7 @@ def entity_record(e, idx, std, include_nc, cells, rel):
         lg = dict(l2, v2=True)
     pr = prod_record(rel, e["key"])
     st = stack_record(e, std)
-    ev = evidence_record(fe, ag, None if (lg or {}).get("v2") else lg, l2, len(a2a))
+    ev = evidence_record(fe, ag, None if (lg or {}).get("v2") else lg, l2)
     gaps = []
     if not sp:
         gaps.append("speed")

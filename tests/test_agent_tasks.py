@@ -58,6 +58,26 @@ class Profiles(unittest.TestCase):
         with self.assertRaises(ValueError): tp.Profile("huge")
 
 
+class Standard(unittest.TestCase):
+    """card 29: the bench standard is one definition, and it matches what the runners can run."""
+
+    def test_standard_matches_the_code(self):
+        import standard, a2a_episodes
+        st = standard.STANDARD
+        self.assertEqual(st["tasks"]["profiles"], list(tp.PROFILES))            # every profile is required, none optional
+        self.assertEqual(st["tasks"]["tasks"], list(at.TASKS))
+        self.assertEqual(st["a2a"]["episodes"], list(a2a_episodes.EPISODES))
+        self.assertEqual(set(st["ladder"]["rungs"]), set(standard.WEIGHTS["ladder_rung"]))
+        self.assertEqual(set(st["tasks"]["tasks"]), set(standard.WEIGHTS["task"]))
+        self.assertEqual(at.parse(["x", "y", "--fixture-only", "--profile", "small"]).reps, st["tasks"]["reps"])
+
+    def test_full_evidence_sums_the_standard(self):
+        import standard
+        m = standard.max_weights()
+        self.assertEqual(m["agent tasks"], 10 * 3)
+        self.assertEqual(m["agents"], 9)
+
+
 class WorldTests(unittest.TestCase):
     def test_facts_pinned_distractors_vary(self):
         p = tp.Profile("small")

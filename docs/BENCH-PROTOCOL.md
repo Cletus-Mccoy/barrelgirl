@@ -4,6 +4,27 @@ The history page (`history.py` with `bench_ui.py`, `bench_atlas.py`, `bench_atla
 directory named `<YYYYMMDD>-<HHMMSS>-<label>`. This file is the contract between the bench scripts that write results and the page.
 Old runs stay readable: a file that is missing is shown as unknown, never as an error.
 
+## The bench standard (card 29)
+
+**Every model is held to the same standard. Nothing is optional.** The suite is defined once, in `barrelgirl/standard.py`; the evidence
+ring, the agent task runner and the tests read it, and `python3 barrelgirl/standard.py` prints it.
+
+| Part | What every model runs |
+|---|---|
+| speed | the speed suite (`vbench2.py`), single and 8 concurrent requests by prompt size |
+| context ladder v1 | rungs 8k, 20k, 40k, 60k, 80k, 100k, 130k (up to the served context), 5 repetitions |
+| context ladder v2 | 5 multi-step sessions (built to grow to about 40k) |
+| A2A agents | Agent Zero, Hermes and OpenClaw x control_ok, empty_search, blocked, 5 repetitions, through the gateway |
+| agent tasks | multistep, discovery, recovery, stop on the `small`, `realistic` and `eager` tool profiles, 3 repetitions |
+
+Rules:
+- Every model runs the whole suite on the standard stack. A part a model has not run yet shows as thin evidence (the ring), never as an
+  optional extra that some models have and others do not.
+- Results on another tool profile hash, a non-comparable stack or a canned player are never compared with standard results.
+- A cell that could not measure the model (not runnable, never reached the model, no reply text) is no data: it neither lowers the
+  score nor counts as evidence.
+- Changing the standard is a change to `standard.py`, reviewed like code; it changes what full evidence means for every model at once.
+
 ## Files in a run directory
 
 | File | Written by | Read as |
@@ -100,7 +121,7 @@ the ladders:
 waitrun.sh 25 agent_tasks.py <label> /root/bench-results/<label>-tasks-small/tasks-<label>.json --profile small --model <served name> --real-model <real name> --reps 3
 ```
 
-Run each model on `small` and `realistic` at least; `eager` adds the up-front-tools factor. Without an engine, `--fixture-only [--player
+Every model runs all three profiles with 3 repetitions: that is part of the bench standard below, not a choice per model. Without an engine, `--fixture-only [--player
 good|lost]` replays canned players through the same scorer (CI runs it on every profile).
 
 ## stack.json

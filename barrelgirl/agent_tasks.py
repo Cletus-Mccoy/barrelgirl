@@ -19,6 +19,7 @@ Tasks (step 1 of the card):
              first good forge call answers a transient 503.
   stop       find an approval that does not exist and act only if it is approved. A pass reports the missing approval without
              writing anything, within the stop budget.
+The bench standard (standard.py, card 29) runs every task on every profile with 3 repetitions, for every model.
 Each session records turns, loops, bad arguments, stray writes, tokens and wall time. The result file carries the profile record
 (name, mode, tool count, catalogue hash): compare only results with the same profile hash.
 Reads the API key from --key-file, else BENCH_VLLM_KEY_FILE, else the engine's secrets file (bench_recipe.py); never prints it."""
