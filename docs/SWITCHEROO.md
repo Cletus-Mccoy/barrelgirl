@@ -25,6 +25,14 @@ container name, the HF cache and the folders local weights may live in. A recipe
 refused, so the switcheroo never downloads a model and never fetches new remote code. `swap_policy.py POLICY RECIPE...` checks recipes
 by hand.
 
+## Engine kinds (card 30)
+
+`kinds` in the policy lists the engine kinds a recipe may use (default `["vllm"]`). With `ollama` (and the launch
+`ollama-model` in `launches`) the switcheroo also starts Ollama model trials: the model must already be in the production Ollama
+at `ollama_url` (checked against its `/api/tags`, never pulled), `serve.parameters` may only use `ollama_params` with numbers or
+safe words, and the trial always gets the one name `ollama_trial_name` (default `bench-trial`), so a static gateway alias can route
+to it and the engine host needs no gateway credentials. An Ollama trial skips the vLLM busy check, because production keeps running.
+
 ## A swap
 
 1. `POST /api/swap` with the recipe (from the store), its version and store hash, minutes, and optionally bench, force and a note.

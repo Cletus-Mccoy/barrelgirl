@@ -18,12 +18,16 @@ docker or a shell has to be on a list the site wrote, or made of characters that
   weights        hf: already in policy hf_cache (the switcheroo never downloads a model, so it never fetches new remote code);
                  local: weights_path_on_host under one of policy local_weights_roots and present
   launch         in policy launches; compose-serve renders the args into a shell script, so there JSON values are refused as well
+  kind           in policy kinds (default vllm only). An Ollama recipe (kind ollama, launch ollama-model, card 30) never touches
+                 docker: the model must already be in the production Ollama at policy ollama_url (the switcheroo never pulls),
+                 its name is an Ollama name, serve.parameters only use policy ollama_params with numbers or safe words, and the
+                 trial is created under the fixed policy ollama_trial_name
 
 usage:
   swap_policy.py POLICY.json RECIPE...     check recipes against a policy, exit 1 on problems
 The policy is a JSON file owned by root on the engine host (rendered by the deployment); keys missing from it take the defaults below,
 and an empty list means nothing is allowed."""
-import json, os, re, sys
+import json, os, re, sys, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bench_recipe as br  # noqa: E402
@@ -35,6 +39,7 @@ FLAG = re.compile(r"--[a-z0-9][a-z0-9-]*(\.[a-z0-9_]+)*\Z")   # vLLM takes dotte
 CONTAINER = re.compile(r"[a-z0-9][a-z0-9_.-]{0,62}\Z")
 IMAGE = re.compile(r"[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_.-]+)?\Z")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
+OLLAMA_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]*(/[a-z0-9][a-z0-9_.-]*)*(:[A-Za-z0-9_.-]+)?\Z")
 
 DEFAULTS = {
     "host": "",                       # the recipe host must be this name ("" = not checked)
@@ -52,6 +57,10 @@ DEFAULTS = {
     "local_weights_roots": [],
     "max_minutes": 180,               # the swap tool holds at most 3 h
     "min_minutes": 5,
+    "kinds": ["vllm"],                # engine kinds a recipe may use here; add "ollama" (and launch ollama-model) for model trials
+    "ollama_url": "http://127.0.0.1:11434",   # the production Ollama; an Ollama trial lives inside it
+    "ollama_trial_name": "bench-trial",       # the one name a trial is created under (a static gateway alias can route to it)
+    "ollama_params": ["num_ctx", "temperature", "top_p", "top_k", "min_p", "repeat_penalty", "num_predict", "seed"],
 }
 DENY_ENV = {"VLLM_API_KEY", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONSTARTUP", "PATH"}
 
@@ -101,6 +110,48 @@ def json_value_ok(text):
     return True
 
 
+def ollama_models(url):
+    """Names of the models in the Ollama at URL (its /api/tags), None when it does not answer."""
+    try:
+        data = json.load(urllib.request.urlopen(url.rstrip("/") + "/api/tags", timeout=5))
+        return {x.get("name") for x in data.get("models", [])} | {x.get("model") for x in data.get("models", [])}
+    except Exception:
+        return None
+
+
+def check_ollama(recipe, p, check_weights=True):
+    """An Ollama model trial (card 30): no docker, no image; the model must already be in the production Ollama."""
+    errs = []
+    e, s, m = recipe["engine"], recipe["serve"], recipe["model"]
+    if e.get("launch") not in p["launches"]:
+        errs.append("engine.launch %r is not allowed here (%s)" % (e.get("launch"), ", ".join(p["launches"])))
+    for k in ("image", "image_digest"):
+        if e.get(k):
+            errs.append("engine.%s has no meaning for an Ollama trial" % k)
+    for k in ("docker", "mounts", "env", "command_prefix", "speculative_config", "container_name"):
+        if s.get(k):
+            errs.append("serve.%s has no meaning for an Ollama trial" % k)
+    if not OLLAMA_NAME.match(str(m.get("name", ""))):
+        errs.append("model.name is not an Ollama model name")
+    for n in s["served_names"]:
+        if not OLLAMA_NAME.match(str(n)):
+            errs.append("served name %r has unsafe characters" % n)
+    for k, v in (s.get("parameters") or {}).items():
+        if k not in p["ollama_params"]:
+            errs.append("parameter %r is not allowed (%s)" % (k, ", ".join(p["ollama_params"])))
+        elif isinstance(v, bool) or not (isinstance(v, (int, float)) or (isinstance(v, str) and SAFE.match(v))):
+            errs.append("parameter %s must be a number or a safe word" % k)
+    if not OLLAMA_NAME.match(str(p["ollama_trial_name"])) or p["ollama_trial_name"] == m.get("name"):
+        errs.append("policy ollama_trial_name must be a plain name other than the model")
+    if check_weights:
+        have = ollama_models(p["ollama_url"])
+        if have is None:
+            errs.append("the Ollama at %s does not answer" % p["ollama_url"])
+        elif m.get("name") not in have:
+            errs.append("model %s is not in the Ollama of this host (the switcheroo never pulls)" % m.get("name"))
+    return errs
+
+
 def check(recipe, policy, check_weights=True):
     """Problems of RECIPE under POLICY (a dict from load or DEFAULTS); an empty list means the switcheroo may start it."""
     errs = br.validate(recipe)
@@ -110,8 +161,11 @@ def check(recipe, policy, check_weights=True):
     e, s, m = recipe["engine"], recipe["serve"], recipe["model"]
     if p["host"] and recipe["host"] != p["host"]:
         errs.append("recipe host %r is not this host (%s)" % (recipe["host"], p["host"]))
-    if e.get("kind") != "vllm":
-        errs.append("engine.kind must be vllm")
+    if e.get("kind") not in p["kinds"]:
+        errs.append("engine.kind %r is not allowed here (%s)" % (e.get("kind"), ", ".join(p["kinds"])))
+        return errs
+    if e.get("kind") == "ollama":
+        return errs + check_ollama(recipe, p, check_weights)
     if e.get("launch") not in p["launches"]:
         errs.append("engine.launch %r is not allowed here (%s)" % (e.get("launch"), ", ".join(p["launches"])))
     if not image_allowed(e.get("image"), p["images"]):

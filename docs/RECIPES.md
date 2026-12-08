@@ -18,6 +18,30 @@ One file per way a model is served for benchmarking. Recipes are the source of t
 `files/bench_recipe.py` validates recipes (`validate`), prints the launch command (`docker-run`) and writes `manifest.json` and `recipe.json` into a result directory (`stamp`).
 The manifest records the recipe id and hash, the git commit, the live facts, and any drift between them. A run with drift is marked not clean.
 
+## Ollama model trials (card 30)
+
+`engine.kind` is `vllm` (launch `compose-serve` or `docker-run`) or `ollama` (launch `ollama-model`). An Ollama recipe is a model
+trial inside the running production Ollama: no image, no docker, no args.
+
+```yaml
+schema: 1
+id: qwen3-14b-ollama-32k
+title: Qwen3 14B in Ollama, 32k context
+host: gpu-host
+model: { name: "qwen3:14b", source: ollama }   # already in the host's Ollama; a trial never pulls
+engine: { kind: ollama, launch: ollama-model }
+serve:
+  served_names: ["qwen3:14b"]
+  args: []
+  parameters: { num_ctx: 32768, temperature: 0.6 }   # Ollama model parameters, as in a Modelfile PARAMETER line
+thinking: {}
+provenance: { state: reconstructed }
+```
+
+`recipe_swap.py` creates the trial name (`--trial-name`, default `bench-trial`) from the model with those parameters through
+Ollama's create API, loads it, benches it with the `ollama` engine kind, holds it, and deletes the trial name on restore.
+Production models keep serving the whole time; the trial shares GPU memory with whatever else is loaded.
+
 ## Variants (card 1114)
 
 A variant is a separate recipe file whose id extends the base id; the bench page shows it as its own line, labelled by the difference.

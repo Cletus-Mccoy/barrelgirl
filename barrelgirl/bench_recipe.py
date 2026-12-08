@@ -15,7 +15,10 @@ import hashlib, json, os, shlex, subprocess, sys, time
 SCHEMA = 1
 REQUIRED = {"schema": int, "id": str, "title": str, "host": str, "model": dict, "engine": dict, "serve": dict, "thinking": dict, "provenance": dict}
 STATES = ("captured", "reconstructed")
-LAUNCHES = ("compose-serve", "docker-run")   # compose-serve: rewrite the production serve.sh and recreate; docker-run: a separate container
+LAUNCHES = ("compose-serve", "docker-run", "ollama-model")
+# compose-serve: rewrite the production serve.sh and recreate; docker-run: a separate container; ollama-model: a model trial inside
+# the running production Ollama (card 30): the trial name is created from a model already on the host, production keeps running.
+KINDS = {"vllm": ("compose-serve", "docker-run"), "tensorfold": ("docker-run",), "ollama": ("ollama-model",)}
 
 
 # ---- where the host helpers find the engine, its key, the recipes and the results -------------------------------------
@@ -108,9 +111,13 @@ def validate(r):
         errs.append("schema must be %d" % SCHEMA)
     if not r["model"].get("name"):
         errs.append("model.name is required")
-    for k in ("kind", "image"):
-        if not r["engine"].get(k):
-            errs.append("engine.%s is required" % k)
+    kind = r["engine"].get("kind")
+    if kind not in KINDS:
+        errs.append("engine.kind must be one of %s" % (tuple(KINDS),))
+    elif r["engine"].get("launch") in LAUNCHES and r["engine"]["launch"] not in KINDS[kind]:
+        errs.append("engine.launch %s does not fit engine.kind %s" % (r["engine"]["launch"], kind))
+    if kind != "ollama" and not r["engine"].get("image"):
+        errs.append("engine.image is required")
     names = r["serve"].get("served_names")
     if not isinstance(names, list) or not names:
         errs.append("serve.served_names must be a non-empty list")
@@ -124,7 +131,15 @@ def validate(r):
         errs.append("engine.launch must be one of %s" % (LAUNCHES,))
     if r["engine"].get("kind") == "tensorfold" and r["engine"].get("launch") != "docker-run":
         errs.append("engine.kind tensorfold needs engine.launch docker-run (the production serve.sh is vLLM's)")
-    if r["model"].get("source") not in ("hf", "local"):
+    params = r["serve"].get("parameters", {})
+    if not isinstance(params, dict):
+        errs.append("serve.parameters must be a mapping")
+    if kind == "ollama":
+        if r["model"].get("source") != "ollama":
+            errs.append("model.source must be ollama for an Ollama recipe (a model already in the engine's store)")
+        if r["serve"].get("args"):
+            errs.append("serve.args must be empty for an Ollama recipe; Ollama settings go in serve.parameters")
+    elif r["model"].get("source") not in ("hf", "local"):
         errs.append("model.source must be hf (repo id in the HF cache) or local (a path on the host, set model.weights_path_on_host)")
     elif r["model"]["source"] == "local" and not r["model"].get("weights_path_on_host"):
         errs.append("model.weights_path_on_host is required when model.source is local")

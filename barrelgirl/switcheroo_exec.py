@@ -121,7 +121,9 @@ class Exec:
         recipe = req["recipe"]
         if active_switch_units(self.run) or other_swap_running(self.run):
             return self.result(rid, {"state": "refused", "errors": ["another swap or bench hold is running; revert it or wait"]})
-        load = engine_load(self.engine)
+        ollama = recipe.get("engine", {}).get("kind") == "ollama"
+        # an Ollama model trial runs next to production (card 30): there is no vLLM engine to find busy
+        load = None if ollama else engine_load(self.engine)
         if load and not req.get("force"):
             return self.result(rid, {"state": "refused", "errors": ["engine busy (%g running or waiting requests); retry or force" % load]})
         rfile = os.path.join(self.state, "recipes", rid + ".json")
@@ -136,6 +138,9 @@ class Exec:
                "--recipe-file", rfile, "--recipe-version", str(req["version"]), "--hold"]
         if not req.get("bench"):
             cmd.append("--no-bench")
+        if ollama:
+            p = dict(sp.DEFAULTS, **self.policy)
+            cmd += ["--ollama-url", p["ollama_url"], "--trial-name", p["ollama_trial_name"]]
         rc, out = self.run(cmd)
         if rc:
             return self.result(rid, {"state": "failed", "errors": ["systemd-run: " + out.strip()[-400:]]})

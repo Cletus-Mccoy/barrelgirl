@@ -9,6 +9,9 @@ Runs on the engine host as root. Nothing happens unless the engine is idle (no r
      docker-run starts a separate container; wait for health
   3. record the live facts, run vbench2 with the primary served name, write manifest.json and recipe.json next to the result
   4. with --hold, wait for /tmp/next-release (max 3 h) so agent benches can run from elsewhere, then restore
+An Ollama recipe (engine.kind ollama, launch ollama-model, card 30) is a model trial inside the running production Ollama: the trial
+name (--trial-name, default bench-trial) is created from a model already on the host with the recipe's serve.parameters, warmed,
+benched with the ollama engine kind and deleted on restore. Production keeps running; nothing is pulled and no container changes.
 Results go to RESULTS/LABEL/ (default ~/bench-results). Paths: flags, else BENCH_RECIPES_DIR, BENCH_VLLM_SERVICE_DIR and
 BENCH_RESULTS_DIR, else discovery (bench_recipe.py). --dry-run prints the plan and writes the files it would use, touching nothing."""
 import argparse, glob, json, os, shlex, subprocess, sys, time, urllib.request
@@ -27,6 +30,8 @@ ap.add_argument("--results", default=br.results_dir())
 ap.add_argument("--hold", action="store_true"); ap.add_argument("--no-bench", action="store_true"); ap.add_argument("--dry-run", action="store_true")
 ap.add_argument("--rows", default="1k,16k,80k,120k,c8-1k,c8-16k")
 ap.add_argument("--startup-timeout", type=int, default=1800)
+ap.add_argument("--ollama-url", default=br.engine_url("ollama"), help="the production Ollama an Ollama recipe runs in")
+ap.add_argument("--trial-name", default="bench-trial", help="the name an Ollama trial is created under")
 a = ap.parse_args()
 
 BASE = "http://127.0.0.1:8000"
@@ -71,6 +76,87 @@ if recipe["id"] != a.recipe_id:
 # where the recipe came from, for the manifest: a store export carries its store version; a file of the deployed copy keeps the git lookup
 source = {"store": "bench.sqlite", "version": a.recipe_version, "file": os.path.abspath(path), "source": "recipe store export"} if a.recipe_file else None
 out = os.path.join(a.results, a.label)
+
+
+def hold():
+    print("holding for /tmp/next-release (max 3h)", flush=True)
+    for _ in range(1080):
+        if os.path.exists("/tmp/next-release"):
+            break
+        time.sleep(10)
+    if os.path.exists("/tmp/next-release"):
+        os.remove("/tmp/next-release")
+
+
+def ollama_trial():
+    """A model trial inside the running production Ollama (card 30). Returns the exit code."""
+    url, trial, model = a.ollama_url.rstrip("/"), a.trial_name, recipe["model"]["name"]
+    params = recipe["serve"].get("parameters") or {}
+
+    def call(path, body=None, method="POST", timeout=900):
+        req = urllib.request.Request(url + path, data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Content-Type": "application/json"}, method=method)
+        return json.loads(urllib.request.urlopen(req, timeout=timeout).read().decode() or "{}")
+
+    create = {"model": trial, "from": model, "stream": False}
+    if params:
+        create["parameters"] = params
+    if trial == model:
+        sys.exit("the trial name must differ from the model")
+    if a.dry_run:
+        print("recipe %s (%s), Ollama model trial in %s: create %s from %s with %s" % (recipe["id"], recipe["provenance"]["state"], url, trial, model, json.dumps(params)))
+        return 0
+    have = {m.get("name") for m in call("/api/tags", method="GET").get("models", [])}
+    if model not in have:
+        sys.exit("model %s is not in the Ollama at %s (a trial never pulls)" % (model, url))
+    os.makedirs(out, exist_ok=True)
+    state = {"started": False}
+
+    def restore():
+        print("removing the trial %s %s" % (trial, time.strftime("%T")), flush=True)
+        for path, body, method in (("/api/generate", {"model": trial, "keep_alive": 0}, "POST"), ("/api/delete", {"model": trial}, "DELETE")):
+            try:
+                call(path, body, method, timeout=60)
+            except Exception as exc:   # already gone, or Ollama restarting: nothing left to undo
+                print("restore %s: %s" % (path, type(exc).__name__), flush=True)
+
+    br.install_restore_handlers(restore, started=lambda: state["started"])
+    print("=== %s %s (%s)" % (a.label, recipe["id"], time.strftime("%T")), flush=True)
+    state["started"] = True
+    call("/api/create", create)
+    t0 = time.time()
+    call("/api/generate", {"model": trial, "prompt": "ok", "stream": False, "options": {"num_predict": 1}, "keep_alive": "180m"},
+         timeout=a.startup_timeout)
+    print("loaded after %ds" % (time.time() - t0), flush=True)
+    details = call("/api/show", {"model": trial}).get("details", {})
+    live = {"engine": "ollama", "engine_idle": True, "ollama_version": call("/api/version", method="GET").get("version"),
+            "served_names": [model], "trial_name": trial, "parameters": params,
+            "details": {k: details.get(k) for k in ("family", "parameter_size", "quantization_level", "format")}}
+    bench = {}
+    if not a.no_bench:
+        vb = os.path.join(out, "vbench2-%s.json" % a.label)
+        here = os.path.dirname(os.path.abspath(__file__))
+        cmd = [sys.executable, os.path.join(here, "vbench2.py"), a.label, vb, "--model", trial, "--rows", a.rows,
+               "--engine-kind", "ollama", "--base", url]
+        if params.get("num_ctx"):
+            cmd += ["--max-ctx", str(int(params["num_ctx"]))]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        open(os.path.join(out, "vbench2-%s.log" % a.label), "w").write(r.stdout + r.stderr)
+        print(r.stdout[-1500:], flush=True)
+        if os.path.exists(vb):
+            d = json.load(open(vb))
+            bench = {"suite": "vbench2", "rows": a.rows, "requests_sent": d.get("requests_sent"),
+                     "requests_served_by_engine": d.get("requests_served_by_engine"), "contaminated": d.get("contaminated")}
+    m = br.stamp(path, out, live=live, bench=bench, source=source)
+    print(json.dumps({"label": a.label, "recipe": m["recipe_id"], "clean": m["clean"], "drift": m["drift"], "out": out}), flush=True)
+    if a.hold:
+        hold()
+    return 0
+
+
+if recipe["engine"]["kind"] == "ollama":
+    sys.exit(ollama_trial())
+
 primary = recipe["serve"]["served_names"][0]
 launch = recipe["engine"]["launch"]
 compose_dir = a.service_dir
@@ -156,10 +242,4 @@ if not a.no_bench:
 m = br.stamp(path, out, live=live, bench=bench, source=source)
 print(json.dumps({"label": a.label, "recipe": m["recipe_id"], "clean": m["clean"], "drift": m["drift"], "out": out}), flush=True)
 if a.hold:
-    print("holding for /tmp/next-release (max 3h)", flush=True)
-    for _ in range(1080):
-        if os.path.exists("/tmp/next-release"):
-            break
-        time.sleep(10)
-    if os.path.exists("/tmp/next-release"):
-        os.remove("/tmp/next-release")
+    hold()

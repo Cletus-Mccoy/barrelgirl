@@ -219,6 +219,87 @@ class ExecTests(unittest.TestCase):
         self.assertTrue(os.path.exists(secret))
 
 
+def ollama_recipe():
+    """An Ollama model trial (card 30): a model already in the production Ollama, with parameters, no docker."""
+    return {"schema": 1, "id": "qwen3-14b-ollama-32k", "title": "Qwen3 14B in Ollama, 32k context", "host": "example-host",
+            "model": {"name": "qwen3:14b", "source": "ollama"},
+            "engine": {"kind": "ollama", "launch": "ollama-model"},
+            "serve": {"served_names": ["qwen3:14b"], "args": [], "parameters": {"num_ctx": 32768, "temperature": 0.6}},
+            "thinking": {}, "provenance": {"state": "reconstructed"}}
+
+
+class OllamaTrialTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        pol, _ = site(self.tmp.name)
+        self.pol = dict(pol, kinds=["vllm", "ollama"], launches=["docker-run", "ollama-model"])
+        self.r = ollama_recipe()
+        self._models = sp.ollama_models
+        sp.ollama_models = lambda url: {"qwen3:14b", "other:7b"}
+        self._load = sx.engine_load
+
+    def tearDown(self):
+        sp.ollama_models = self._models
+        sx.engine_load = self._load
+        self.tmp.cleanup()
+
+    def bad(self, mutate, needle, pol=None):
+        r = copy.deepcopy(self.r)
+        mutate(r)
+        errs = sp.check(r, pol or self.pol)
+        self.assertTrue(any(needle in e for e in errs), errs)
+
+    def test_valid_recipe_passes(self):
+        self.assertEqual(br.validate(self.r), [])
+        self.assertEqual(sp.check(self.r, self.pol), [])
+
+    def test_kind_is_opt_in(self):
+        errs = sp.check(self.r, dict(self.pol, kinds=["vllm"]))
+        self.assertTrue(any("engine.kind 'ollama' is not allowed" in e for e in errs), errs)
+        self.assertEqual(sp.DEFAULTS["kinds"], ["vllm"])
+
+    def test_launch_must_fit_the_kind(self):
+        self.assertTrue(any("does not fit" in e for e in br.validate(dict(self.r, engine={"kind": "ollama", "launch": "docker-run"}))))
+        self.assertTrue(any("does not fit" in e for e in br.validate(dict(self.r, engine={"kind": "vllm", "launch": "ollama-model", "image": "x"}))))
+
+    def test_refusals(self):
+        self.bad(lambda r: (r["model"].update(name="missing:1b"), r["serve"].update(served_names=["missing:1b"])), "never pulls")
+        self.bad(lambda r: r["serve"]["parameters"].update(num_gpu=99), "parameter 'num_gpu' is not allowed")
+        self.bad(lambda r: r["serve"]["parameters"].update(temperature="0.6; rm -rf /"), "number or a safe word")
+        self.bad(lambda r: r["serve"].update(docker=["--privileged"]), "serve.docker has no meaning")
+        self.bad(lambda r: r["engine"].update(image="ollama/ollama"), "engine.image has no meaning")
+        self.bad(lambda r: (r["model"].update(name="Bad Name"), r["serve"].update(served_names=["Bad Name"])), "not an Ollama model name")
+        self.bad(lambda r: None, "ollama_trial_name", pol=dict(self.pol, ollama_trial_name="qwen3:14b"))
+        self.assertTrue(any("must be empty" in e for e in br.validate(dict(self.r, serve=dict(self.r["serve"], args=["--x"])))))
+
+    def test_ollama_down_is_refused(self):
+        sp.ollama_models = lambda url: None
+        self.bad(lambda r: None, "does not answer")
+
+    def test_executor_skips_the_vllm_busy_check_and_passes_the_trial_settings(self):
+        def boom(engine):
+            raise AssertionError("an Ollama trial must not ask the vLLM engine")
+        sx.engine_load = boom
+        run = FakeRunner()
+        req = {"action": "swap", "recipe": self.r, "version": 1, "hash": br.recipe_hash(self.r), "minutes": 30}
+        res = sx.Exec(os.path.join(self.tmp.name, "state"), self.pol, "/usr/local/sbin/recipe_swap.py", "http://127.0.0.1:1", run).handle(
+            "20261208-200000-abcdef", req)
+        self.assertEqual(res["state"], "started", res)
+        start = [c for c in run.calls if c[0] == "systemd-run"][0]
+        self.assertEqual(start[start.index("--ollama-url") + 1], "http://127.0.0.1:11434")
+        self.assertEqual(start[start.index("--trial-name") + 1], "bench-trial")
+
+    def test_swap_tool_dry_run_plans_the_trial(self):
+        import subprocess
+        f = os.path.join(self.tmp.name, "r.json")
+        json.dump(self.r, open(f, "w"))
+        out = subprocess.run([sys.executable, str(ROLE / "barrelgirl/recipe_swap.py"), self.r["id"], "--label", "t", "--recipe-file", f,
+                              "--results", self.tmp.name, "--dry-run", "--ollama-url", "http://127.0.0.1:9"],
+                             capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("create bench-trial from qwen3:14b", out.stdout)
+
+
 class ApiTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
