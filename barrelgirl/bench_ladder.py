@@ -131,10 +131,20 @@ def entities(models):
             if not agent or agent == "chat":
                 continue   # the scripted test is not an agent product: shown elsewhere, never scored
             e = ent(variant_name(tag_of(st["run"]), tags))
-            by_ep = {}
+            by_ep, unreached = {}, {}
             for r in st["rep"].get("runs", []):
                 if r.get("protocol") == "a2a" and not r.get("api_error"):
-                    by_ep.setdefault(r["episode"], []).append(r)
+                    # an episode the engine never saw says nothing about the model (card 20): kept apart, never scored
+                    (unreached if r.get("reached_model") is False else by_ep).setdefault(r["episode"], []).append(r)
+            why = "not_runnable:" + ((st["rep"].get("invalid") or {}).get("reason") or "never_reached_model")
+            for ep, rs in unreached.items():
+                if ep in by_ep:
+                    continue
+                e["cells"].setdefault(("a2a", agent, ep), []).append({
+                    "epoch": st["epoch"], "when": st["when"], "value": 0.0, "pass": 0.0, "loop": 0.0, "n": len(rs), "run": st["run"],
+                    "bad_args": None, "no_trace": sum(1 for r in rs if r.get("no_trace")), "empty": 0, "nodata": True,
+                    "seconds": sum(r.get("seconds", 0) for r in rs) / len(rs), "hash": stack_hash(st["run"]), "passed": 0,
+                    "outcomes": {why: len(rs)}, "stem": st["stem"], "repeats": sorted(r.get("repeat", 1) for r in rs), "partial": True})
             for ep, rs in by_ep.items():
                 n = len(rs)
                 p, lp = sum(1 for r in rs if r["passed"]) / n, sum(1 for r in rs if r["looped"]) / n

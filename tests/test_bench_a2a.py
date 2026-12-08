@@ -290,5 +290,40 @@ class A2ARetries(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.run_main(["URLError"] * 20)
 
+class Unreached(unittest.TestCase):
+    """card 20: an agent that never sends the engine a prompt is not the model failing."""
+
+    def test_reason_from_the_agent_notice(self):
+        self.assertEqual(a2a.unreached_reason(["", "Context compression was paused after a failed attempt"]), "context_too_small")
+        self.assertEqual(a2a.unreached_reason(["This model's maximum context length is 65536 tokens"]), "context_too_small")
+        self.assertEqual(a2a.unreached_reason(["", ""]), "never_reached_model")
+
+    def test_no_engine_url_means_unknown(self):
+        self.assertIsNone(a2a.engine_prompt_tokens(""))
+        self.assertIsNone(a2a.engine_prompt_tokens("http://127.0.0.1:9"))   # nothing listens: unknown, never "not reached"
+
+    def test_three_unreached_episodes_write_the_cell_as_not_runnable(self):
+        def fake(url, token, ep_cls, args):
+            return ({"episode": ep_cls().id, "protocol": "a2a", "outcome": "wrong", "passed": False, "looped": False, "steps": 0,
+                     "notices": 0, "seconds": 3.0, "api_error": "", "reached_model": False, "engine_prompt_tokens": 0.0},
+                    "Context compression paused")
+        with tempfile.TemporaryDirectory() as t:
+            key = Path(t) / "key"; key.write_text("k")
+            argv = ["a2a_episodes.py", "--gateway-url", "http://gw.invalid", "--gateway-key-file", str(key), "--agent-name", "hermes",
+                    "--out", t, "--target", "hermes-a2a-litellm", "--model", "hermes", "--repeats", "5"]
+            old_run, old_argv = a2a.run_episode, sys.argv
+            a2a.run_episode, sys.argv = fake, argv
+            try:
+                with self.assertRaises(SystemExit) as cm:
+                    a2a.main()
+            finally:
+                a2a.run_episode, sys.argv = old_run, old_argv
+            self.assertIn("never reached the model", str(cm.exception))
+            rep = json.loads((Path(t) / "hermes-a2a-litellm__hermes.agents.json").read_text())
+            self.assertEqual(rep["invalid"]["reason"], "context_too_small")
+            self.assertEqual(len(rep["runs"]), 3)
+
+
+
 if __name__ == "__main__":
     unittest.main()

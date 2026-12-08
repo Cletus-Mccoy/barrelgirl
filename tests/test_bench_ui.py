@@ -285,6 +285,29 @@ class Ladder(unittest.TestCase):
         self.assertTrue(all(g["nodata"] for g in ag["grid"] if g["agent"] == "openclaw"))
         self.assertEqual(ag["best"], 100.0)
 
+    def test_cells_that_never_reached_the_model_are_not_runnable_not_fails(self):
+        # card 20: the agent answered with its own notice but the engine never saw a prompt (context window too small for the
+        # agent's prompt). Such a cell is shown as no data with the reason and never lowers the score.
+        broken = a2a_full("hermes", passed=False)
+        broken["invalid"] = {"reason": "context_too_small", "evidence": "Context compression paused"}
+        for r in broken["runs"]:
+            r.update({"outcome": "wrong", "passed": False, "reached_model": False, "engine_prompt_tokens": 0})
+        page = history.render([lrun("20261205-010000-a2a-hermes", 10, None, None, agents=[broken]),
+                               lrun("20261205-020000-a2a-zero", 20, None, None, agents=[a2a_full("agent-zero")])])
+        ag = atlas_data(page)["modes"]["std"]["ents"][0]["agents"]
+        self.assertEqual(ag["best"], 100.0)
+        herm = [g for g in ag["grid"] if g["agent"] == "hermes"]
+        self.assertTrue(herm and all(g["nodata"] for g in herm))
+        self.assertTrue(all("not_runnable:context_too_small" in g["mode"] for g in herm))
+
+    def test_some_unreached_episodes_are_left_out_of_the_cell(self):
+        rep = a2a_full("hermes", passed=True)
+        extra = [dict(r, passed=False, reached_model=False, repeat=9) for r in rep["runs"]]
+        rep["runs"] = rep["runs"] + extra
+        page = history.render([lrun("20261205-010000-a2a-hermes", 10, None, None, agents=[rep])])
+        ag = atlas_data(page)["modes"]["std"]["ents"][0]["agents"]
+        self.assertEqual(ag["best"], 100.0)   # the unreached failures are not counted
+
 
 # ---- Bench Atlas: the five numbers, comparability, production data, sentences, differences only ---------
 

@@ -89,6 +89,12 @@ is the standard; a longer id that starts with it is labelled by the difference (
   "Agent completed without reply text". The harness records it as `final_source: status_message_placeholder` and keeps it as the transcript
   `final`, but scores it as empty text. The page labels a `gave_up` run with that source (older runs: an empty `final` and 0 steps) as
   "no reply text (agent completed empty)". Scoring is not changed: it still counts as not passed.
+* `engine_prompt_tokens` (float or null, per A2A run, card 20) and `reached_model` (bool or null): the engine's
+  `vllm:prompt_tokens_total` grew by this much during the episode. `reached_model: false` means the agent answered without ever sending the
+  engine a prompt (context window too small for its prompt, compression paused, a format failure); null means unknown (no engine url, no
+  `/metrics`, Ollama). Such runs are never scored. When the first 3 episodes of a cell all have `reached_model: false`, `a2a_episodes.py`
+  writes the report with `"invalid": {"reason": "context_too_small" | "never_reached_model", "evidence": "<first agent text>"}` and stops
+  (non-zero exit). The page shows the cell as no data, "not_runnable:<reason>", and leaves it out of the agent score.
 
 ## Running the context ladder and stamping a run (card 1114)
 

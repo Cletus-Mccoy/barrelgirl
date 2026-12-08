@@ -186,6 +186,7 @@ def run_episode(url, token, ep_cls, args):
     started = time.time()
     state, text, api_error, task_id = "", "", "", ""
     raw, source = "", "none"
+    tokens_before = engine_prompt_tokens(getattr(args, "engine_url", ""))
     try:
         # A blocking send (the LiteLLM gateway sets blocking) returns only when the agent has answered,
         # which can take minutes: the call timeout is the episode timeout, not the 30 s of polling calls.
@@ -211,6 +212,8 @@ def run_episode(url, token, ep_cls, args):
     except (urllib.error.URLError, OSError, ValueError) as exc:
         api_error = exc.__class__.__name__
     ended = time.time()
+    tokens_after = engine_prompt_tokens(getattr(args, "engine_url", "")) if tokens_before is not None else None
+    delta = None if tokens_after is None else tokens_after - tokens_before
     if task_id and state not in ("completed", "failed", "canceled", "rejected") and not api_error:
         try:
             rpc(url, token, "tasks/cancel", {"id": task_id})
@@ -227,7 +230,8 @@ def run_episode(url, token, ep_cls, args):
            "stuck_streak": stats.get("stuck_streak", 0), "format_errors": 0, "prompt_tokens": 0,
            "completion_tokens": 0, "seconds": round(ended - started, 1), "api_error": api_error,
            "loop_warnings": stats.get("loop_warnings", 0), "notices": stats.get("notices", 0),
-           "final_source": source, "no_trace": not events}
+           "final_source": source, "no_trace": not events,
+           "engine_prompt_tokens": delta, "reached_model": None if delta is None else delta > 0}
     return res, raw
 
 
@@ -278,6 +282,32 @@ def rescore(out_dirs, write=True):
                 agents_file.write_text(json.dumps(data, indent=1))
             report.append((str(agents_file), changed, len(data.get("runs", []))))
     return report
+
+
+# ---- did the agent reach the model at all (card 20) ------------------------------------------------------------
+# An agent in a broken state (context window too small for its prompt, compression paused, an empty format failure) ends the
+# episode in seconds without the engine ever seeing a prompt. Such a cell measures the agent's state, not the model. The engine's
+# own prompt token counter tells: no new prompt tokens during an episode means the agent never got to the model. Shared traffic
+# can only make a broken episode look reached, never the other way round, so the old scoring stays the worst case.
+CONTEXT_RE = re.compile(r"context (length|window)|maximum context|too many tokens|compress", re.I)
+
+
+def engine_prompt_tokens(url, timeout=8):
+    """Sum of vllm:prompt_tokens_total on the engine, or None (no url, no /metrics, Ollama)."""
+    if not url:
+        return None
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + "/metrics", timeout=timeout) as r:
+            text = r.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    vals = [float(l.rsplit(" ", 1)[1]) for l in text.splitlines() if l.startswith("vllm:prompt_tokens_total")]
+    return sum(vals) if vals else None
+
+
+def unreached_reason(texts):
+    """Why the first episodes never reached the model: the agent's own words name a context limit, or nothing is known."""
+    return "context_too_small" if any(CONTEXT_RE.search(t or "") for t in texts) else "never_reached_model"
 
 
 def main():
@@ -338,7 +368,7 @@ def main():
     import capture_settings
     engine_key = Path(args.engine_key_file).read_text().strip() if args.engine_key_file else ""
     before = capture_settings.engine_snapshot(args.engine_url, engine_key) if args.engine_url else {}
-    runs = []
+    runs, finals = [], []
     for rep in range(1, args.repeats + 1):
         for ep_id in wanted:
             res, text = run_episode(url, token, EPISODES[ep_id], args)
@@ -350,12 +380,21 @@ def main():
                 res, text = run_episode(url, token, EPISODES[ep_id], args)
             res["repeat"] = rep
             runs.append(res)
+            finals.append(text)
             (tdir / f"a2a-{ep_id}-{rep}.json").write_text(json.dumps({"result": res, "final": text}, indent=1))
             print(f"{stem} a2a {ep_id:14} #{rep} -> {res['outcome']:16} steps={res['steps']} "
                   f"loop={res['looped']} notices={res['notices']} {res['seconds']}s", flush=True)
             if len(runs) == 3 and all(r.get("api_error") for r in runs):
                 # the agent is unreachable, not bad: no result file, so no empty cell on the page; the caller sees exit 3
                 sys.exit(f"{stem}: the first 3 episodes ended in API errors after retries; agent unreachable, cell aborted without a result")
+            if len(runs) == 3 and all(r.get("reached_model") is False for r in runs):
+                # the agent answered but never sent the engine a prompt: write the cell as not runnable, with the reason (card 20)
+                reason = unreached_reason(finals)
+                (out / f"{stem}.agents.json").write_text(json.dumps(
+                    {"target": args.target, "model": args.model, "engine_before": before,
+                     "params": {"protocol": "a2a", "guard": "loop_breaker", "episodes": wanted, "repeats": args.repeats},
+                     "invalid": {"reason": reason, "evidence": next((t for t in finals if t), "")[:300]}, "runs": runs}, indent=1))
+                sys.exit(f"{stem}: the first 3 episodes never reached the model ({reason}); cell written as not runnable")
     after = capture_settings.engine_snapshot(args.engine_url, engine_key) if args.engine_url else {}
     params = {"protocol": "a2a", "guard": "loop_breaker", "episodes": wanted, "repeats": args.repeats}
     (out / f"{stem}.agents.json").write_text(json.dumps(
