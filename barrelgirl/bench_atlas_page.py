@@ -397,7 +397,7 @@ function renderVerdict(){
   var base=M().production;
   says.appendChild(E('div',{class:'note',style:'margin:0',text:base?'Compared with '+base+' (production: '+M().production_how+'). Click a sentence for its numbers.':'No production model known (needs reliability.json), so nothing is compared. Click a sentence for its numbers.'}));
   var judged=ents.filter(function(r){return r.agents||r.ladder||r.prod}),speedOnly=ents.filter(function(r){return judged.indexOf(r)<0});
-  judged.forEach(function(r){var t=r.read.tone;says.appendChild(E('div',{class:'say'},E('b',{},nm(r)+' ',r.production?E('span',{class:'chip good',text:'production'}):null,' ',t?E('span',{class:'chip '+(t==='steady'?'good':'warn'),text:t}):null),E('button',{class:'cell',style:'display:block;margin:0 auto;min-width:0;max-width:62ch;color:var(--mute)',onclick:function(){openRead(r)},text:r.read.text})))});
+  judged.forEach(function(r){var t=r.read.tone;says.appendChild(E('div',{class:'say'},E('b',{},nm(r)+' ',r.production?E('span',{class:'chip good',text:'production'}):null,' ',t?E('span',{class:'chip '+(t==='steady'?'good':'warn'),text:t}):null),E('button',{class:'cell',style:'display:block;margin:0 auto;min-width:0;max-width:62ch;color:var(--mute);white-space:pre-line',onclick:function(){openRead(r)},text:r.read.text})))});
   if(speedOnly.length)says.appendChild(E('div',{class:'note',text:'Speed only, nothing to judge yet: '+speedOnly.map(function(r){return nm(r)}).join(', ')+'.'}));
   if(!ents.length)says.appendChild(E('p',{class:'note',text:'No benchmark results yet.'}));
   add(v,E('div',{class:'row top'},E('div',{class:'card'},E('h2',{class:'cardtitle',text:'Speed against agent readiness'}),sc),E('div',{class:'card'},E('h2',{class:'cardtitle',text:'What the data says'}),says)));
@@ -447,7 +447,7 @@ function renderCompare(){
 function tile(k,r,cellFn,sub){return E('div',{class:'card'},E('div',{class:'k tile',style:'font-size:11px;letter-spacing:.7px;text-transform:uppercase;color:var(--mute);font-weight:600',text:k}),cellFn(r))}
 function renderModel(id){
   var v=$('#v-model');v.textContent='';var r=byId(id);if(!r){location.hash='verdict';return}
-  add(v,[E('h1',{},E('i',{class:'dot',style:'background:'+col(r)+';margin-right:10px'}),r.title),E('p',{class:'lead',text:r.read.text}),ncBar()]);
+  add(v,[E('h1',{},E('i',{class:'dot',style:'background:'+col(r)+';margin-right:10px'}),r.title),E('p',{class:'lead',style:'white-space:pre-line',text:r.read.text}),ncBar()]);
   add(v,E('div',{class:'five'},tile('Speed',r,speedCell),tile('Agents',r,agentsCell),tile('Context',r,ladderCell),tile('Production',r,prodCell),tile('Stack',r,stackCell)));
   var tabs=E('div',{class:'tabs',role:'tablist'});['speed','agents','context','production'].forEach(function(p){tabs.appendChild(E('button',{class:'tab',role:'tab','aria-selected':p===PANE?'true':'false',text:p[0].toUpperCase()+p.slice(1),onclick:function(){PANE=p;renderModel(id)}}))});
   var pane=E('div',{class:'card'});add(v,[tabs,pane]);

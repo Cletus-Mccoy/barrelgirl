@@ -415,12 +415,13 @@ def reads(recs, prod_key):
         flags = []
         clauses = [ready_clause(r, base, flags), speed_clause(r, base), agent_clause(r, base, flags), ladder_clause(r, base, flags)] + prod_clauses(r, base, flags)
         clauses = [c for c in clauses if c]
-        text = "; ".join(c["text"] for c in clauses)
-        text = text[:1].upper() + text[1:] + "." if text else ""
+        # One line per clause (card 16): the page shows the read with white-space: pre-line, so each comparison stands on its own line.
+        lines = [c["text"][:1].upper() + c["text"][1:] + "." for c in clauses]
         if is_base:
-            text = ("Production model. " + text).strip()
+            lines.insert(0, "Production model.")
         if not r["stack"]["comparable"]:
-            text = (text + " Newest run is on a non-standard stack, not comparable.").strip()
+            lines.append("Newest run is on a non-standard stack, not comparable.")
+        text = "\n".join(lines)
         r["production"] = is_base
         r["read"] = {"text": text or "Nothing measured yet.", "tone": "watch" if flags else "steady" if r["agents"] and r["ladder"] else "",
                      "facts": [f for c in clauses for f in c["facts"]], "base": (base.get("short") or base["title"]) if base else ""}

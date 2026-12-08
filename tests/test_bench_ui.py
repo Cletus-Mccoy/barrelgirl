@@ -369,7 +369,9 @@ class Atlas(unittest.TestCase):
         self.assertIn("4.0x the speed of Base (80 against 20 tok/s at 16k)", a["text"][0].lower() + a["text"][1:])
         self.assertIn("0.5x the speed of Base", b["text"])
         self.assertIn("level with Base", a["text"])
-        self.assertIn("agents 0% against 100% (-100 points)", b["text"])
+        self.assertIn("\nAgents 0% against 100% (-100 points)", b["text"])   # one line per clause (card 16)
+        self.assertNotIn("; ", b["text"])
+        self.assertTrue(all(l.endswith((".", "]")) or l.endswith(".") for l in b["text"].split("\n")))
         self.assertIn("20% failed in production against 1%", b["text"])
         self.assertIn("small sample, n=32", b["text"])
         self.assertEqual((a["tone"], b["tone"]), ("steady", "watch"))
@@ -378,7 +380,7 @@ class Atlas(unittest.TestCase):
     def test_production_model_gets_no_comparison(self):
         base = by_title(build(rel=reliability()))["Base"]
         self.assertTrue(base["production"])
-        self.assertTrue(base["read"]["text"].startswith("Production model."))
+        self.assertTrue(base["read"]["text"].startswith("Production model.\n"))
         self.assertNotIn(" against ", base["read"]["text"])
 
 
