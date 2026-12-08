@@ -57,7 +57,7 @@ def load_runs(root):
             except ValueError:
                 pass
         rows, agents = [], []
-        extras = {"vbench": [], "sidecars": [], "discovery": [], "ladder": []}   # files written by the speed suite, the discovery bench and the context ladder, not GuideLLM reports
+        extras = {"vbench": [], "sidecars": [], "discovery": [], "ladder": [], "tasks": []}   # files written by the speed suite, the discovery bench, the context ladder and the agent tasks, not GuideLLM reports
         stack = None   # stack.json: the gateway, engine and agent settings the run used (absent in older runs)
         for f in sorted(d.glob("*.json")):
             if f.name == "meta.json":
@@ -75,7 +75,7 @@ def load_runs(root):
                     pass
                 continue
             kind = ("sidecars" if f.name.endswith(".meta.json") else "vbench" if f.name.startswith("vbench")
-                    else "discovery" if f.name.startswith("discovery") else "ladder" if f.name.startswith("ladder-") else "")
+                    else "discovery" if f.name.startswith("discovery") else "ladder" if f.name.startswith("ladder-") else "tasks" if f.name.startswith("tasks-") else "")
             if kind:
                 try:
                     extras[kind].append(json.loads(f.read_text()))
@@ -86,7 +86,7 @@ def load_runs(root):
                 rows.extend(rows_for(f))
             except (ValueError, OSError):
                 continue
-        if not rows and not agents and not extras["vbench"] and not extras["discovery"] and not extras["ladder"]:
+        if not rows and not agents and not any(extras[k] for k in ("vbench", "discovery", "ladder", "tasks")):
             continue
         epoch = run_epoch(d.name, meta)
         stamp = datetime.fromtimestamp(epoch, project_tz()).strftime("%Y-%m-%d %H:%M")

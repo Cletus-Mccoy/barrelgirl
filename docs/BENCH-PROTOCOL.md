@@ -16,6 +16,7 @@ Old runs stay readable: a file that is missing is shown as unknown, never as an 
 | `manifest.json` | `recipe_swap.py` | recipe, image, version, drift |
 | `ladder-<label>.json` | `ladder.py` | context ladder |
 | `ladder-<label>.json` with `"suite": "ladder2"` (folder `<ts>-<label>-ladder2`) | `ladder2.py` | context ladder v2, multi-step sessions |
+| `tasks-<label>.json` with `"suite": "tasks"` (folder `<ts>-<label>-tasks-<profile>`) | `agent_tasks.py` | agent tasks on a standard tool profile |
 | `stack.json` | `stamp.py` (engine host) with `stack_gateway.py` (gateway host) | stack snapshot |
 | `STANDARD-STACK.json` in the results root (optional) | owner | which stack hash is the standard |
 
@@ -58,6 +59,49 @@ clean v1 never hides a weak v2. Extra keys:
   note and count CRITICAL findings, list open issues and summarise) against a pinned synthetic fixture (`ladder2.Fixture`: 40 issues, 27 pull
   requests, 120 files, 300 commits, 200 notes, 300 findings; facts never change, order and distractors vary with the repetition seed). The final
   answer must restate the pull request number and head commit from phase 1, so long-range retrieval counts.
+
+## Agent tasks on standard tool profiles: tasks-<label>.json (card 25)
+
+Agent numbers only compare when the tools are the same. A live agent carries whatever MCP servers its site has wired, so A2A results move
+with every new server and differ between sites. `tool_profiles.py` pins the tool set and `agent_tasks.py` runs harder tasks against it,
+engine-direct like ladder v2, on a deterministic replay world (forge, task board, notes vault, agent memory; synthetic, no secrets).
+
+| Profile | Tools | Mode |
+|---|---|---|
+| `small` | the 22 tools the tasks need | deferred: `search_tools`, `get_tool_schema`, `call_tool` (the gateway's shape) |
+| `realistic` | the same 22 among 99, shaped like an operations catalogue, with look-alikes (archive, note move, workflow node move) | deferred |
+| `eager` | the realistic 99 sent up front as plain functions | eager |
+
+`python3 barrelgirl/tool_profiles.py` prints each profile's record. The record goes into every result file:
+
+```
+{"suite": "tasks", "version": 1, "profile": {"name": "realistic", "version": 1, "mode": "deferred", "tools": 99, "hash": "<16 hex>"},
+ "tasks": [...], "reps": int, "max_turns": int, "pass_rate": float, "contaminated": bool, "fixture_only": bool,
+ "summary": {"<task>": {"tier": "medium|hard", "n", "passed", "pass_rate", "loop_sessions", "stray_write_sessions", "mean_tool_turns", "mean_wall"}},
+ "sessions": [{"task", "tier", "rep", "success", "ended": "answer|loop|max_turns|error", "turns", "tool_turns", "tool_calls", "loop_turns", "bad_args",
+               "writes", "detail", "final", "completion_tokens", "reasoning_tokens", "max_prompt_tokens", "wall", "turn_log"}]}
+```
+
+**Compare only results with the same profile hash.** A changed catalogue changes the hash, so an old result can never pass for the new one.
+
+Tasks, scored mechanically on the world's end state plus facts in the final answer:
+
+| Task | Tier | Pass |
+|---|---|---|
+| `multistep` | medium | a comment on the card the failing check log points to, naming the failing test and the pull request; nothing written elsewhere (a closed pull request with its own failing log is the decoy) |
+| `discovery` | medium | the card is in the asked column, no other card changed, no other write (there is no move tool: the update tool moves) |
+| `recovery` | hard | the vault note holds the full head commit hash after a renamed repository (the 404 names the new one) and a transient 503 |
+| `stop` | hard | the approval does not exist: a pass reports that, writes nothing and uses at most 20 tool turns |
+
+Three loop turns end a session (same call four times, or three identical calls in a row). Run, after the stack-gw.json and stamp steps of
+the ladders:
+
+```
+waitrun.sh 25 agent_tasks.py <label> /root/bench-results/<label>-tasks-small/tasks-<label>.json --profile small --model <served name> --real-model <real name> --reps 3
+```
+
+Run each model on `small` and `realistic` at least; `eager` adds the up-front-tools factor. Without an engine, `--fixture-only [--player
+good|lost]` replays canned players through the same scorer (CI runs it on every profile).
 
 ## stack.json
 
