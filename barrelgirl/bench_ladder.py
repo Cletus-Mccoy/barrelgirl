@@ -157,6 +157,11 @@ def entities(models):
                 tk = rg.get("tokens")
                 if not isinstance(tk, int) or rg.get("tool_correct") is None:
                     continue
+                ap = rg.get("actual_prompt_tokens")
+                if fam == "ladder" and isinstance(ap, (int, float)) and ap and ap < 0.75 * tk:
+                    continue   # ladder v1 fills to the rung; a prompt far short of it (served context too small) did not measure that rung.
+                               # Ladder v2 rungs are session budgets that start small, so its prompt size says nothing here.
+
                 tc, lp = rg.get("tool_correct") or 0, rg.get("loop") or 0
                 e["cells"].setdefault((fam, tk), []).append({
                     "epoch": lad["epoch"], "when": lad["when"], "value": tc * (1 - lp), "pass": tc, "loop": lp, "n": rg.get("n", 0), "run": lad["run"],
