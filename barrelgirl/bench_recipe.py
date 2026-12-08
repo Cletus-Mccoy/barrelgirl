@@ -122,6 +122,8 @@ def validate(r):
         errs.append("serve.command_prefix must be a list of strings (e.g. [vllm, serve] for the NGC image)")
     if r["engine"].get("launch") not in LAUNCHES:
         errs.append("engine.launch must be one of %s" % (LAUNCHES,))
+    if r["engine"].get("kind") == "tensorfold" and r["engine"].get("launch") != "docker-run":
+        errs.append("engine.kind tensorfold needs engine.launch docker-run (the production serve.sh is vLLM's)")
     if r["model"].get("source") not in ("hf", "local"):
         errs.append("model.source must be hf (repo id in the HF cache) or local (a path on the host, set model.weights_path_on_host)")
     elif r["model"]["source"] == "local" and not r["model"].get("weights_path_on_host"):
@@ -133,15 +135,25 @@ def validate(r):
 
 def docker_run(r):
     s, e = r["serve"], r["engine"]
+    tf = e.get("kind") == "tensorfold"
     cmd = ["docker", "run", "-d", "--name", s.get("container_name", r["id"])] + list(s.get("docker", []))
     cmd += ["-p", "127.0.0.1:%d:%d" % (s.get("port", 8000), s.get("port", 8000))]
     for k, v in sorted(s.get("env", {}).items()):
         cmd += ["-e", "%s=%s" % (k, v)]
-    cmd += ["-e", "VLLM_API_KEY"]   # value comes from the caller environment, never from a command line
+    if not tf:
+        cmd += ["-e", "VLLM_API_KEY"]   # value comes from the caller environment, never from a command line
     for m in s.get("mounts", []):
         cmd += ["-v", m]
     image = e["image"] + ("@" + e["image_digest"] if e.get("image_digest") else "")
     model = "/models/" + r["model"]["name"].split("/")[-1] if r["model"]["source"] == "local" else r["model"]["name"]
+    if tf:
+        # TensorFold (barrelgirl card 31): its own CLI. The first served name is --name, the rest --alias (the gateway alias of a -gw
+        # recipe); the key goes in as a file (--api-key-file in serve.args, the file in serve.mounts), never on the command line.
+        names = s["served_names"]
+        args = ["serve", model, "--host", "0.0.0.0", "--port", str(s.get("port", 8000)), "--name", names[0]]
+        for alias in names[1:]:
+            args += ["--alias", alias]
+        return " ".join(shlex.quote(c) for c in cmd + ["--entrypoint", "tensorfold-native", image] + args + list(s["args"]))
     # serve.command_prefix (e.g. [vllm, serve]) for images whose entrypoint runs the command it is given, such as the NGC vLLM image;
     # the vllm/vllm-openai images already have `vllm serve` as their entrypoint, so the model is the first argument there.
     args = list(s.get("command_prefix", [])) + [model, "--host", "0.0.0.0", "--port", str(s.get("port", 8000)), "--served-model-name"] + s["served_names"] + list(s["args"])

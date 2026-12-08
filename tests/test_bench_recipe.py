@@ -62,6 +62,23 @@ class RecipeTests(unittest.TestCase):
         r["serve"]["command_prefix"] = "vllm serve"
         self.assertTrue(any("command_prefix" in e for e in br.validate(r)))
 
+    def test_tensorfold_kind_has_its_own_cli(self):
+        import copy
+        r = copy.deepcopy(br.load(str(RECIPES[0])))
+        r["engine"].update({"kind": "tensorfold", "image": "ghcr.io/example/tensorfold", "launch": "docker-run"})
+        r["model"]["source"] = "hf"
+        r["serve"]["served_names"] = [r["model"]["name"], "Org/Gateway-Alias"]
+        r["serve"]["args"] = ["--context", "131072", "--parallel", "auto", "--no-update-check", "--api-key-file", "/run/secrets/api_key"]
+        r["serve"].pop("speculative_config", None)
+        cmd = br.docker_run(r)
+        self.assertIn("--entrypoint tensorfold-native ghcr.io/example/tensorfold serve %s --host 0.0.0.0" % r["model"]["name"], cmd)
+        self.assertIn("--name %s --alias Org/Gateway-Alias" % r["model"]["name"], cmd)
+        self.assertNotIn("VLLM_API_KEY", cmd)
+        self.assertNotIn("--served-model-name", cmd)
+        self.assertEqual(br.validate(r), [])
+        r["engine"]["launch"] = "compose-serve"
+        self.assertTrue(any("tensorfold needs engine.launch docker-run" in e for e in br.validate(r)))
+
     def test_docker_run_never_carries_the_key_value(self):
         cmd = br.docker_run(br.load(str(RECIPES[0])))
         self.assertIn("-e VLLM_API_KEY ", cmd + " ")

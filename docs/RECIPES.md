@@ -7,6 +7,11 @@ One file per way a model is served for benchmarking. Recipes are the source of t
 - `id` equals the file name. `serve.served_names[0]` is the real model name (archival and bench labels use it); later names are gateway routing aliases.
 - `provenance.state` is `captured` (a launcher wrote it from the live engine) or `reconstructed` (written down afterwards from scripts and logs).
 - `engine.image_digest: null` means not pinned; the launcher records the resolved digest in the run manifest.
+- `engine.kind`: `vllm` (default command line) or `tensorfold` (card 31): TensorFold's own CLI, `docker-run` launch only. The launcher sets
+  `--entrypoint tensorfold-native` and runs `serve <model> --host 0.0.0.0 --port <port> --name <served_names[0]> --alias <each further name>`
+  followed by `serve.args` (for example `--context`, `--parallel auto`, `--no-update-check`, `--api-key-file /run/secrets/api_key`).
+  No `VLLM_API_KEY` is passed: mount the key file in `serve.mounts` and name it in `serve.args`. Set `serve.container_name`; the image
+  runs as uid 1000 and writes its own state into `HF_HOME`, so mount a cache it may write or run it with `--user` in `serve.docker`.
 - `extra:` is free-form, for information added later without a schema change.
 - A change to a recipe is a new hash. Never edit a recipe to describe a different setup: add a new file.
 
