@@ -305,7 +305,9 @@ function scatter(ents){
   var svg=S('svg',{viewBox:'0 0 '+W+' '+H,width:'100%',role:'img',class:'verdict','aria-label':'Decode speed against agent readiness, dot size by model weights in GB'});
   if(!pts.length){svg.appendChild(S('text',{x:W/2,y:H/2,'text-anchor':'middle',text:'No model has both a speed and an agent result yet'}));return svg}
   var xmax=niceMax(Math.max.apply(null,pts.map(function(r){return r.speed.x}))*1.12),ys=pts.map(function(r){return yv(r)}),ymin=Math.max(0,10*Math.floor((Math.min.apply(null,ys)-10)/10)),ymax=100;
-  function X(v){return L+(W-L-Rr)*v/xmax}function Y(v){return T+(H-T-B)*(1-(v-ymin)/(ymax-ymin))}
+  // the lowest gridline sits a dot's height above the axis (card 26): a model at the bottom of the scale keeps its dot and ring clear of the tick values
+  var PAD=Math.max.apply(null,pts.map(function(r){return dotR(r)}))+8;
+  function X(v){return L+(W-L-Rr)*v/xmax}function Y(v){return T+(H-T-B-PAD)*(1-(v-ymin)/(ymax-ymin))}
   for(var v=ymin;v<=ymax;v+=10){svg.appendChild(S('line',{x1:L,x2:W-Rr,y1:Y(v),y2:Y(v),stroke:'var(--line)'}));svg.appendChild(S('text',{x:L-8,y:Y(v)+4,'text-anchor':'end',text:v+'%'}))}
   for(var i=0;i<=5;i++){var xv=xmax*i/5;svg.appendChild(S('line',{y1:T,y2:H-B,x1:X(xv),x2:X(xv),stroke:'var(--line)','stroke-dasharray':'2 4'}));svg.appendChild(S('text',{x:X(xv),y:H-B+18,'text-anchor':'middle',text:f0(xv)}))}
   svg.appendChild(S('text',{x:(L+W-Rr)/2,y:H-6,'text-anchor':'middle',text:'Decode tok/s, one request, higher is faster'}));
