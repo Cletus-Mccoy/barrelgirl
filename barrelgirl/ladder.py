@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Context ladder v1 (card 1114): how well does a model pick the right tool and give valid arguments as the conversation grows?
 
-usage: ladder.py LABEL OUT.json --model SERVED_NAME [--base http://127.0.0.1:8000] [--rungs 8000,20000,...] [--reps 5] [--max-ctx 262144]
+usage: ladder.py LABEL OUT.json --model SERVED_NAME [--base http://127.0.0.1:8000] [--rungs 8000,20000,...] [--reps 5] [--max-ctx N]
 
 Run DIRECTLY against the engine (no agent framework), with the request shape agents use: tools + tool_choice auto, the served alias,
 the gateway's standard sampling (temperature 0.6, top_p 0.95, top_k 20). The deferred-tools pattern of the LiteLLM gateway is simulated:
@@ -25,7 +25,7 @@ def parse(argv=None):
     ap.add_argument("--real-model", default="", help="real (primary served) model name for the result file; --model is the request alias")
     ap.add_argument("--base", default="", help="engine base URL (default by --engine-kind: BENCH_VLLM_URL, BENCH_OLLAMA_URL or BENCH_GATEWAY_URL)")
     ap.add_argument("--rungs", default="8000,20000,40000,60000,80000,100000,130000")
-    ap.add_argument("--reps", type=int, default=5); ap.add_argument("--max-ctx", type=int, default=262144)
+    ap.add_argument("--reps", type=int, default=5); ap.add_argument("--max-ctx", type=int, default=0, help="the served context; 0: ask the engine (vLLM /v1/models max_model_len, Ollama num_ctx), else 262144")
     ap.add_argument("--max-workers", type=int, default=0, help="cap on parallel reps (0: 5, 3 or 2 by rung); set it to the engine's slots "
                     "(OLLAMA_NUM_PARALLEL) so queueing does not count as time to first token")
     ap.add_argument("--max-turns", type=int, default=6); ap.add_argument("--turn-max-tokens", type=int, default=8192)
@@ -227,13 +227,30 @@ def rep(target, k):
     return r
 
 
+def engine_context():
+    """The context the engine serves the model with, so a rung that cannot fit is skipped instead of filled short; 0 when unknown."""
+    try:
+        if a.engine_kind == "vllm":
+            ms = json.loads(urllib.request.urlopen(urllib.request.Request(a.base + "/v1/models", headers=H), timeout=30).read())["data"]
+            return int(next((m.get("max_model_len") or 0) for m in ms if m["id"] == a.model) or 0)
+        if a.engine_kind == "ollama":
+            p = post("/api/show", {"model": a.model}).get("parameters") or ""
+            return int(next((l.split()[1] for l in p.splitlines() if l.startswith("num_ctx")), 0))
+    except Exception:
+        pass
+    return 0
+
+
 def main(argv=None):
     parse(argv)
+    if not a.max_ctx:
+        a.max_ctx = engine_context() or 262144
+        print("served context", a.max_ctx, flush=True)
     if busy() != 0: sys.exit("engine busy before the run; refusing to run the ladder")
     s0 = metric_sum("vllm:request_success_total"); h0 = metric_sum("vllm:prefix_cache_hits_total"); q0 = metric_sum("vllm:prefix_cache_queries_total")
     rungs = []; sent = 0
     for tgt in [int(x) for x in a.rungs.split(",")]:
-        if tgt > a.max_ctx - 8192: print("skip rung", tgt, "(above context)", flush=True); continue
+        if tgt > a.max_ctx - a.turn_max_tokens: print("skip rung", tgt, "(above the served context %d less the %d reply tokens)" % (a.max_ctx, a.turn_max_tokens), flush=True); continue
         workers = 5 if tgt <= 60000 else 3 if tgt <= 100000 else 2
         if a.max_workers: workers = min(workers, a.max_workers)
         t = time.time(); h1 = metric_sum("vllm:prefix_cache_hits_total"); q1 = metric_sum("vllm:prefix_cache_queries_total")
@@ -252,7 +269,7 @@ def main(argv=None):
         json.dump(dict(label=a.label, model=a.real_model or a.model, suite="ladder", ts=time.time(), partial=True, rungs=rungs), open(a.out + ".partial", "w"))
     served = sent if a.engine_kind in ("api", "ollama") else metric_sum("vllm:request_success_total") - s0
     contaminated = served > sent * 1.1 + 3
-    json.dump(dict(label=a.label, model=a.real_model or a.model, request_alias=a.model, suite="ladder", ts=time.time(), thinking_requested="default", temperature=0.6, top_p=0.95, top_k=20,
+    json.dump(dict(label=a.label, model=a.real_model or a.model, request_alias=a.model, suite="ladder", ts=time.time(), served_context=a.max_ctx, thinking_requested="default", temperature=0.6, top_p=0.95, top_k=20,
                    contaminated=contaminated, requests_sent=sent, requests_served_by_engine=served, engine_busy_after=busy(), rungs=rungs), open(a.out, "w"), indent=1)
     print("DONE sent=%d served=%d %s" % (sent, served, "CONTAMINATED: another client used the engine" if contaminated else "clean"), flush=True)
 
