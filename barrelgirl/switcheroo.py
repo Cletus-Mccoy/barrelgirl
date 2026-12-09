@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Network side of the switcheroo (card 15): a small HTTP API next to the engine, without docker and without root.
 
-usage: switcheroo.py [--listen HOST:PORT] [--token-file FILE] [--state-dir DIR] [--policy FILE] [--engine URL] [--origin URL]...
+usage: switcheroo.py [--listen HOST:PORT] [--token-file FILE] [--planner-token-file FILE] [--agent-token-file FILE] [--state-dir DIR]
+                     [--policy FILE] [--engine URL] [--origin URL]...
 
-Every /api call needs "Authorization: Bearer TOKEN" (the token file is readable by this service only). The service has no docker
+Every /api call needs "Authorization: Bearer TOKEN" (the token files are readable by this service only). Three tokens, three roles:
+  owner    --token-file: everything below
+  planner  --planner-token-file (optional): the bench calendar (book, cancel, decline) and the reads; no swaps
+  agent    --agent-token-file (optional): the reads, request a slot, cancel its own requests The service has no docker
 socket and cannot start anything: a swap or revert is written as one JSON file into STATE/spool, and switcheroo_exec.py (root, started by
 a systemd path unit) checks it again against the site policy and does the work. Bind it to the tailnet address only.
 
@@ -16,12 +20,22 @@ a systemd path unit) checks it again against the site policy and does the work. 
   POST /api/revert              {note?}: queue a revert of the active switch
   GET  /api/requests/RID        the outcome switcheroo_exec wrote (or queued while it has not run yet)
   GET  /api/log?rid=RID&lines=N the last lines of the swap log of RID (lines with key, token, secret or password dropped)
+Bench calendar (bench_calendar.py, card 34): the planner books a night only after the owner approved the week in chat.
+  GET  /api/calendar[?closed=1]  slots from a week ago on (with closed ones on request), and the calendar rules     (every role)
+  GET  /api/calendar/current     the booked slot running now, or null                                              (every role)
+  GET  /api/calendar.ics         booked slots as iCalendar                                                         (every role)
+  POST /api/calendar/request     {start, end, owner, purpose, card?}: a wish for a slot                            (every role)
+  POST /api/calendar/book        {start, end, owner, purpose, card?, request?}: put a slot on the calendar         (planner, owner)
+  POST /api/calendar/cancel      {id, owner?}: withdraw; an agent only its own request (owner = its name)          (every role)
+  POST /api/calendar/decline     {id}: turn a request down                                                         (planner, owner)
+A swap that reaches into a booked slot is refused unless it names that slot (slot) and ends by the slot's end; the root side checks again.
 --origin (repeatable) allows those page origins to call the API from a browser (CORS); the token still decides."""
 import argparse, hmac, json, os, re, secrets, subprocess, sys, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bench_calendar as bc  # noqa: E402
 import swap_policy as sp  # noqa: E402
 import switcheroo_exec as sx  # noqa: E402
 
@@ -55,10 +69,22 @@ def unit_state(unit):
     return p.stdout.strip() or "unknown"
 
 
+OWNER, PLANNER, AGENT = "owner", "planner", "agent"
+
+
 class App:
-    def __init__(self, token, state_dir, policy, engine, origins=()):
+    def __init__(self, token, state_dir, policy, engine, origins=(), planner_token="", agent_token=""):
         self.token, self.state, self.policy, self.engine, self.origins = token, state_dir, policy, engine, list(origins)
+        self.tokens = {r: t for r, t in ((OWNER, token), (PLANNER, planner_token), (AGENT, agent_token)) if t}
         os.makedirs(os.path.join(state_dir, "spool"), exist_ok=True)
+        self.cal = bc.Calendar(os.path.join(state_dir, "calendar.json"), policy)
+
+    def role(self, header):
+        got = (header or "").encode()
+        for r, t in self.tokens.items():   # compare against every token, so the time taken does not tell which one matched
+            if hmac.compare_digest(got, ("Bearer " + t).encode()):
+                return r
+        return None
 
     def read(self, *parts):
         try:
@@ -76,7 +102,7 @@ class App:
             if not st["live"] and st.get("state") == "running":
                 st["state"] = "ended"   # the revert timer stopped the unit; state.json (root's file) still says running (card 36)
         p = self.policy
-        return {"engine": metrics(self.engine), "switch": st, "other_swap_running": sx.other_swap_running(),
+        return {"engine": metrics(self.engine), "switch": st, "other_swap_running": sx.other_swap_running(), "slot": self.cal.current(),
                 "pending": len([f for f in os.listdir(os.path.join(self.state, "spool")) if f.endswith(".json")]),
                 "policy": {"host": p["host"], "images": p["images"], "launches": p["launches"], "max_minutes": p["max_minutes"],
                            "min_minutes": p["min_minutes"]}}
@@ -92,7 +118,31 @@ class App:
         os.replace(tmp, path)     # the path unit fires on the rename, so the executor never sees half a file
         return 202, {"rid": rid, "state": "queued"}
 
-    def post(self, path, body):
+    def calendar_post(self, path, body, role):
+        if path == "/api/calendar/request":
+            # a request never closes another one: only a booking answers a request
+            errs, slot = self.cal.add({k: v for k, v in body.items() if k != "request"} if isinstance(body, dict) else body, "requested", role)
+        elif path == "/api/calendar/book":
+            if role == AGENT:
+                return 403, {"error": "only the planner or the owner books; send a request"}
+            errs, slot = self.cal.add(body, "booked", role)
+        elif path in ("/api/calendar/cancel", "/api/calendar/decline"):
+            if not isinstance(body, dict):
+                return 400, {"error": "send {id}"}
+            if path.endswith("decline") and role == AGENT:
+                return 403, {"error": "only the planner or the owner declines"}
+            errs, slot = self.cal.close(body.get("id"), "declined" if path.endswith("decline") else "cancelled", body.get("owner"), role != AGENT)
+        else:
+            return 404, {"error": "not found"}
+        if errs:
+            return 422, {"error": "refused by the calendar", "errors": errs}
+        return 200, slot
+
+    def post(self, path, body, role=OWNER):
+        if path.startswith("/api/calendar/"):
+            return self.calendar_post(path, body, role)
+        if role != OWNER:
+            return 403, {"error": "this token may use the calendar only"}
         if path == "/api/check":
             r = body.get("recipe") if isinstance(body, dict) else None
             if not isinstance(r, dict):
@@ -106,12 +156,24 @@ class App:
             errs = sp.check_request(req, self.policy, check_weights=False)   # the root side checks the weights
             if errs:
                 return 422, {"error": "refused by policy", "errors": errs}
+            if req["action"] == "swap":
+                start = self.cal.nowdt()
+                clash = self.cal.slot_conflict(start, start + bc.timedelta(minutes=req["minutes"]), req.get("slot"))
+                if clash:
+                    return 409, {"error": "refused by the calendar", "errors": [clash]}
             return self.queue(req)
         return 404, {"error": "not found"}
 
-    def get(self, path, query):
+    def get(self, path, query, role=OWNER):
+        if path == "/api/calendar":
+            closed = (query.get("closed") or ["0"])[0] == "1"
+            return 200, {"slots": self.cal.listing(include_closed=closed), "rules": self.cal.rules, "now": bc.iso(self.cal.nowdt())}
+        if path == "/api/calendar/current":
+            return 200, {"slot": self.cal.current()}
         if path == "/api/status":
             return 200, self.status()
+        if role != OWNER:
+            return 403, {"error": "this token may use the calendar and the status only"}
         if path.startswith("/api/requests/"):
             rid = path.rsplit("/", 1)[1]
             if not sx.RID.match(rid):
@@ -154,10 +216,10 @@ def handler(app):
                 self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 
-        def reply(self, code, data):
-            body = json.dumps(data).encode()
+        def reply(self, code, data, ctype="application/json"):
+            body = data.encode() if isinstance(data, str) else json.dumps(data).encode()
             self.send_response(code)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.cors()
@@ -165,8 +227,7 @@ def handler(app):
             self.wfile.write(body)
 
         def authed(self):
-            got = self.headers.get("Authorization", "")
-            return bool(app.token) and hmac.compare_digest(got.encode(), ("Bearer " + app.token).encode())
+            return app.role(self.headers.get("Authorization", ""))
 
         def do_OPTIONS(self):
             self.send_response(204)
@@ -184,15 +245,19 @@ def handler(app):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            if not self.authed():
+            role = self.authed()
+            if not role:
                 return self.reply(401, {"error": "token required"})
+            if u.path == "/api/calendar.ics":
+                return self.reply(200, bc.ics(app.cal.listing(days_back=30), app.policy.get("host", "")), "text/calendar; charset=utf-8")
             try:
-                self.reply(*app.get(u.path, parse_qs(u.query)))
+                self.reply(*app.get(u.path, parse_qs(u.query), role))
             except Exception as exc:
                 self.reply(500, {"error": type(exc).__name__})
 
         def do_POST(self):
-            if not self.authed():
+            role = self.authed()
+            if not role:
                 return self.reply(401, {"error": "token required"})
             n = int(self.headers.get("Content-Length") or 0)
             if n > MAX_BODY:
@@ -202,7 +267,7 @@ def handler(app):
             except ValueError:
                 return self.reply(400, {"error": "body is not JSON"})
             try:
-                self.reply(*app.post(urlparse(self.path).path, body))
+                self.reply(*app.post(urlparse(self.path).path, body, role))
             except Exception as exc:
                 self.reply(500, {"error": type(exc).__name__})
     return H
@@ -212,6 +277,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--listen", default=os.environ.get("SWITCHEROO_LISTEN", "127.0.0.1:8170"))
     ap.add_argument("--token-file", default=os.environ.get("SWITCHEROO_TOKEN_FILE", "/etc/switcheroo/token"))
+    ap.add_argument("--planner-token-file", default=os.environ.get("SWITCHEROO_PLANNER_TOKEN_FILE", ""))
+    ap.add_argument("--agent-token-file", default=os.environ.get("SWITCHEROO_AGENT_TOKEN_FILE", ""))
     ap.add_argument("--state-dir", default=os.environ.get("SWITCHEROO_STATE_DIR", "/var/lib/switcheroo"))
     ap.add_argument("--policy", default=os.environ.get("SWITCHEROO_POLICY", "/etc/switcheroo/policy.json"))
     ap.add_argument("--engine", default=os.environ.get("SWITCHEROO_ENGINE", "http://127.0.0.1:8000"))
@@ -219,11 +286,19 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if os.geteuid() == 0:
         sys.exit("switcheroo.py must not run as root; switcheroo_exec.py is the root side")
-    token = open(a.token_file).read().strip()
-    if len(token) < 24:
-        sys.exit("token in %s is too short (24 characters at least)" % a.token_file)
+    def read_token(path, required):
+        if not path or (not required and not os.path.exists(path)):
+            return ""
+        t = open(path).read().strip()
+        if len(t) < 24:
+            sys.exit("token in %s is too short (24 characters at least)" % path)
+        return t
+    token = read_token(a.token_file, True)
+    others = [read_token(a.planner_token_file, False), read_token(a.agent_token_file, False)]
+    if len({token, *[t for t in others if t]}) != 1 + len([t for t in others if t]):
+        sys.exit("the owner, planner and agent tokens must differ")
     host, port = a.listen.rsplit(":", 1)
-    app = App(token, a.state_dir, sp.load(a.policy), a.engine, a.origin)
+    app = App(token, a.state_dir, sp.load(a.policy), a.engine, a.origin, *others)
     ThreadingHTTPServer((host, int(port)), handler(app)).serve_forever()
 
 

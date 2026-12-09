@@ -67,6 +67,9 @@ input::placeholder{color:var(--mute);opacity:.85}.errs{color:var(--bad);font-siz
   <div id="formmsg"></div>
  </div>
 </div>
+<div class="card" style="margin-top:18px"><h2>Bench calendar</h2>
+ <div class="mute small">Nights on the engine host. The planner books them after the owner approved the week; a swap that reaches into a booked night is refused.</div>
+ <div id="cal" class="mute" style="margin-top:10px">connecting...</div></div>
 <div class="card" style="margin-top:18px"><h2>Progress</h2><div id="req" class="mute">No request from this page yet.</div><pre id="log" hidden></pre></div>
 <div class="card" style="margin-top:18px"><h2>Access</h2>
  <div class="mute small">API <span id="api"></span>. The token stays in this browser.</div>
@@ -127,7 +130,21 @@ $('check').onclick=function(){var r=cur();if(r)call('/api/check',{recipe:r.recip
 $('start').onclick=function(){var r=cur();if(!r)return;if(!confirm('Swap the engine to '+r.id+' for '+$('mins').value+' minutes? Production is down while it loads.'))return;
   call('/api/swap',req()).then(function(d){msg(d);if(d.rid){rid=d.rid;$('log').textContent='';progress()}})};
 function revert(){if(!confirm('Stop the trial and bring production back?'))return;call('/api/revert',{note:'revert from the page'}).then(function(d){msg(d);setTimeout(poll,1500)})}
-poll();setInterval(poll,5000);
+function when(t){var d=new Date(t);return d.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'})+' '+d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})}
+function calendar(){
+  if(!tok())return;
+  call('/api/calendar').then(function(d){var c=$('cal');c.innerHTML='';c.className='';
+    if(!d.slots){c.textContent=d.error||'No calendar.';c.className='mute';return}
+    if(!d.slots.length){c.textContent='Nothing booked or requested. Window '+d.rules.window.join(' to ')+'.';c.className='mute';return}
+    var now=new Date(d.now),t=el('table',{style:'margin:0 auto;border-collapse:collapse'});
+    d.slots.forEach(function(s){var tr=el('tr'),on=s.state==='booked'&&new Date(s.start)<=now&&now<new Date(s.end),past=new Date(s.end)<=now;
+      [when(s.start)+' to '+when(s.end).split(' ').pop(),s.owner,s.purpose+(s.card?' ('+s.card+')':'')].forEach(function(x){tr.appendChild(el('td',{style:'padding:4px 10px;text-align:left'},x))});
+      var st=el('td',{style:'padding:4px 10px'});st.appendChild(el('span',{class:'chip '+(on?'good':s.state==='booked'?'':'warn')},on?'now':past?'done':s.state));tr.appendChild(st);
+      var act=el('td');if(!past){var b=el('button',{},'Cancel');b.onclick=function(){if(confirm('Cancel '+s.owner+' on '+when(s.start)+'?'))call('/api/calendar/cancel',{id:s.id}).then(calendar)};act.appendChild(b)}
+      tr.appendChild(act);if(past)tr.style.opacity='.55';t.appendChild(tr)});
+    c.appendChild(t)})
+}
+poll();calendar();setInterval(poll,5000);setInterval(calendar,60000);
 })();
 </script></body></html>"""
 

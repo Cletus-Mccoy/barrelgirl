@@ -56,7 +56,7 @@ Serving recipes (which engine flags make a model "the standard") are site data, 
 
 The switcheroo (`switcheroo.py` HTTP API without docker access, `switcheroo_exec.py` the root side behind a systemd path unit,
 `switcheroo_page.py` the page) serves a stored recipe for a fixed time and brings production back on its own, within a site
-policy (`swap_policy.py`).
+policy (`swap_policy.py`). It also keeps the bench calendar of the engine host (`bench_calendar.py`): agents request nights, the planner books them after the owner approved the week, and a swap into somebody else's booked night is refused.
 
 The host helpers (`recipe_swap.py`, `vbench2.py`, `ladder.py`, `ladder2.py`, `stamp.py`, `waitrun.sh`, `stack_gateway.py`) find the
 engine through flags, else these variables, else defaults (for vLLM, discovery of a compose layout `<root>/services/vllm`).

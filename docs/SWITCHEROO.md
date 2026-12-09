@@ -50,3 +50,29 @@ to it and the engine host needs no gateway credentials. An Ollama trial skips th
 
 A trial serves the gateway alias of the recipe (the `-gw` variants), so agents keep working on the trial model. Their real traffic is
 what later fills the production column of the bench page.
+
+## The bench calendar (card 34)
+
+Owner rule (2026-12-09): the engine host's bench nights are booked here, not agreed in chat between sessions. An agent planner (a weekly
+Agent Zero task) collects the wishes, proposes the week, the owner approves it in chat, and only then the planner books the nights.
+`bench_calendar.py` keeps the calendar in `STATE/calendar.json`; the API serves it.
+
+Three tokens, three roles: the owner token (`--token-file`) may do everything, the planner token (`--planner-token-file`) books, cancels
+and declines slots but cannot swap, and the agent token (`--agent-token-file`) reads, requests a slot and cancels its own requests. The
+planner and agent tokens are optional; without them only the owner token works, as before.
+
+| Call | Who | Does |
+|---|---|---|
+| `GET /api/calendar[?closed=1]` | every role | slots from a week ago on, and the rules |
+| `GET /api/calendar/current` | every role | the booked slot running now |
+| `GET /api/calendar.ics` | every role | booked slots as iCalendar |
+| `POST /api/calendar/request` `{start, end, owner, purpose, card?}` | every role | a wish; the planner collects these |
+| `POST /api/calendar/book` `{..., request?}` | planner, owner | a slot on the calendar; naming a request closes it |
+| `POST /api/calendar/cancel` `{id, owner?}` | every role | an agent only its own request |
+| `POST /api/calendar/decline` `{id}` | planner, owner | turns a request down |
+
+Rules come from the policy key `calendar` (an unknown key stops the service): `window` (default 23:00 to 06:30, an end before the start
+wraps past midnight), `min_minutes` (30) and `max_nights_per_owner_week` (3). Booked slots never overlap, and a request may not overlap a
+booked slot. A swap that reaches into a booked slot is refused unless it names that slot (`slot` in the swap request) and ends by the
+slot's end; `switcheroo_exec.py` checks this again before it starts anything. Run lists, so that a booked night runs its bench chain
+without an agent, are card 35.

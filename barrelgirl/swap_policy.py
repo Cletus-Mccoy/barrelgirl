@@ -61,6 +61,7 @@ DEFAULTS = {
     "ollama_url": "http://127.0.0.1:11434",   # the production Ollama; an Ollama trial lives inside it
     "ollama_trial_name": "bench-trial",       # the one name a trial is created under (a static gateway alias can route to it)
     "ollama_params": ["num_ctx", "temperature", "top_p", "top_k", "min_p", "repeat_penalty", "num_predict", "seed"],
+    "calendar": {},                   # bench calendar rules (bench_calendar.DEFAULTS: window, min_minutes, max_nights_per_owner_week)
 }
 DENY_ENV = {"VLLM_API_KEY", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONSTARTUP", "PATH"}
 
@@ -73,6 +74,8 @@ def load(path):
     unknown = set(p) - set(DEFAULTS)
     if unknown:
         raise ValueError("unknown policy keys: %s" % ", ".join(sorted(unknown)))
+    import bench_calendar
+    bench_calendar.rules(p)   # an unknown calendar key stops the service like an unknown policy key
     return dict(DEFAULTS, **p)
 
 
@@ -226,7 +229,7 @@ def check(recipe, policy, check_weights=True):
     return errs
 
 
-REQUEST_KEYS = {"swap": {"action", "recipe", "version", "hash", "minutes", "bench", "force", "note"},
+REQUEST_KEYS = {"swap": {"action", "recipe", "version", "hash", "minutes", "bench", "force", "note", "slot"},
                 "revert": {"action", "note"}}
 
 
@@ -244,6 +247,8 @@ def check_request(req, policy, check_weights=True):
         return []
     p = dict(DEFAULTS, **policy)
     errs = []
+    if "slot" in req and not (isinstance(req["slot"], str) and re.match(r"s[0-9a-f]{8}\Z", req["slot"])):
+        errs.append("slot must be a slot id from the bench calendar")
     v, mins = req.get("version"), req.get("minutes")
     if not isinstance(v, int) or isinstance(v, bool) or v < 1:
         errs.append("version must be the store version (an integer from 1)")

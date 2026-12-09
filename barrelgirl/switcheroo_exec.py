@@ -16,6 +16,7 @@ The outcome of each request is STATE/results/RID.json; STATE/state.json is the a
 import argparse, glob, json, os, re, subprocess, sys, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bench_calendar as bc  # noqa: E402
 import bench_recipe as br  # noqa: E402
 import swap_policy as sp  # noqa: E402
 
@@ -119,6 +120,11 @@ class Exec:
                 write_json(os.path.join(self.state, "state.json"), st)
             return self.result(rid, {"state": "reverted" if units else "nothing to revert", "units": units})
         recipe = req["recipe"]
+        cal = bc.Calendar(os.path.join(self.state, "calendar.json"), self.policy)
+        start = cal.nowdt()
+        clash = cal.slot_conflict(start, start + bc.timedelta(minutes=req["minutes"]), req.get("slot"))
+        if clash:   # checked again here: the root side trusts nothing the network side decided
+            return self.result(rid, {"state": "refused", "errors": [clash]})
         if active_switch_units(self.run) or other_swap_running(self.run):
             return self.result(rid, {"state": "refused", "errors": ["another swap or bench hold is running; revert it or wait"]})
         ollama = recipe.get("engine", {}).get("kind") == "ollama"
@@ -153,7 +159,8 @@ class Exec:
         st = {"rid": rid, "unit": unit, "label": label, "recipe": recipe["id"], "version": req["version"], "hash": req["hash"],
               "title": recipe.get("title", ""), "model": recipe["model"]["name"], "bench": bool(req.get("bench")),
               "started": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now)), "ends_epoch": int(now + 60 * req["minutes"]),
-              "minutes": req["minutes"], "state": "running", "note": req.get("note", ""), "kind": recipe.get("engine", {}).get("kind", "vllm")}
+              "minutes": req["minutes"], "state": "running", "note": req.get("note", ""), "kind": recipe.get("engine", {}).get("kind", "vllm"),
+              "slot": req.get("slot", "")}
         write_json(os.path.join(self.state, "state.json"), st)
         return self.result(rid, {"state": "started", "unit": unit, "label": label})
 
