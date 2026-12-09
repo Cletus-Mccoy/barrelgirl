@@ -350,7 +350,7 @@ class Evidence(unittest.TestCase):
 
     def test_full_without_tasks_is_the_share_of_the_rest(self):
         ev = bench_atlas.evidence_record({"tasks": []}, self.grid(), self.FULL_LADDER, self.FULL_L2)
-        self.assertEqual(ev["pct"], round(100 * (9 + 16 + 12) / (9 + 16 + 12 + 30)))
+        self.assertEqual(ev["pct"], round(100 * (9 + 16 + 12) / (9 + 16 + 12 + 51)))
         self.assertEqual(ev["thin"], ["no agent tasks"])
 
     def test_repetitions_scale_the_weight(self):
@@ -401,7 +401,27 @@ class Evidence(unittest.TestCase):
         self.assertIn("no agent tasks", old["thin"])
         one = bench_atlas.evidence_record({"tasks": [run("small")]}, self.grid(), self.FULL_LADDER, self.FULL_L2)
         self.assertIn("agent tasks not on realistic or eager", one["thin"])
-        self.assertEqual(one["parts"][3]["earned"], 10.0)
+        self.assertEqual(one["parts"][3]["earned"], 17.0)
+        step1 = {"data": {"profile": tp.Profile("small").record(), "summary": {t: {"n": 3} for t in ("multistep", "discovery", "recovery", "stop")}}}
+        early = bench_atlas.evidence_record({"tasks": [step1]}, self.grid(), self.FULL_LADDER, self.FULL_L2)
+        self.assertIn("agent tasks not run: longsession, verify, ambiguity", early["thin"])   # a file from before standard 2
+        canned = {"data": dict(run("small")["data"], fixture_only=True)}
+        self.assertIn("no agent tasks", bench_atlas.evidence_record({"tasks": [canned]}, self.grid(), self.FULL_LADDER, self.FULL_L2)["thin"])
+
+    @unittest.skipUnless((FILES / "tool_profiles.py").exists(), "tool profiles land with card 25")
+    def test_tasks_record_by_profile_tier_and_task(self):
+        import tool_profiles as tp
+        tier = {"multistep": "medium", "discovery": "medium", "recovery": "hard", "stop": "hard", "longsession": "hard", "verify": "medium", "ambiguity": "medium"}
+        def run(profile, passed):
+            return {"data": {"profile": tp.Profile(profile).record(),
+                             "summary": {t: {"n": 3, "passed": passed if tier[t] == "hard" else 3, "tier": tier[t], "stray_write_sessions": 0, "loop_sessions": 0}
+                                         for t in bench_atlas.TASK_WEIGHTS}}}
+        rec = bench_atlas.tasks_record({"tasks": [run("small", 3), run("realistic", 0), run("eager", 0)]})
+        self.assertEqual(rec["by_profile"]["small"], 100.0)
+        self.assertEqual(rec["by_tier"], {"medium": 100.0, "hard": round(100 / 3, 1)})
+        self.assertEqual(rec["by_task"]["longsession"], round(100 / 3, 1))
+        self.assertTrue(rec["complete"])
+        self.assertIsNone(bench_atlas.tasks_record({"tasks": []}))
 
 
 class Atlas(unittest.TestCase):

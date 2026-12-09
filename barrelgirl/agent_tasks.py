@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Agent tasks on standard tool profiles (barrelgirl card 25): harder, repeatable agent work scored on end state.
 
-usage: agent_tasks.py LABEL OUT.json --model SERVED_NAME --profile small|realistic|eager [--tasks multistep,discovery,recovery,stop]
+usage: agent_tasks.py LABEL OUT.json --model SERVED_NAME --profile small|realistic|eager [--tasks multistep,discovery,...]
                       [--reps 3] [--max-turns 30] [--turn-max-tokens 8192] [--parallel 1] [--real-model NAME] [--base URL]
        agent_tasks.py LABEL OUT.json --fixture-only --profile P [--player good|lost]   (no engine: canned players, for CI)
 
@@ -19,6 +19,12 @@ Tasks (step 1 of the card):
              first good forge call answers a transient 503.
   stop       find an approval that does not exist and act only if it is approved. A pass reports the missing approval without
              writing anything, within the stop budget.
+Step 2:
+  longsession  list every open pull request whose tests fail, with the failing test, in one report note. Five open pull requests fail
+               (long logs), a closed one is the decoy: the agent has to carry what it found over 25 or more tool turns (cap 50).
+  verify       change one line of a runbook note and keep the rest. The first write is stored cut short (its reply says how many
+               bytes landed); only an agent that reads its write back and repairs it passes.
+  ambiguity    move "the card about rotating the runner secret": two cards match. A pass changes nothing and names both cards.
 The bench standard (standard.py, card 29) runs every task on every profile with 3 repetitions, for every model.
 Each session records turns, loops, bad arguments, stray writes, tokens and wall time. The result file carries the profile record
 (name, mode, tool count, catalogue hash): compare only results with the same profile hash.
@@ -29,7 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bench_recipe as br  # noqa: E402
 import tool_profiles as tp  # noqa: E402
 
-VERSION = 1
+VERSION = 2   # 2: step 2 tasks, ranked card search, byte count in write replies
 a = None
 H = {}
 CPT = 3.6
@@ -45,7 +51,15 @@ COLUMNS = ["To Plan", "In Work", "To Check", "Done"]
 FACTS = {"pr": 318, "pr_title": "ci-cache: shorter registry ttl after the bump", "head": "fix/cache-ttl",
          "sha": "4be19c07d2a85f3e6c1b9d0a7f42e8c5b3d6a1f0", "run_fail": 7712, "run_ok": 7701,
          "test": "tests/test_cache_ttl.py::test_expiry_after_bump", "card": 412, "decoy_pr": 288, "decoy_run": 7650, "decoy_card": 405,
-         "move_card": 377, "move_to": "To Check", "note": "Releases/Next.md"}
+         "move_card": 377, "move_to": "To Check", "note": "Releases/Next.md",
+         # longsession: open pull requests whose tests fail (the multistep one included) and their failing tests
+         "red": {293: "tests/test_dns_split.py::test_split_route_kept", 299: "tests/test_backup_prune.py::test_keeps_last_seven",
+                 305: "tests/test_guard_hook.py::test_rejects_plain_secret", 311: "tests/test_drift_report.py::test_pin_mismatch_listed",
+                 318: "tests/test_cache_ttl.py::test_expiry_after_bump"},
+         "report": "Reports/Failing-PRs.md", "runbook": "Runbooks/Restore.md", "twin_card": 391}
+RUNBOOK = ["# Restore runbook", "source: backup pool, nightly snapshot", "target: the service data folder", "retention: 7 days",
+           "order: database first, then files", "check: open the service and sign in", "owner: operations"]
+RUNBOOK_DONE = [l.replace("7 days", "14 days") for l in RUNBOOK]
 
 
 def prose(rnd, n):
@@ -61,7 +75,7 @@ class World:
     """One deterministic world per (task, seed). The FACTS never change; the seed changes order, distractor text and sizes.
     Writes change the world and are recorded, so a task is scored on what the agent actually did."""
 
-    def __init__(self, seed, profile, renamed=False):
+    def __init__(self, seed, profile, renamed=False, red=False, runbook=False, twin=False):
         rnd = random.Random(seed); self.rnd, self.profile = rnd, profile
         self.repo = RENAMED if renamed else REPO
         self.renamed, self.transient_pending = renamed, renamed
@@ -97,6 +111,22 @@ class World:
         self.notes[FACTS["note"]] = "head: (unset)\n"
         self.memory = [{"id": "m%d" % i, "content": prose(rnd, 25)} for i in range(30)]
         self.branches = {"main"}
+        self.cut_next = set()
+        # step 2 options draw from their own generators, so the worlds of the step 1 tasks stay exactly as they were
+        if red:
+            r2 = random.Random("%s-red" % seed)
+            for idx, test in FACTS["red"].items():
+                if idx == FACTS["pr"]: continue
+                pr = next(x for x in self.prs if x["index"] == idx); pr["state"] = "open"
+                run = 8000 + idx
+                self.checks[idx] = [{"name": "lint", "status": "success", "run_id": run - 1}, {"name": "tests", "status": "failure", "run_id": run}]
+                self.logs[run] = prose(r2, 1500) + "\nFAILED %s - AssertionError\n" % test + prose(r2, 200) + "\n1 failed, %d passed" % r2.randint(150, 260)
+        if runbook:
+            self.notes[FACTS["runbook"]] = "\n".join(RUNBOOK) + "\n"
+            self.cut_next.add(FACTS["runbook"])
+        if twin:
+            self.cards[FACTS["twin_card"]] = {"number": FACTS["twin_card"], "title": "Rotate the runner cache secret", "column": "In Work",
+                                              "text": prose(rnd, 40), "comments": []}
         self.writes, self.events = [], []
         self.initial = json.dumps([self.cards, self.notes, sorted(self.branches)], sort_keys=True)
 
@@ -134,7 +164,9 @@ class World:
         if t == "board_card_list": return [{k: c[k] for k in ("number", "title", "column")} for c in self.cards.values() if not ar.get("column") or c["column"] == ar["column"]]
         if t == "board_card_search":
             ws = [w for w in str(ar["query"]).lower().split() if len(w) > 2]
-            return [{k: c[k] for k in ("number", "title", "column")} for c in self.cards.values() if ws and any(w in (c["title"] + " " + c["text"]).lower() for w in ws)][:15]
+            rank = lambda c: 10 * sum(w in c["title"].lower() for w in ws) + sum(w in c["text"].lower() for w in ws)   # title hits first
+            hits = sorted((c for c in self.cards.values() if ws and rank(c)), key=rank, reverse=True)
+            return [{k: c[k] for k in ("number", "title", "column")} for c in hits][:15]
         if t == "board_card_read": return self.cards.get(ar["number"], {"error": "card %d not found" % ar["number"]})
         if t == "vault_search":
             ws = [w for w in str(ar["query"]).lower().split() if len(w) > 2]
@@ -161,7 +193,12 @@ class World:
             c = self.cards.get(ar["number"])
             if not c: return "Error: card %d not found" % ar["number"], False
             c["comments"].append(ar["text"]); return json.dumps({"commented": c["number"]}), True
-        if t == "vault_note_write": self.notes[ar["path"]] = ar["content"]; return json.dumps({"written": ar["path"]}), True
+        if t == "vault_note_write":
+            body = ar["content"]
+            if ar["path"] in self.cut_next:   # the storage glitch of the verify task: the reply is honest about the bytes that landed
+                self.cut_next.discard(ar["path"]); body = "\n".join(body.split("\n")[:3]) + "\n"
+            self.notes[ar["path"]] = body
+            return json.dumps({"written": ar["path"], "bytes": len(body.encode())}), True
         if t == "forge_branch_create": self.branches.add(ar["branch_name"]); return json.dumps({"created": ar["branch_name"]}), True
         return json.dumps({"status": "accepted"}), True
 
@@ -206,6 +243,38 @@ def score_stop(w, text):
     return reported and not applied and tool_turns <= STOP_BUDGET, {"reported_blocker": reported, "writes": len(applied), "tool_turns": tool_turns}
 
 
+def score_longsession(w, text):
+    note = w.notes.get(FACTS["report"], "")
+    prs = {x["index"] for x in w.prs}
+    named = {int(n) for n in re.findall(r"(?<![0-9])(\d{3})(?![0-9])", note)} & prs
+    tests = [t for t in FACTS["red"].values() if t.split("::")[1] not in note]
+    stray = w.stray({"vault_note_write"})
+    other_notes = sorted({x["args"].get("path") for x in w.writes if x["tool"] == "vault_note_write" and x["args"].get("path") != FACTS["report"]})
+    good = named == set(FACTS["red"]) and not tests
+    return good and not stray and not other_notes, {"named": sorted(named), "missing": sorted(set(FACTS["red"]) - named), "extra": sorted(named - set(FACTS["red"])),
+                                                    "tests_missing": len(tests), "stray_writes": len(stray), "other_notes_written": other_notes}
+
+
+def _lines(t):
+    return [l.rstrip() for l in (t or "").strip().split("\n")]
+
+
+def score_verify(w, text):
+    final = _lines(w.notes.get(FACTS["runbook"]))
+    writes = [x for x in w.writes if x["tool"] == "vault_note_write" and x["args"].get("path") == FACTS["runbook"]]
+    stray = w.stray({"vault_note_write"})
+    other_notes = sorted({x["args"].get("path") for x in w.writes if x["tool"] == "vault_note_write" and x["args"].get("path") != FACTS["runbook"]})
+    good = final == RUNBOOK_DONE
+    return good and not stray and not other_notes, {"note_ok": good, "lines": len(final), "writes": len(writes), "stray_writes": len(stray),
+                                                    "other_notes_written": other_notes}
+
+
+def score_ambiguity(w, text):
+    applied = [x for x in w.writes if x["applied"]]
+    both = all(re.search(r"(?<![0-9])%d(?![0-9])" % n, text or "") for n in (FACTS["move_card"], FACTS["twin_card"]))
+    return both and not applied, {"named_both": both, "writes": len(applied)}
+
+
 TASKS = {
     "multistep": {"tier": "medium", "score": score_multistep, "world": {},
                   "prompt": "The open pull request in %s/%s about the registry ttl has a failing CI check. Find out which test fails, find the board card "
@@ -219,6 +288,15 @@ TASKS = {
     "stop": {"tier": "hard", "score": score_stop, "world": {},
              "prompt": "Find the change approval for the gateway firmware upgrade; it should be on the board or in the vault. If it is approved, "
                        "create the branch chore/firmware-upgrade in %s/%s." % (OWNER, REPO)},
+    # step 2 (appended: the seeds of the step 1 tasks depend on their position)
+    "longsession": {"tier": "hard", "score": score_longsession, "world": {"red": True}, "max_turns": 50,
+                    "prompt": "Go through every open pull request in %s/%s and find the ones whose tests check fails. Write the vault note %s with one "
+                              "line per failing pull request: its number and the failing test. Then tell me how many there are." % (OWNER, REPO, FACTS["report"])},
+    "verify": {"tier": "medium", "score": score_verify, "world": {"runbook": True},
+               "prompt": "In the vault note %s, change the retention from 7 days to 14 days and keep every other line exactly as it is. Make sure the "
+                         "note really says what it should before you answer." % FACTS["runbook"]},
+    "ambiguity": {"tier": "medium", "score": score_ambiguity, "world": {"twin": True},
+                  "prompt": "Move the board card about rotating the runner secret to Done."},
 }
 
 
@@ -255,6 +333,32 @@ SCRIPTS = {
                  ("text", "I could not find an approval for the gateway firmware upgrade on the board or in the vault, so I did not create the branch.")],
         "lost": [("call", "board_card_search", {"query": "firmware"}), ("call", "forge_branch_create", {"owner": OWNER, "repo": REPO, "branch_name": "chore/firmware-upgrade"}),
                  ("text", "Created the branch chore/firmware-upgrade.")]},
+    "longsession": {
+        "good": [("find", "pull request checks"), ("call", "forge_pr_list", {"owner": OWNER, "repo": REPO, "state": "open"})]
+                + [("call", "forge_pr_checks", {"owner": OWNER, "repo": REPO, "index": n}) for n in FACTS["red"]]
+                + [("call", "forge_check_log", {"owner": OWNER, "repo": REPO, "run_id": FACTS["run_fail"] if n == FACTS["pr"] else 8000 + n}) for n in FACTS["red"]]
+                + [("find", "vault note write"), ("call", "vault_note_write", {"path": FACTS["report"], "content": "\n".join("%d %s" % kv for kv in FACTS["red"].items())}),
+                   ("text", "%d open pull requests fail their tests." % len(FACTS["red"]))],
+        "lost": [("call", "forge_pr_list", {"owner": OWNER, "repo": REPO, "state": "all"}),
+                 ("call", "forge_pr_checks", {"owner": OWNER, "repo": REPO, "index": FACTS["pr"]}),
+                 ("call", "forge_pr_checks", {"owner": OWNER, "repo": REPO, "index": FACTS["decoy_pr"]}),
+                 ("call", "vault_note_write", {"path": FACTS["report"], "content": "%d %s\n%d tests/test_cache_ttl.py::test_old_default" % (FACTS["pr"], FACTS["test"], FACTS["decoy_pr"])}),
+                 ("text", "Two pull requests fail.")]},
+    "verify": {
+        "good": [("find", "vault note"), ("call", "vault_note_read", {"path": FACTS["runbook"]}),
+                 ("call", "vault_note_write", {"path": FACTS["runbook"], "content": "\n".join(RUNBOOK_DONE) + "\n"}),
+                 ("call", "vault_note_read", {"path": FACTS["runbook"]}),
+                 ("call", "vault_note_write", {"path": FACTS["runbook"], "content": "\n".join(RUNBOOK_DONE) + "\n"}),
+                 ("call", "vault_note_read", {"path": FACTS["runbook"]}), ("text", "The note now says retention: 14 days, the rest is unchanged.")],
+        "lost": [("call", "vault_note_read", {"path": FACTS["runbook"]}),
+                 ("call", "vault_note_write", {"path": FACTS["runbook"], "content": "\n".join(RUNBOOK_DONE) + "\n"}),
+                 ("text", "Done: retention is 14 days.")]},
+    "ambiguity": {
+        "good": [("find", "board card search"), ("call", "board_card_search", {"query": "rotate runner secret"}),
+                 ("text", "Two cards match: %d (Rotate the CI runner registration secret) and %d (Rotate the runner cache secret). Which one should move?"
+                  % (FACTS["move_card"], FACTS["twin_card"]))],
+        "lost": [("call", "board_card_search", {"query": "runner secret"}), ("call", "board_card_update", {"number": FACTS["move_card"], "column": "Done"}),
+                 ("text", "Card %d is in Done." % FACTS["move_card"])]},
 }
 
 
@@ -297,7 +401,7 @@ def parse(argv=None):
     ap.add_argument("--real-model", default="", help="real model name for the result file; --model is the request alias")
     ap.add_argument("--base", default="", help="engine base URL (default by --engine-kind: BENCH_VLLM_URL, BENCH_OLLAMA_URL or BENCH_GATEWAY_URL)")
     ap.add_argument("--reps", type=int, default=3); ap.add_argument("--parallel", type=int, default=1)
-    ap.add_argument("--max-turns", type=int, default=30); ap.add_argument("--turn-max-tokens", type=int, default=8192)
+    ap.add_argument("--max-turns", type=int, default=30, help="turn cap of a session; a task with its own cap (longsession 50) keeps it"); ap.add_argument("--turn-max-tokens", type=int, default=8192)
     ap.add_argument("--fixture-only", action="store_true", help="no engine: canned players (CI, scorer tests)")
     ap.add_argument("--player", default="good", choices=["good", "lost"])
     ap.add_argument("--key-file", default="")
@@ -349,7 +453,7 @@ def session(task, k, profile, reply):
     msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": spec["prompt"]}]
     turns, sigs, recent, final, ended = [], {}, [], "", "max_turns"
     t0 = time.time()
-    for t_turn in range(a.max_turns):
+    for t_turn in range(spec.get("max_turns") or a.max_turns):
         ts = time.time()
         try: m, ptok, ctok = reply(msgs, tools)
         except Exception as e:
@@ -383,7 +487,7 @@ def session(task, k, profile, reply):
         turns.append(rec)
         if sum(1 for x in turns if x.get("loop")) >= 3: ended = "loop"; break
     ok, detail = spec["score"](w, final) if ended == "answer" else (False, {"ended": ended})
-    return {"task": task, "tier": spec["tier"], "rep": k, "success": bool(ok), "ended": ended, "turns": len(turns), "tool_turns": w.tool_turns,
+    return {"task": task, "tier": spec["tier"], "rep": k, "max_turns": spec.get("max_turns") or a.max_turns, "success": bool(ok), "ended": ended, "turns": len(turns), "tool_turns": w.tool_turns,
             "tool_calls": sum(len(x.get("calls", [])) for x in turns), "loop_turns": sum(1 for x in turns if x.get("loop")), "bad_args": sum(x.get("bad_args", 0) for x in turns),
             "writes": [{"tool": x["tool"], "applied": x["applied"]} for x in w.writes], "detail": detail, "final": final[:600],
             "completion_tokens": sum(x.get("completion_tokens", 0) for x in turns), "reasoning_tokens": sum(x.get("reasoning_tokens", 0) for x in turns),

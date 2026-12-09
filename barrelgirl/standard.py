@@ -12,7 +12,7 @@ like code, and it changes what full evidence means for every model at once.
 usage: standard.py   print the standard as JSON"""
 import json
 
-VERSION = 1
+VERSION = 2   # 2: agent tasks step 2 (longsession, verify, ambiguity), card 25
 
 STANDARD = {
     # speed: the speed suite by prompt size, single and 8 concurrent requests (vbench2.py)
@@ -24,7 +24,8 @@ STANDARD = {
     # real agents over A2A through the gateway
     "a2a": {"agents": ["agent-zero", "hermes", "openclaw"], "episodes": ["control_ok", "empty_search", "blocked"], "reps": 5},
     # agent tasks on the standard tool profiles: all three are required, so tool load and tool delivery are measured for everyone
-    "tasks": {"profiles": ["small", "realistic", "eager"], "tasks": ["multistep", "discovery", "recovery", "stop"], "reps": 3},
+    "tasks": {"profiles": ["small", "realistic", "eager"], "tasks": ["multistep", "discovery", "recovery", "stop", "longsession", "verify", "ambiguity"],
+              "reps": 3},
 }
 
 # How much each part of the standard is worth as evidence behind a score: harder evidence weighs more.
@@ -32,7 +33,7 @@ WEIGHTS = {
     "a2a_cell": 1,
     "ladder_rung": {8000: 1, 20000: 1, 40000: 2, 60000: 2, 80000: 3, 100000: 3, 130000: 4},
     "ladder2": 12,
-    "task": {"multistep": 2, "discovery": 2, "recovery": 3, "stop": 3},
+    "task": {"multistep": 2, "discovery": 2, "recovery": 3, "stop": 3, "longsession": 3, "verify": 2, "ambiguity": 2},
 }
 
 

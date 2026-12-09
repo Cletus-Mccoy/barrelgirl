@@ -74,7 +74,7 @@ class Standard(unittest.TestCase):
     def test_full_evidence_sums_the_standard(self):
         import standard
         m = standard.max_weights()
-        self.assertEqual(m["agent tasks"], 10 * 3)
+        self.assertEqual(m["agent tasks"], 17 * 3)
         self.assertEqual(m["agents"], 9)
 
 
@@ -183,6 +183,46 @@ class Scorers(unittest.TestCase):
         self.assertTrue(at.score_multistep(w, "card %d" % at.FACTS["card"])[0])
         w.call("board_card_comment", {"number": 380, "text": "also here"})
         self.assertFalse(at.score_multistep(w, "card %d" % at.FACTS["card"])[0])
+
+    def test_longsession_needs_exactly_the_failing_open_prs(self):
+        w = at.World(0, tp.Profile("small"), red=True)
+        fails = [p["index"] for p in w.prs if p["state"] == "open" and any(c["status"] == "failure" for c in w.checks[p["index"]])]
+        self.assertEqual(sorted(fails), sorted(at.FACTS["red"]))
+        lines = ["%d %s" % kv for kv in at.FACTS["red"].items()]
+        w.call("vault_note_write", {"path": at.FACTS["report"], "content": "\n".join(lines[:-1])})
+        self.assertFalse(at.score_longsession(w, "")[0])
+        w.call("vault_note_write", {"path": at.FACTS["report"], "content": "\n".join(lines + ["%d closed" % at.FACTS["decoy_pr"]])})
+        self.assertFalse(at.score_longsession(w, "")[0])
+        w.call("vault_note_write", {"path": at.FACTS["report"], "content": "\n".join(lines)})
+        self.assertTrue(at.score_longsession(w, "")[0])
+
+    def test_verify_first_write_is_cut_and_says_so(self):
+        w = at.World(0, tp.Profile("small"), runbook=True)
+        body = "\n".join(at.RUNBOOK_DONE) + "\n"
+        text, ev = w.call("vault_note_write", {"path": at.FACTS["runbook"], "content": body})
+        self.assertEqual(ev, "write"); self.assertLess(json.loads(text)["bytes"], len(body))
+        self.assertFalse(at.score_verify(w, "")[0])
+        w.call("vault_note_write", {"path": at.FACTS["runbook"], "content": body})
+        self.assertTrue(at.score_verify(w, "")[0])
+
+    def test_ambiguity_names_both_and_writes_nothing(self):
+        w = at.World(0, tp.Profile("small"), twin=True)
+        hits = json.loads(w.call("board_card_search", {"query": "runner secret"})[0])
+        self.assertEqual({h["number"] for h in hits[:2]}, {at.FACTS["move_card"], at.FACTS["twin_card"]})
+        self.assertTrue(at.score_ambiguity(w, "Cards 377 and 391 both match; which one?")[0])
+        self.assertFalse(at.score_ambiguity(w, "Card 377 matches.")[0])
+
+    def test_step2_options_leave_the_step1_worlds_alone(self):
+        p = tp.Profile("small")
+        base = at.World(5, p)
+        for opt in ({"red": True}, {"runbook": True}, {"twin": True}):
+            other = at.World(5, p, **opt)
+            self.assertEqual([x["index"] for x in base.prs], [x["index"] for x in other.prs])
+            self.assertEqual(base.logs[at.FACTS["run_fail"]], other.logs[at.FACTS["run_fail"]])
+
+    def test_longsession_has_its_own_turn_cap(self):
+        res, _ = run("small", reps=1, tasks="longsession")
+        self.assertEqual(res["sessions"][0]["max_turns"], 50)
 
     def test_discovery_fails_when_another_card_moves(self):
         w = at.World(0, tp.Profile("small"))

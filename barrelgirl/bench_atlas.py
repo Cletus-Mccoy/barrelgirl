@@ -214,6 +214,47 @@ def _reps(n, full=None):
     return min(max(n or 0, 0), full) / full
 
 
+def _task_hashes():
+    try:
+        import tool_profiles as tp
+        return {p: tp.Profile(p).record()["hash"] for p in TASK_PROFILES}
+    except Exception:  # noqa: BLE001 - no profiles module: tasks simply count nothing
+        return {}
+
+
+def task_cells(fe):
+    """{(profile, task): summary} for agent task results on today's catalogue: per cell the file with the most repetitions, the newest on a tie."""
+    hashes, best = _task_hashes(), {}
+    for t in fe.get("tasks", []):
+        d = t["data"]; prof = d.get("profile") or {}
+        if prof.get("name") not in hashes or prof.get("hash") != hashes[prof["name"]] or d.get("contaminated") or d.get("fixture_only"):
+            continue
+        for task, sm in (d.get("summary") or {}).items():
+            if task in TASK_WEIGHTS and (sm.get("n") or 0) >= (best.get((prof["name"], task)) or {}).get("n", 0):
+                best[(prof["name"], task)] = sm
+    return best
+
+
+def tasks_record(fe):
+    """Agent task pass rates (percent) by profile, by tier and by task, or None. Grouped like the standard: profile x task."""
+    cells = task_cells(fe)
+    if not cells:
+        return None
+    def rate(keys):
+        n = sum(cells[k]["n"] for k in keys)
+        return round(100 * sum(cells[k]["passed"] for k in keys) / n, 1) if n else None
+    ks = list(cells)
+    tiers = {}
+    for k in ks:
+        tiers.setdefault(cells[k].get("tier") or "medium", []).append(k)
+    N = len(TASK_PROFILES) * len(TASK_WEIGHTS)
+    return {"all": rate(ks), "by_profile": {p: rate([k for k in ks if k[0] == p]) for p in TASK_PROFILES},
+            "by_tier": {t: rate(v) for t, v in tiers.items()}, "by_task": {t: rate([k for k in ks if k[1] == t]) for t in TASK_WEIGHTS},
+            "stray": round(100 * sum(cells[k].get("stray_write_sessions", 0) for k in ks) / max(1, sum(cells[k]["n"] for k in ks)), 1),
+            "loops": round(100 * sum(cells[k].get("loop_sessions", 0) for k in ks) / max(1, sum(cells[k]["n"] for k in ks)), 1),
+            "n": len(ks), "N": N, "complete": len(ks) == N and all(cells[k]["n"] >= TASK_REPS for k in ks)}
+
+
 def evidence_record(fe, ag, lg, l2):
     """{pct, parts: [{name, earned, max}], thin: [what is thin or missing]}. lg is the v1 ladder record (None when only v2 exists)."""
     parts, thin = [], []
@@ -257,22 +298,8 @@ def evidence_record(fe, ag, lg, l2):
         if (l2.get("sessions") or 0) < LADDER2_SESSIONS:
             thin.append(f"ladder v2 {l2.get('sessions') or 0} sessions")
     # agent tasks on the standard profiles, only with today's catalogue hash
-    hashes = {}
-    try:
-        import tool_profiles as tp
-        hashes = {p: tp.Profile(p).record()["hash"] for p in TASK_PROFILES}
-    except Exception:  # noqa: BLE001 - no profiles module: tasks simply earn nothing
-        pass
     t_max = float(sum(TASK_WEIGHTS.values()) * len(TASK_PROFILES))
-    best = {}
-    for t in fe.get("tasks", []):
-        d = t["data"]; prof = d.get("profile") or {}
-        if prof.get("name") not in hashes or prof.get("hash") != hashes[prof["name"]] or d.get("contaminated"):
-            continue
-        for task, sm in (d.get("summary") or {}).items():
-            if task in TASK_WEIGHTS:
-                k = (prof["name"], task)
-                best[k] = max(best.get(k, 0), sm.get("n") or 0)
+    best = {k: sm.get("n") or 0 for k, sm in task_cells(fe).items()}
     t_got = sum(TASK_WEIGHTS[k[1]] * _reps(n, TASK_REPS) for k, n in best.items())
     parts.append({"name": "agent tasks", "earned": round(t_got, 2), "max": t_max})
     if not best:
@@ -281,6 +308,9 @@ def evidence_record(fe, ag, lg, l2):
         missing = [p for p in TASK_PROFILES if not any(k[0] == p for k in best)]
         if missing:
             thin.append("agent tasks not on " + " or ".join(missing))
+        absent = [t for t in TASK_WEIGHTS if not any(k[1] == t for k in best)]
+        if absent:
+            thin.append("agent tasks not run: " + ", ".join(absent))
     total = sum(p["max"] for p in parts)
     got = sum(p["earned"] for p in parts)
     return {"pct": round(100 * got / total) if total else 0, "parts": parts, "thin": thin}
@@ -533,6 +563,7 @@ def entity_record(e, idx, std, include_nc, cells, rel):
     pr = prod_record(rel, e["key"])
     st = stack_record(e, std)
     ev = evidence_record(fe, ag, None if (lg or {}).get("v2") else lg, l2)
+    tk = tasks_record(fe)
     gaps = []
     if not sp:
         gaps.append("speed")
@@ -544,6 +575,10 @@ def entity_record(e, idx, std, include_nc, cells, rel):
         gaps.append("context ladder")
     if not l2:
         gaps.append("ladder v2 (multi-step)")
+    if not tk:
+        gaps.append("agent tasks")
+    elif not tk["complete"]:
+        gaps.append(f"agent tasks ({tk['n']} of {tk['N']} cells)")
     if not pr:
         gaps.append("production")
     m = e["model"]
@@ -557,8 +592,8 @@ def entity_record(e, idx, std, include_nc, cells, rel):
                  "provisional": bool(lg.get("v2")) or (lg.get("max_tokens") or 0) < 100000, "depth": lg.get("max_tokens"),
                  "latest": round(ag["latest"] * lg["min"] / 100, 1) if ag.get("latest") is not None else None}
     return {"id": e["key"], "model": m.key, "ready": ready, "kind": st.get("kind", "vllm"), "title": e["title"], "org": m.org, "variant": e["variant"], "color": idx % 8, "params": model_params(e["title"]), "weights": WEIGHTS.get(m.key),
-            "speed": sp, "agents": ag, "ladder": lg, "ladder2": l2, "prod": pr, "stack": st, "gaps": gaps, "evidence": ev,
-            "empty": not (sp or ag or lg or l2)}
+            "speed": sp, "agents": ag, "ladder": lg, "ladder2": l2, "tasks": tk, "prod": pr, "stack": st, "gaps": gaps, "evidence": ev,
+            "empty": not (sp or ag or lg or l2 or tk)}
 
 
 QUANT = {"nvfp4", "fp8", "fp16", "bf16", "int4", "int8", "awq", "gptq", "mxfp4", "gguf"}
@@ -689,6 +724,12 @@ def compare_rows(recs):
              row("Context", "Ladder v2 score (best)", True, lambda r: r["ladder2"]["best"], 0),
              row("Context", "Ladder v2 session success (%)", True, lambda r: r["ladder2"]["session_success"], 0),
              row("Context", "Ladder v2 recovery after errors (%)", True, lambda r: r["ladder2"]["recovery"], 0),
+             row("Agent tasks", "Pass rate, all tasks and profiles (%)", True, lambda r: r["tasks"]["all"], 0)]
+    rows += [row("Agent tasks", f"On the {p} profile (%)", True, lambda r, p=p: r["tasks"]["by_profile"][p], 0) for p in TASK_PROFILES]
+    rows += [row("Agent tasks", f"{t.capitalize()} tasks (%)", True, lambda r, t=t: r["tasks"]["by_tier"][t], 0) for t in ("medium", "hard")]
+    rows += [row("Agent tasks", f"Task {t} (%)", True, lambda r, t=t: r["tasks"]["by_task"][t], 0) for t in TASK_WEIGHTS]
+    rows += [row("Agent tasks", "Sessions with a stray write (%)", False, lambda r: r["tasks"]["stray"], 0),
+             row("Agent tasks", "Sessions with loop turns (%)", False, lambda r: r["tasks"]["loops"], 0),
              row("Production", "Failed requests (%)", False, lambda r: r["prod"]["failed_pct"]),
              row("Production", "Runaway generations (%)", False, lambda r: r["prod"]["runaway_pct"]),
              row("Production", "Runaway at 80k and over (%)", False, lambda r: r["prod"]["top_runaway_pct"])]

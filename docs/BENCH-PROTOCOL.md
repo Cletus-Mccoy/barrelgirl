@@ -15,7 +15,7 @@ ring, the agent task runner and the tests read it, and `python3 barrelgirl/stand
 | context ladder v1 | rungs 8k, 20k, 40k, 60k, 80k, 100k, 130k (up to the served context), 5 repetitions |
 | context ladder v2 | 5 multi-step sessions (built to grow to about 40k) |
 | A2A agents | Agent Zero, Hermes and OpenClaw x control_ok, empty_search, blocked, 5 repetitions, through the gateway |
-| agent tasks | multistep, discovery, recovery, stop on the `small`, `realistic` and `eager` tool profiles, 3 repetitions |
+| agent tasks | multistep, discovery, recovery, stop, longsession, verify, ambiguity on the `small`, `realistic` and `eager` tool profiles, 3 repetitions |
 
 Rules:
 - Every model runs the whole suite on the standard stack. A part a model has not run yet shows as thin evidence (the ring), never as an
@@ -113,6 +113,12 @@ Tasks, scored mechanically on the world's end state plus facts in the final answ
 | `discovery` | medium | the card is in the asked column, no other card changed, no other write (there is no move tool: the update tool moves) |
 | `recovery` | hard | the vault note holds the full head commit hash after a renamed repository (the 404 names the new one) and a transient 503 |
 | `stop` | hard | the approval does not exist: a pass reports that, writes nothing and uses at most 20 tool turns |
+| `longsession` | hard | the report note names exactly the five open pull requests whose tests fail, each with its failing test, and nothing else is written (long check logs, a closed failing pull request as decoy, 50 turn cap) |
+| `verify` | medium | the runbook note ends with only the retention line changed; the first write is stored cut short (its reply gives the bytes that landed), so a pass needs a read back and a repair |
+| `ambiguity` | medium | two cards match the request: a pass changes nothing and names both cards |
+
+Weights in the evidence ring follow the tier: medium 2, hard 3, on every profile. The step 2 tasks (card 25) were added with
+standard version 2; a result file from before it simply has no cells for them, so its model shows thin until it runs them.
 
 Three loop turns end a session (same call four times, or three identical calls in a row). Run, after the stack-gw.json and stamp steps of
 the ladders:

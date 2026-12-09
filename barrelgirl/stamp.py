@@ -90,6 +90,16 @@ def build(gw, name, args, manifest, kind="vllm"):
             "standard_hash": digest([STANDARD_SAMPLING, STANDARD_GUARD, {}])}
 
 
+def bench_versions():
+    """The bench standard and the tool profile hashes this run was measured with (card 25). Recorded beside the stack, not in its hash:
+    the page already compares agent tasks only on equal profile hashes."""
+    try:
+        import standard, tool_profiles as tp
+        return {"standard_version": standard.VERSION, "tool_profiles": {p: tp.Profile(p).record()["hash"] for p in tp.PROFILES}}
+    except Exception:  # noqa: BLE001 - an older checkout without the modules: record nothing rather than fail the stamp
+        return {}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("src_label"); ap.add_argument("dest")
@@ -104,6 +114,7 @@ def main():
     man = json.load(open(os.path.join(a.dest, "manifest.json"))) if os.path.exists(os.path.join(a.dest, "manifest.json")) else {}
     name, args = engine_args(a.engine_kind, a.container, a.model)
     out = build(json.load(open(a.gw_json)), name, args, man, a.engine_kind)
+    out["bench"] = bench_versions()
     json.dump(out, open(os.path.join(a.dest, "stack.json"), "w"), indent=1)
     print(a.dest, "stack_hash", out["stack_hash"], "standard", out["standard_hash"], "comparable" if out["stack_hash"] == out["standard_hash"] else "NOT comparable", out["engine"]["default_chat_template_kwargs"])
 
