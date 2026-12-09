@@ -15,7 +15,8 @@ Rules, from the policy key calendar (swap_policy.DEFAULTS):
   min_minutes            shortest slot
   max_nights_per_owner_week   booked slots of one owner in one ISO week
 Booked slots never overlap; a request may not overlap a booked slot (requests may overlap each other: they are wishes).
-Times are ISO 8601; a time without an offset is the host's local time. The file is STATE/calendar.json, written atomically."""
+Times are ISO 8601; a time without an offset is the host's local time. The file is STATE/calendar/calendar.json, written atomically:
+the calendar folder belongs to the unprivileged API user, the rest of STATE to root (switcheroo_exec.py reads it without following links)."""
 import json, os, re, secrets, time
 from datetime import datetime, timedelta
 
@@ -68,6 +69,10 @@ def window_of(start, window):
     return None
 
 
+def path_in(state_dir):
+    return os.path.join(state_dir, "calendar", "calendar.json")
+
+
 def overlaps(a0, a1, b0, b1):
     return a0 < b1 and b0 < a1
 
@@ -87,6 +92,7 @@ class Calendar:
             return []
 
     def save(self, slots):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
         tmp = self.path + ".tmp"
         with open(tmp, "w") as f:
             json.dump(slots, f, indent=1, sort_keys=True)

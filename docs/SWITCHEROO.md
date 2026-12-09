@@ -55,7 +55,7 @@ what later fills the production column of the bench page.
 
 Owner rule (2026-12-09): the engine host's bench nights are booked here, not agreed in chat between sessions. An agent planner (a weekly
 Agent Zero task) collects the wishes, proposes the week, the owner approves it in chat, and only then the planner books the nights.
-`bench_calendar.py` keeps the calendar in `STATE/calendar.json`; the API serves it.
+`bench_calendar.py` keeps the calendar in `STATE/calendar/calendar.json` (that folder belongs to the API user, the rest of STATE to root); the API serves it.
 
 Three tokens, three roles: the owner token (`--token-file`) may do everything, the planner token (`--planner-token-file`) books, cancels
 and declines slots but cannot swap, and the agent token (`--agent-token-file`) reads, requests a slot and cancels its own requests. The
@@ -76,3 +76,12 @@ wraps past midnight), `min_minutes` (30) and `max_nights_per_owner_week` (3). Bo
 booked slot. A swap that reaches into a booked slot is refused unless it names that slot (`slot` in the swap request) and ends by the
 slot's end; `switcheroo_exec.py` checks this again before it starts anything. Run lists, so that a booked night runs its bench chain
 without an agent, are card 35.
+
+### MCP tools (card 37)
+
+`switcheroo_mcp.py --mode agent|planner --token-file FILE [--listen HOST:PORT] [--api URL]` is a small MCP server (streamable HTTP
+with JSON responses, stateless, standard library only) next to the API. It holds one role token and turns each tool call into an API
+call, so the rules stay in `bench_calendar.py`. Mode `agent` offers `slots_list`, `slot_current`, `slot_request` and `slot_cancel`;
+mode `planner` adds `slot_book` and `slot_decline`. Run one instance per mode, each with its own token, as the switcheroo user, bound
+to the tailnet address. The gateway gives the agent instance to the agents and the planner instance to the planner only.
+Checked with the official MCP Python client (2.3.0): initialize, tools/list and tools/call.

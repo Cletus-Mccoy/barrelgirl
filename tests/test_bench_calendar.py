@@ -104,7 +104,7 @@ class ExecRefusal(unittest.TestCase):
             pol, r = site(t)
             state = os.path.join(t, "state")
             ex = sx.Exec(state, pol, "/x/recipe_swap.py", "http://127.0.0.1:1", FakeRunner())
-            cal = bc.Calendar(os.path.join(state, "calendar.json"), pol)
+            cal = bc.Calendar(bc.path_in(state), pol)
             s = cal.nowdt() + timedelta(minutes=20)
             slots = [{"id": "s0000abcd", "start": bc.iso(s), "end": bc.iso(s + timedelta(hours=2)), "owner": "o", "purpose": "p",
                       "card": "", "state": "booked", "by": "planner", "created": bc.iso(s)}]

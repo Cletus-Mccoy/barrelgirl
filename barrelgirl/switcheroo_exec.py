@@ -120,7 +120,7 @@ class Exec:
                 write_json(os.path.join(self.state, "state.json"), st)
             return self.result(rid, {"state": "reverted" if units else "nothing to revert", "units": units})
         recipe = req["recipe"]
-        cal = bc.Calendar(os.path.join(self.state, "calendar.json"), self.policy)
+        cal = bc.Calendar(bc.path_in(self.state), self.policy)
         start = cal.nowdt()
         clash = cal.slot_conflict(start, start + bc.timedelta(minutes=req["minutes"]), req.get("slot"))
         if clash:   # checked again here: the root side trusts nothing the network side decided

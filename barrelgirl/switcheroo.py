@@ -77,7 +77,7 @@ class App:
         self.token, self.state, self.policy, self.engine, self.origins = token, state_dir, policy, engine, list(origins)
         self.tokens = {r: t for r, t in ((OWNER, token), (PLANNER, planner_token), (AGENT, agent_token)) if t}
         os.makedirs(os.path.join(state_dir, "spool"), exist_ok=True)
-        self.cal = bc.Calendar(os.path.join(state_dir, "calendar.json"), policy)
+        self.cal = bc.Calendar(bc.path_in(state_dir), policy)
 
     def role(self, header):
         got = (header or "").encode()
