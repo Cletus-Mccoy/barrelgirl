@@ -94,20 +94,22 @@ function kv(rows){var d=el('div',{class:'kv'});rows.forEach(function(x){d.append
 function pct(v){return v==null?'–':Math.round(v*100)+'%'}
 function render(d){
   status=d;var e=d.engine,b=$('banner');b.innerHTML='';
-  if(d.other_swap_running&&!(d.switch&&/active|activating/.test(d.switch.unit_state||'')))b.appendChild(el('div',{class:'banner'},'A bench hold or another swap is running on the engine host: new trials are refused until it ends.'));
+  if(d.other_swap_running&&!(d.switch&&d.switch.live))b.appendChild(el('div',{class:'banner'},'A bench hold or another swap is running on the engine host: new trials are refused until it ends.'));
   var en=$('engine');en.innerHTML='';en.className='';
   en.appendChild(el('div',{class:'big'},e.model||'no model answering'));
   var h=el('span',{class:'chip '+(e.healthy?'good':'bad')},e.healthy?'healthy':'not healthy');en.firstChild.appendChild(h);
   en.appendChild(kv([['Running',e.running==null?'–':String(e.running)],['Waiting',e.waiting==null?'–':String(e.waiting)],['KV cache',pct(e.kv_use)]]));
   var sw=$('switch');sw.innerHTML='';var s=d.switch;
-  if(s){var live=/active|activating/.test(s.unit_state||'');
+  if(s){var live=!!s.live;
+    // unit_state inactive contains the word active: the old substring test showed an ended trial as running and kept Start disabled (card 36)
     sw.appendChild(el('div',{style:'margin-top:14px',class:'big'},(live?'Trial: ':'Last trial: ')+s.recipe+' v'+s.version));
-    sw.appendChild(kv([['State',s.unit_state+(s.state&&s.state!=='running'?' · '+s.state:'')],['Started',s.started||'–'],['Time left',live?Math.ceil((s.seconds_left||0)/60)+' min':'–'],['Label',s.label]]));
+    var kind=s.kind==='ollama'?'Ollama, next to production':s.kind?'vLLM, replaces production':'';
+    sw.appendChild(kv([['State',live?'running':(s.state||'ended')],['Engine',kind||'–'],['Started',s.started||'–'],['Time left',live?Math.ceil((s.seconds_left||0)/60)+' min':'–'],['Label',s.label]]));
     if(live){var rv=el('button',{class:'stop'},'Revert to production now');rv.onclick=revert;sw.appendChild(rv)}
     if(!rid)rid=s.rid;}
   var p=d.policy||{};$('mins').max=p.max_minutes||180;$('mins').min=p.min_minutes||5;
   if(!$('recipe').options.length||$('recipe').dataset.host!==(p.host||'')){$('recipe').dataset.host=p.host||'';fillRecipes(p.host)}
-  $('start').disabled=d.other_swap_running||(s&&/active|activating/.test(s.unit_state||''));
+  $('start').disabled=d.other_swap_running||(s&&s.live);
 }
 function poll(){
   if(!tok()){$('engine').textContent='Save the switcheroo token below to connect.';$('engine').className='mute';fillRecipes('');return}

@@ -300,6 +300,32 @@ class OllamaTrialTests(unittest.TestCase):
         self.assertIn("create bench-trial from qwen3:14b", out.stdout)
 
 
+class EndedTrial(unittest.TestCase):
+    """card 36: a trial the revert timer stopped is shown as ended, not as running (inactive contains active)."""
+
+    def test_inactive_unit_reads_as_ended(self):
+        with tempfile.TemporaryDirectory() as t:
+            pol, _ = site(t)
+            app = switcheroo.App("t" * 32, os.path.join(t, "state"), pol, "http://127.0.0.1:1")
+            Path(t, "state", "state.json").write_text(json.dumps({"rid": "x", "unit": "switcheroo-x", "state": "running", "ends_epoch": 0,
+                                                                   "kind": "ollama"}))
+            keep = switcheroo.unit_state
+            try:
+                switcheroo.unit_state = lambda u: "inactive"
+                st = app.status()["switch"]
+                self.assertEqual((st["live"], st["state"], st["seconds_left"]), (False, "ended", 0))
+                switcheroo.unit_state = lambda u: "active"
+                self.assertTrue(app.status()["switch"]["live"])
+            finally:
+                switcheroo.unit_state = keep
+
+    def test_page_uses_live_not_a_substring(self):
+        import switcheroo_page
+        text = switcheroo_page.page([], "now")
+        self.assertNotIn("/active|activating/", text)
+        self.assertIn("Ollama, next to production", text)
+
+
 class ApiTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

@@ -153,7 +153,7 @@ class Exec:
         st = {"rid": rid, "unit": unit, "label": label, "recipe": recipe["id"], "version": req["version"], "hash": req["hash"],
               "title": recipe.get("title", ""), "model": recipe["model"]["name"], "bench": bool(req.get("bench")),
               "started": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now)), "ends_epoch": int(now + 60 * req["minutes"]),
-              "minutes": req["minutes"], "state": "running", "note": req.get("note", "")}
+              "minutes": req["minutes"], "state": "running", "note": req.get("note", ""), "kind": recipe.get("engine", {}).get("kind", "vllm")}
         write_json(os.path.join(self.state, "state.json"), st)
         return self.result(rid, {"state": "started", "unit": unit, "label": label})
 

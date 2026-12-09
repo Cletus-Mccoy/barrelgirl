@@ -71,7 +71,10 @@ class App:
         st = self.read("state.json")
         if st and st.get("unit"):
             st["unit_state"] = unit_state(st["unit"])
-            st["seconds_left"] = max(0, st.get("ends_epoch", 0) - int(time.time())) if st["unit_state"] in ("active", "activating") else 0
+            st["live"] = st["unit_state"] in ("active", "activating")
+            st["seconds_left"] = max(0, st.get("ends_epoch", 0) - int(time.time())) if st["live"] else 0
+            if not st["live"] and st.get("state") == "running":
+                st["state"] = "ended"   # the revert timer stopped the unit; state.json (root's file) still says running (card 36)
         p = self.policy
         return {"engine": metrics(self.engine), "switch": st, "other_swap_running": sx.other_swap_running(),
                 "pending": len([f for f in os.listdir(os.path.join(self.state, "spool")) if f.endswith(".json")]),
