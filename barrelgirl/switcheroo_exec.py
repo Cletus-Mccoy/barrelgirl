@@ -140,6 +140,8 @@ class Exec:
         label = "switch-%s-%s" % (recipe["id"], rid)
         cmd = ["systemd-run", "--unit", unit, "--collect", "--quiet",
                "-p", "StandardOutput=append:" + log, "-p", "StandardError=append:" + log, "-p", "TimeoutStopSec=600",
+               # the revert timer stops the unit with SIGTERM; recipe_swap restores and exits 143, which is the normal end (card 32)
+               "-p", "SuccessExitStatus=143",
                sys.executable, self.swap_tool, recipe["id"], "--label", label,
                "--recipe-file", rfile, "--recipe-version", str(req["version"]), "--hold"]
         if not req.get("bench"):

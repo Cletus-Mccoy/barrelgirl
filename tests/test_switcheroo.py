@@ -288,6 +288,32 @@ class OllamaTrialTests(unittest.TestCase):
         start = [c for c in run.calls if c[0] == "systemd-run"][0]
         self.assertEqual(start[start.index("--ollama-url") + 1], "http://127.0.0.1:11434")
         self.assertEqual(start[start.index("--trial-name") + 1], "bench-trial")
+        self.assertEqual(start[start.index("SuccessExitStatus=143") - 1], "-p", "a timed revert (SIGTERM, exit 143) is a normal end, not a failed unit (card 32)")
+
+    def test_restore_reloads_the_models_the_trial_unloaded(self):
+        # card 32, seen live: OLLAMA_MAX_LOADED_MODELS 2 unloaded both pinned production models, and restore did not load them back
+        calls = []
+
+        def call(path, body=None, method="POST", timeout=0):
+            calls.append((path, body))
+            if path == "/api/ps":
+                return {"models": [{"name": "qwen3-8b-64k:latest", "expires_at": "2318-03-01T00:00:00Z"},
+                                   {"name": "mxbai-embed-large:latest", "expires_at": "2318-03-01T00:00:00Z"},
+                                   {"name": "small:latest", "expires_at": "2026-12-09T13:00:00Z"}]}
+            if path == "/api/generate" and body["model"].startswith("mxbai"):
+                raise urllib.error.HTTPError(path, 400, "does not support generate", {}, None)
+            return {}
+        loaded = br.ollama_loaded(call)
+        self.assertEqual(loaded, [("qwen3-8b-64k:latest", -1), ("mxbai-embed-large:latest", -1), ("small:latest", "5m")], "pinned stays pinned")
+        calls.clear()
+        self.assertEqual([br.ollama_reload(call, n, k) for n, k in loaded], ["ok", "ok", "ok"])
+        self.assertIn(("/api/generate", {"model": "qwen3-8b-64k:latest", "keep_alive": -1}), calls)
+        self.assertIn(("/api/embed", {"model": "mxbai-embed-large:latest", "input": "warm", "keep_alive": -1}), calls, "an embedding model loads through embed")
+
+        def down(path, body=None, method="POST", timeout=0):
+            raise urllib.error.URLError("refused")
+        self.assertEqual(br.ollama_loaded(down), [], "Ollama unreachable: nothing to reload, no crash")
+        self.assertTrue(br.ollama_reload(down, "x", -1).startswith("failed"))
 
     def test_swap_tool_dry_run_plans_the_trial(self):
         import subprocess
@@ -316,6 +342,23 @@ class EndedTrial(unittest.TestCase):
                 self.assertEqual((st["live"], st["state"], st["seconds_left"]), (False, "ended", 0))
                 switcheroo.unit_state = lambda u: "active"
                 self.assertTrue(app.status()["switch"]["live"])
+            finally:
+                switcheroo.unit_state = keep
+
+    def test_a_request_whose_unit_is_gone_reads_as_ended(self):
+        # card 32: the request result is written as started when the unit starts; after the revert it said started for ever
+        with tempfile.TemporaryDirectory() as t:
+            pol, _ = site(t)
+            app = switcheroo.App("t" * 32, os.path.join(t, "state"), pol, "http://127.0.0.1:1")
+            os.makedirs(os.path.join(t, "state", "results"), exist_ok=True)
+            rid = "20261209-122303-a2cd8b"
+            Path(t, "state", "results", rid + ".json").write_text(json.dumps({"rid": rid, "state": "started", "unit": "switcheroo-" + rid}))
+            keep = switcheroo.unit_state
+            try:
+                switcheroo.unit_state = lambda u: "inactive"
+                self.assertEqual(app.get("/api/requests/" + rid, {})[1]["state"], "ended")
+                switcheroo.unit_state = lambda u: "active"
+                self.assertEqual(app.get("/api/requests/" + rid, {})[1]["state"], "started")
             finally:
                 switcheroo.unit_state = keep
 

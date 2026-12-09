@@ -111,6 +111,10 @@ def ollama_trial():
         sys.exit("model %s is not in the Ollama at %s (a trial never pulls)" % (model, url))
     os.makedirs(out, exist_ok=True)
     state = {"started": False}
+    # A host that caps loaded models (OLLAMA_MAX_LOADED_MODELS) unloads production models to make room for the trial, and Ollama
+    # does not load them back by itself (card 32, seen live: both pinned models gone after the first trial). Remember what was
+    # loaded and reload it on restore, pinned again when it was pinned (keep_alive -1 shows as an expiry centuries ahead).
+    loaded = br.ollama_loaded(call)
 
     def restore():
         print("removing the trial %s %s" % (trial, time.strftime("%T")), flush=True)
@@ -119,6 +123,8 @@ def ollama_trial():
                 call(path, body, method, timeout=60)
             except Exception as exc:   # already gone, or Ollama restarting: nothing left to undo
                 print("restore %s: %s" % (path, type(exc).__name__), flush=True)
+        for name, keep in loaded:
+            print("reloading %s (keep_alive %s): %s" % (name, keep, br.ollama_reload(call, name, keep)), flush=True)
 
     br.install_restore_handlers(restore, started=lambda: state["started"])
     print("=== %s %s (%s)" % (a.label, recipe["id"], time.strftime("%T")), flush=True)

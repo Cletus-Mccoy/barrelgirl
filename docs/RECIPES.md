@@ -40,7 +40,7 @@ provenance: { state: reconstructed }
 
 `recipe_swap.py` creates the trial name (`--trial-name`, default `bench-trial`) from the model with those parameters through
 Ollama's create API, loads it, benches it with the `ollama` engine kind, holds it, and deletes the trial name on restore.
-Production models keep serving the whole time; the trial shares GPU memory with whatever else is loaded.
+The trial shares GPU memory with whatever else is loaded. On a host that caps loaded models (`OLLAMA_MAX_LOADED_MODELS`) Ollama unloads production models to make room; a production request then loads its model back, which can unload the trial. Restore loads back every model that was loaded before the trial, pinned again when it was pinned (card 32).
 
 ## Variants (card 1114)
 

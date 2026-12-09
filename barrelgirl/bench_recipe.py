@@ -302,3 +302,28 @@ def main(argv):
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))
+
+
+# Ollama model trials (card 30): what was loaded before a trial, and loading it again afterwards (card 32).
+def ollama_loaded(call):
+    """[(name, keep_alive)] of the models Ollama has loaded now: -1 for a pinned one, else the default."""
+    try:
+        models = call("/api/ps", method="GET", timeout=30).get("models", [])
+    except Exception:
+        return []
+    out = []
+    for m in models:
+        exp = str(m.get("expires_at") or "")
+        out.append((m.get("name") or m.get("model"), -1 if exp[:4].isdigit() and int(exp[:4]) >= 2100 else "5m"))
+    return [(n, k) for n, k in out if n]
+
+
+def ollama_reload(call, name, keep):
+    """Load a model again: a chat model through generate, an embedding model (which refuses generate) through embed."""
+    for path, body in (("/api/generate", {"model": name, "keep_alive": keep}), ("/api/embed", {"model": name, "input": "warm", "keep_alive": keep})):
+        try:
+            call(path, body, timeout=300)
+            return "ok"
+        except Exception as exc:
+            err = type(exc).__name__
+    return "failed (%s)" % err

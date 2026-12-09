@@ -31,7 +31,7 @@ by hand.
 `ollama-model` in `launches`) the switcheroo also starts Ollama model trials: the model must already be in the production Ollama
 at `ollama_url` (checked against its `/api/tags`, never pulled), `serve.parameters` may only use `ollama_params` with numbers or
 safe words, and the trial always gets the one name `ollama_trial_name` (default `bench-trial`), so a static gateway alias can route
-to it and the engine host needs no gateway credentials. An Ollama trial skips the vLLM busy check, because production keeps running.
+to it and the engine host needs no gateway credentials. An Ollama trial skips the vLLM busy check, because the vLLM engine keeps running; production Ollama models may be unloaded for the trial and are loaded back on restore. The revert timer stops the unit with SIGTERM, which counts as a normal end (`SuccessExitStatus=143`), and a request whose unit is gone reads as `ended` (card 32).
 
 ## A swap
 

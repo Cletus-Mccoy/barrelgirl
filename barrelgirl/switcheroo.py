@@ -180,6 +180,8 @@ class App:
                 return 400, {"error": "bad request id"}
             r = self.read("results", rid + ".json")
             if r:
+                if r.get("state") == "started" and r.get("unit") and unit_state(r["unit"]) not in ("active", "activating"):
+                    r["state"] = "ended"   # the result is written when the unit starts; once it is gone the switch is over (card 32)
                 return 200, r
             queued = os.path.exists(os.path.join(self.state, "spool", rid + ".json"))
             return (200, {"rid": rid, "state": "queued"}) if queued else (404, {"error": "unknown request"})
