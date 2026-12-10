@@ -160,6 +160,12 @@ def ntok(messages):
     return int(len(json.dumps(messages) + json.dumps(GATE_TOOLS)) / API_CPT[0])
 
 
+def call_id(seed, n):
+    """A tool call id every engine accepts: Mistral's tokenizer (mistral mode) takes only exactly 9 characters of a-z, A-Z, 0-9
+    and answers anything else with HTTP 400 (card 38). Unique within one history, since n counts up."""
+    return "c%08d" % ((seed * 1000 + n) % 10 ** 8)
+
+
 def history(target, seed):
     """Earlier agent turns until the prompt is about target tokens (measured with the engine tokenizer)."""
     corp = corpus(); rnd = random.Random(seed); idx = list(range(len(corp))); rnd.shuffle(idx)
@@ -168,7 +174,7 @@ def history(target, seed):
     def add(k):
         nonlocal n
         f, t = corp[idx[k % len(idx)]]; n += 1
-        cid = "call_%d_%d" % (seed, n)
+        cid = call_id(seed, n)
         msgs.append({"role": "user", "content": "Please look at %s and tell me in one line what it is for." % os.path.basename(f)})
         msgs.append({"role": "assistant", "content": "", "tool_calls": [{"id": cid, "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"path": f})}}]})
         msgs.append({"role": "tool", "tool_call_id": cid, "content": t[:12000]})

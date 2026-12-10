@@ -464,6 +464,9 @@ def session(task, k, profile, reply):
         if not tcs:
             final = m.get("content") or ""; turns.append(rec); ended = "answer"; break
         w.tool_turns += 1
+        for i, tc in enumerate(tcs):   # a reply without ids gets ids every engine accepts: 9 characters a-z, A-Z, 0-9 (Mistral, card 38)
+            if not tc.get("id"):
+                tc["id"] = "c%08d" % (t_turn * 10 + i)
         msgs.append({"role": "assistant", "content": m.get("content") or "", "tool_calls": tcs})
         for tc in tcs:
             fn = tc["function"]["name"]
@@ -482,7 +485,7 @@ def session(task, k, profile, reply):
             if ev in ("404", "transient"): w.events.append(ev)
             sig = fn + json.dumps(args, sort_keys=True); sigs[sig] = sigs.get(sig, 0) + 1; recent.append(sig)
             rec["calls"].append({"name": fn, "tool": tool, "event": ev})
-            msgs.append({"role": "tool", "tool_call_id": tc.get("id") or "c%d" % t_turn, "content": text[:64000]})
+            msgs.append({"role": "tool", "tool_call_id": tc["id"], "content": text[:64000]})
         if any(sigs[s] >= 4 for s in set(recent)) or (len(recent) >= 3 and len(set(recent[-3:])) == 1): rec["loop"] = True
         turns.append(rec)
         if sum(1 for x in turns if x.get("loop")) >= 3: ended = "loop"; break
