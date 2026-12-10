@@ -135,14 +135,15 @@ function calendar(){
   if(!tok())return;
   call('/api/calendar').then(function(d){var c=$('cal');c.innerHTML='';c.className='';
     if(!d.slots){c.textContent=d.error||'No calendar.';c.className='mute';return}
-    if(!d.slots.length){c.textContent='Nothing booked or requested. Window '+d.rules.window.join(' to ')+'.';c.className='mute';return}
+    var where=d.readonly?' Book in the window scheduler ('+d.rules.resource+').':'';
+    if(!d.slots.length){c.textContent='Nothing booked or requested.'+(d.rules.window?' Window '+d.rules.window.join(' to ')+'.':'')+where;c.className='mute';return}
     var now=new Date(d.now),t=el('table',{style:'margin:0 auto;border-collapse:collapse'});
     d.slots.forEach(function(s){var tr=el('tr'),on=s.state==='booked'&&new Date(s.start)<=now&&now<new Date(s.end),past=new Date(s.end)<=now;
       [when(s.start)+' to '+when(s.end).split(' ').pop(),s.owner,s.purpose+(s.card?' ('+s.card+')':'')].forEach(function(x){tr.appendChild(el('td',{style:'padding:4px 10px;text-align:left'},x))});
       var st=el('td',{style:'padding:4px 10px'});st.appendChild(el('span',{class:'chip '+(on?'good':s.state==='booked'?'':'warn')},on?'now':past?'done':s.state));tr.appendChild(st);
-      var act=el('td');if(!past){var b=el('button',{},'Cancel');b.onclick=function(){if(confirm('Cancel '+s.owner+' on '+when(s.start)+'?'))call('/api/calendar/cancel',{id:s.id}).then(calendar)};act.appendChild(b)}
+      var act=el('td');if(!past&&!d.readonly){var b=el('button',{},'Cancel');b.onclick=function(){if(confirm('Cancel '+s.owner+' on '+when(s.start)+'?'))call('/api/calendar/cancel',{id:s.id}).then(calendar)};act.appendChild(b)}
       tr.appendChild(act);if(past)tr.style.opacity='.55';t.appendChild(tr)});
-    c.appendChild(t)})
+    c.appendChild(t);if(where)c.appendChild(el('p',{class:'mute'},where.trim()))})
 }
 poll();calendar();setInterval(poll,5000);setInterval(calendar,60000);
 })();

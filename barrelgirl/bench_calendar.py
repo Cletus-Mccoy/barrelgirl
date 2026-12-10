@@ -16,8 +16,14 @@ Rules, from the policy key calendar (swap_policy.DEFAULTS):
   max_nights_per_owner_week   booked slots of one owner in one ISO week
 Booked slots never overlap; a request may not overlap a booked slot (requests may overlap each other: they are wishes).
 Times are ISO 8601; a time without an offset is the host's local time. The file is STATE/calendar/calendar.json, written atomically:
-the calendar folder belongs to the unprivileged API user, the rest of STATE to root (switcheroo_exec.py reads it without following links)."""
-import json, os, re, secrets, time
+the calendar folder belongs to the unprivileged API user, the rest of STATE to root (switcheroo_exec.py reads it without following links).
+
+A window scheduler instead (barrelgirl card 39): with calendar.scheduler (its URL), calendar.resource and calendar.token_file the calendar
+lives in a central window scheduler that keeps windows for many resources. open_calendar() then returns a RemoteCalendar: the swap check
+asks the scheduler (POST /api/conflict) and is refused when the scheduler does not answer; the reads come from it; requests, bookings and
+cancels go to the scheduler itself (its own API or MCP tools), never through the switcheroo. The local rules (window, min_minutes,
+max_nights_per_owner_week) then live in the scheduler's resource and are not used here."""
+import json, os, re, secrets, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta
 
 STATES = ("requested", "booked", "cancelled", "declined")
@@ -25,6 +31,7 @@ LIVE = ("requested", "booked")
 OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._:-]{0,62}\Z")
 SID = re.compile(r"s[0-9a-f]{8}\Z")
 DEFAULTS = {"window": ["23:00", "06:30"], "min_minutes": 30, "max_nights_per_owner_week": 3}
+SCHEDULER_KEYS = ("scheduler", "resource", "token_file")
 
 
 def when(text):
@@ -44,10 +51,29 @@ def iso(d):
 
 def rules(policy):
     r = dict(DEFAULTS, **((policy or {}).get("calendar") or {}))
-    unknown = set(r) - set(DEFAULTS)
+    unknown = set(r) - set(DEFAULTS) - set(SCHEDULER_KEYS)
     if unknown:
         raise ValueError("unknown calendar keys: %s" % ", ".join(sorted(unknown)))
+    given = [k for k in SCHEDULER_KEYS if k in r]
+    if given:
+        bad = [k for k in SCHEDULER_KEYS if not isinstance(r.get(k), str) or not r.get(k)]
+        if bad:
+            raise ValueError("a window scheduler needs calendar.%s (non-empty strings)" % ", calendar.".join(bad))
+        if not re.match(r"https?://[^/\s]+", r["scheduler"]):
+            raise ValueError("calendar.scheduler must be an http(s) URL")
+        if not re.fullmatch(r"[a-z0-9._:-]{1,64}", r["resource"]):
+            raise ValueError("calendar.resource must be a scheduler resource name")
+        if not os.path.isabs(r["token_file"]):
+            raise ValueError("calendar.token_file must be an absolute path")
     return r
+
+
+def open_calendar(state_dir, policy, now=time.time):
+    """The calendar the policy asks for: the local file, or the window scheduler (calendar.scheduler)."""
+    r = rules(policy)
+    if r.get("scheduler"):
+        return RemoteCalendar(r, now=now)
+    return Calendar(path_in(state_dir), policy, now=now)
 
 
 def _hm(text):
@@ -77,7 +103,89 @@ def overlaps(a0, a1, b0, b1):
     return a0 < b1 and b0 < a1
 
 
+class SchedulerError(Exception):
+    pass
+
+
+class RemoteCalendar:
+    """The calendar of one resource in a window scheduler. Reads and the swap check only; writes go to the scheduler itself."""
+    remote = True
+
+    def __init__(self, rules, now=time.time, timeout=5):
+        self.rules, self.now, self.timeout = rules, now, timeout
+        self.url, self.resource = rules["scheduler"].rstrip("/"), rules["resource"]
+        self._open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open   # straight to the scheduler, never a proxy
+
+    def nowdt(self):
+        return datetime.fromtimestamp(self.now()).astimezone()
+
+    def _token(self):
+        try:   # read on every call, so a rotated token needs no restart
+            fd = os.open(self.rules["token_file"], os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd) as f:
+                return f.read().strip()
+        except OSError as e:
+            raise SchedulerError("the scheduler token file cannot be read (%s)" % (e.strerror or type(e).__name__))
+
+    def call(self, method, path, body=None):
+        req = urllib.request.Request(self.url + path, method=method, data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Authorization": "Bearer " + self._token(), "Content-Type": "application/json"})
+        try:
+            with self._open(req, timeout=self.timeout) as resp:
+                d = json.loads(resp.read().decode())
+        except urllib.error.HTTPError as e:
+            raise SchedulerError("the window scheduler answered HTTP %d" % e.code)
+        except (OSError, ValueError) as e:
+            raise SchedulerError("the window scheduler did not answer (%s)" % type(e).__name__)
+        if not isinstance(d, dict):
+            raise SchedulerError("the window scheduler sent no JSON object")
+        return d
+
+    def _q(self, **kw):
+        return urllib.parse.urlencode(dict(resource=self.resource, **kw))
+
+    def slot_conflict(self, start, end, slot_id=None):
+        """Why a swap from START to END may not run, or None; fails closed when the scheduler gives no verdict."""
+        body = {"resource": self.resource, "start": start.isoformat(timespec="seconds"), "end": end.isoformat(timespec="seconds")}
+        if slot_id:
+            body["slot"] = slot_id
+        try:
+            d = self.call("POST", "/api/conflict", body)
+        except SchedulerError as e:
+            return "%s; swaps are refused until it does" % e
+        if d.get("allowed") is True:
+            return None
+        return d.get("reason") or "refused by the window scheduler"
+
+    def current(self):
+        """The booked slot running now, or None (also when the scheduler does not answer: the swap check still fails closed)."""
+        try:
+            cur = self.call("GET", "/api/current?" + self._q()).get("current") or []
+        except SchedulerError:
+            return None
+        return cur[0] if isinstance(cur, list) and cur else None
+
+    def listing(self, days_back=7, include_closed=False):
+        """Slots of the resource as the scheduler lists them (a week back); raises SchedulerError."""
+        q = self._q(closed=1) if include_closed else self._q()
+        slots = self.call("GET", "/api/slots?" + q).get("slots")
+        return slots if isinstance(slots, list) else []
+
+    def describe(self):
+        """The rules to show: the resource's window from the scheduler, and where the calendar lives."""
+        out = {"scheduler": self.url, "resource": self.resource, "window": None}
+        try:
+            for r in self.call("GET", "/api/resources").get("resources") or []:
+                if isinstance(r, dict) and r.get("name") == self.resource:
+                    out.update(window=r.get("window"), min_minutes=r.get("min_minutes"))
+        except SchedulerError:
+            pass
+        return out
+
+
 class Calendar:
+    remote = False
+
     def __init__(self, path, policy=None, now=time.time):
         self.path, self.rules, self.now = path, rules(policy), now
 

@@ -77,6 +77,30 @@ booked slot. A swap that reaches into a booked slot is refused unless it names t
 slot's end; `switcheroo_exec.py` checks this again before it starts anything. Run lists, so that a booked night runs its bench chain
 without an agent, are card 35.
 
+### A window scheduler as calendar (card 39)
+
+A site that keeps one calendar for many resources (bench nights, deploy windows, reboots) can let a window scheduler hold the bench
+calendar instead. Three policy keys under `calendar` switch it on, all three or none:
+
+```json
+"calendar": {"scheduler": "http://scheduler.example:8810", "resource": "gpu-host", "token_file": "/etc/switcheroo/scheduler-token"}
+```
+
+The scheduler must answer `POST /api/conflict {resource, start, end, slot?}` with `{allowed, reason}` and serve `GET /api/slots`,
+`GET /api/current` and `GET /api/resources` with a bearer token (the homelab window scheduler does; its read-only role is enough).
+Then:
+
+- every swap asks the scheduler, on the API side and again in `switcheroo_exec.py`. No verdict (scheduler down, token unreadable,
+  HTTP error, a malformed answer) refuses the swap: it fails closed.
+- `GET /api/calendar` and `/api/calendar/current` show the scheduler's slots of that resource, read-only (`readonly: true`), with its
+  window; the page hides the Cancel buttons.
+- the calendar writes and `/api/calendar.ics` answer 410: requests, bookings and the feed belong to the scheduler (its API and MCP
+  tools), so `switcheroo_mcp.py` is not needed there.
+- `window`, `min_minutes` and `max_nights_per_owner_week` are the scheduler's rules for the resource and are not read here.
+
+The token file is read on every call (a rotated token needs no restart) without following links; the API user and root must be able
+to read it.
+
 ### MCP tools (card 37)
 
 `switcheroo_mcp.py --mode agent|planner --token-file FILE [--listen HOST:PORT] [--api URL]` is a small MCP server (streamable HTTP

@@ -29,6 +29,8 @@ Bench calendar (bench_calendar.py, card 34): the planner books a night only afte
   POST /api/calendar/cancel      {id, owner?}: withdraw; an agent only its own request (owner = its name)          (every role)
   POST /api/calendar/decline     {id}: turn a request down                                                         (planner, owner)
 A swap that reaches into a booked slot is refused unless it names that slot (slot) and ends by the slot's end; the root side checks again.
+With a window scheduler as calendar (policy calendar.scheduler, card 39) the reads come from the scheduler, the writes and the .ics feed
+answer 410 (they belong to the scheduler), and a swap is refused when the scheduler does not answer.
 --origin (repeatable) allows those page origins to call the API from a browser (CORS); the token still decides."""
 import argparse, hmac, json, os, re, secrets, subprocess, sys, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -77,7 +79,7 @@ class App:
         self.token, self.state, self.policy, self.engine, self.origins = token, state_dir, policy, engine, list(origins)
         self.tokens = {r: t for r, t in ((OWNER, token), (PLANNER, planner_token), (AGENT, agent_token)) if t}
         os.makedirs(os.path.join(state_dir, "spool"), exist_ok=True)
-        self.cal = bc.Calendar(bc.path_in(state_dir), policy)
+        self.cal = bc.open_calendar(state_dir, policy)
 
     def role(self, header):
         got = (header or "").encode()
@@ -119,6 +121,9 @@ class App:
         return 202, {"rid": rid, "state": "queued"}
 
     def calendar_post(self, path, body, role):
+        if self.cal.remote:
+            return 410, {"error": "the bench calendar lives in the window scheduler (%s, resource %s): request, book and cancel there" % (
+                self.cal.url, self.cal.resource)}
         if path == "/api/calendar/request":
             # a request never closes another one: only a booking answers a request
             errs, slot = self.cal.add({k: v for k, v in body.items() if k != "request"} if isinstance(body, dict) else body, "requested", role)
@@ -167,6 +172,12 @@ class App:
     def get(self, path, query, role=OWNER):
         if path == "/api/calendar":
             closed = (query.get("closed") or ["0"])[0] == "1"
+            if self.cal.remote:
+                try:
+                    slots = self.cal.listing(include_closed=closed)
+                except bc.SchedulerError as e:
+                    return 502, {"error": str(e)}
+                return 200, {"slots": slots, "rules": self.cal.describe(), "now": bc.iso(self.cal.nowdt()), "readonly": True}
             return 200, {"slots": self.cal.listing(include_closed=closed), "rules": self.cal.rules, "now": bc.iso(self.cal.nowdt())}
         if path == "/api/calendar/current":
             return 200, {"slot": self.cal.current()}
@@ -251,6 +262,8 @@ def handler(app):
             if not role:
                 return self.reply(401, {"error": "token required"})
             if u.path == "/api/calendar.ics":
+                if app.cal.remote:
+                    return self.reply(410, {"error": "the bench calendar lives in the window scheduler; use its feed /ical/%s.ics" % app.cal.resource})
                 return self.reply(200, bc.ics(app.cal.listing(days_back=30), app.policy.get("host", "")), "text/calendar; charset=utf-8")
             try:
                 self.reply(*app.get(u.path, parse_qs(u.query), role))
