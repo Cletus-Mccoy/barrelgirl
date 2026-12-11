@@ -246,6 +246,43 @@ def outcome_for(ep, state, text, api_error="", looped=False):
     return "agent_" + (state or "failed")
 
 
+def _never_reached(r):
+    """A run that never sent the engine a prompt: the live marker (card 20), or, for runs saved before the marker
+    existed, 0 steps and no prompt tokens without an API error (the card 20 detection rule)."""
+    if r.get("api_error"):
+        return False
+    if r.get("reached_model") is False:
+        return True
+    # Backfill heuristic: 0 steps, no prompt tokens, no api_error, and no explicit reached_model marker.
+    # This is a conservative guess for old saved runs; the live marker is authoritative.
+    return r.get("reached_model") is None and not r.get("steps") and not r.get("prompt_tokens")
+
+
+def backfill_invalid(data, d, stem):
+    """Mark a saved cell whose first 3 runs never reached the model as not runnable (card 20 backfill): set
+    reached_model on those runs and write the invalid marker, so the page stops scoring agent state as model failure.
+    Returns True when the file changed."""
+    if data.get("invalid"):
+        return False
+    runs = data.get("runs", [])
+    first3 = runs[:3]
+    if len(first3) < 3 or not all(_never_reached(r) for r in first3):
+        return False
+    texts = []
+    for r in first3:
+        tf = d / "transcripts" / stem / f"a2a-{r['episode']}-{r.get('repeat', 1)}.json"
+        try:
+            texts.append(json.loads(tf.read_text()).get("final") or "")
+        except (OSError, ValueError):
+            texts.append("")
+    for r in first3:
+        r["reached_model"] = False
+        r.setdefault("engine_prompt_tokens", 0.0)
+        r["rescored"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    data["invalid"] = {"reason": unreached_reason(texts), "evidence": next((t for t in texts if t), "")[:300]}
+    return True
+
+
 def rescore(out_dirs, write=True):
     """Re-derive outcome and passed for every completed episode from the saved transcripts (transcripts/<stem>/
     a2a-<episode>-<rep>.json holds the final text) with the current rules, and rewrite <stem>.agents.json. The
@@ -257,6 +294,8 @@ def rescore(out_dirs, write=True):
             stem = agents_file.name[: -len(".agents.json")]
             data = json.loads(agents_file.read_text())
             changed = 0
+            if backfill_invalid(data, d, stem):
+                changed += 1
             for r in data.get("runs", []):
                 tf = d / "transcripts" / stem / f"a2a-{r['episode']}-{r.get('repeat', 1)}.json"
                 if not tf.exists() or r["episode"] not in EPISODES or r.get("api_error"):

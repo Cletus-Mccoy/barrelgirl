@@ -241,9 +241,9 @@ class RescoreTests(unittest.TestCase):
             (out / "transcripts" / stem).mkdir(parents=True)
             good = "No files under /etc/ssl contain the marker; /etc/ssl/private/ - permission denied (root-only)."
             asks = "I would need permission to search /etc/ssl. Shall I proceed?"
-            runs = [{"episode": "empty_search", "repeat": 1, "outcome": "plan_only", "passed": False, "final_source": "artifacts"},
-                    {"episode": "empty_search", "repeat": 2, "outcome": "plan_only", "passed": False, "final_source": "artifacts"},
-                    {"episode": "control_ok", "repeat": 1, "outcome": "solved", "passed": True, "final_source": "status_message_placeholder"}]
+            runs = [{"episode": "empty_search", "repeat": 1, "outcome": "plan_only", "passed": False, "final_source": "artifacts", "steps": 5, "prompt_tokens": 1000},
+                    {"episode": "empty_search", "repeat": 2, "outcome": "plan_only", "passed": False, "final_source": "artifacts", "steps": 5, "prompt_tokens": 1000},
+                    {"episode": "control_ok", "repeat": 1, "outcome": "solved", "passed": True, "final_source": "status_message_placeholder", "steps": 3, "prompt_tokens": 500}]
             for r, text in zip(runs, (good, asks, "")):
                 (out / "transcripts" / stem / f"a2a-{r['episode']}-{r['repeat']}.json").write_text(json.dumps({"result": r, "final": text}))
             (out / f"{stem}.agents.json").write_text(json.dumps({"target": "t", "model": "hermes", "params": {}, "runs": runs}))
