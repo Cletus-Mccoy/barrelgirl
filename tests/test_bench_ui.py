@@ -360,8 +360,8 @@ class Evidence(unittest.TestCase):
 
     def test_full_without_tasks_is_the_share_of_the_rest(self):
         ev = bench_atlas.evidence_record({"tasks": []}, self.grid(), self.FULL_LADDER, self.FULL_L2)
-        self.assertEqual(ev["pct"], round(100 * (9 + 16 + 12) / (9 + 16 + 12 + 51 + 10)))
-        self.assertEqual(ev["thin"], ["no agent tasks", "no utility tests"])
+        self.assertEqual(ev["pct"], round(100 * (9 + 16 + 12) / (9 + 16 + 12 + 51 + 4 + 10)))
+        self.assertEqual(ev["thin"], ["no agent tasks", "no agent load speed row", "no utility tests"])
 
     def test_repetitions_scale_the_weight(self):
         one = bench_atlas.evidence_record({"tasks": []}, self.grid(n=1), self.FULL_LADDER, self.FULL_L2)
@@ -404,7 +404,11 @@ class Evidence(unittest.TestCase):
             if hsh: rec = dict(rec, hash=hsh)
             return {"data": {"profile": rec, "summary": {t: {"n": n} for t in bench_atlas.TASK_WEIGHTS}}}
         full = bench_atlas.evidence_record({"tasks": [run(p) for p in ("small", "realistic", "eager")], "utility": [utility_run()]}, self.grid(),
-                                           self.FULL_LADDER, self.FULL_L2)
+                                           self.FULL_LADDER, self.FULL_L2, {"turns_done": 20, "turns_planned": 20})
+        half = bench_atlas.evidence_record({"tasks": [run(p) for p in ("small", "realistic", "eager")], "utility": [utility_run()]}, self.grid(),
+                                           self.FULL_LADDER, self.FULL_L2, {"turns_done": 10, "turns_planned": 20})
+        self.assertIn("agent load 10 of 20 turns", half["thin"])
+        self.assertEqual([p["earned"] for p in half["parts"] if p["name"] == "agent load"], [2.0])
         self.assertEqual((full["pct"], full["thin"]), (100, []))
         two = bench_atlas.evidence_record({"tasks": [run("small"), run("realistic")]}, self.grid(), self.FULL_LADDER, self.FULL_L2)
         self.assertIn("agent tasks not on eager", two["thin"])   # eager is required by the standard (card 29)

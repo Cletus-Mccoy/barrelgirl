@@ -209,6 +209,7 @@ TASK_WEIGHTS = _std.WEIGHTS["task"]
 TASK_PROFILES = tuple(_std.STANDARD["tasks"]["profiles"])
 TASK_REPS = _std.STANDARD["tasks"]["reps"]
 UTILITY_WEIGHTS = _std.WEIGHTS["utility"]
+AGENT_LOAD_PROFILE, AGENT_LOAD_WEIGHT = _std.STANDARD["agent_load"]["profile"], _std.WEIGHTS["agent_load"]
 UTILITY_REPS = _std.STANDARD["utility"]["reps"]
 
 
@@ -300,7 +301,29 @@ def utility_record(fe):
             "dirs": sorted({c["dir"] for c in cells.values()})}
 
 
-def evidence_record(fe, ag, lg, l2):
+def agent_load_record(e, std, include_nc):
+    """The agent load row (card 41) of the speed runs on today's profile hash: the best per-session decode speed, the newest on a tie."""
+    try:
+        import agent_load as al
+        want = al.profile_record(AGENT_LOAD_PROFILE)["hash"]
+    except Exception:  # noqa: BLE001
+        return None
+    sub = lad.sub_model(e["model"], e["variant"], e["tags"])
+    rows = []
+    for v in sub.vbench:
+        if not (include_nc or ok_stack(lad.stack_hash(v["run"]), std)):
+            continue
+        r = v["rows"].get(AGENT_LOAD_PROFILE)
+        if r and (r.get("profile") or {}).get("hash") == want and r.get("turns_done"):
+            rows.append((r.get("mean_decode_tps") or 0, v["epoch"], r, v))
+    if not rows:
+        return None
+    _, _, r, v = max(rows, key=lambda x: (x[0], x[1]))
+    return {k: r.get(k) for k in ("mean_decode_tps", "warm_ttft", "p90_warm_ttft", "agg_decode_tps", "prefill_tps", "mean_prompt_tokens",
+                                  "cache_hit", "turns_done", "turns_planned", "wall")} | {"dir": v["dir"], "when": v["when"], "profile": r["profile"]}
+
+
+def evidence_record(fe, ag, lg, l2, al=None):
     """{pct, parts: [{name, earned, max}], thin: [what is thin or missing]}. lg is the v1 ladder record (None when only v2 exists)."""
     parts, thin = [], []
     # agents over A2A: one point per cell of the standard (every agent x every episode), scaled by repetitions
@@ -356,6 +379,13 @@ def evidence_record(fe, ag, lg, l2):
         absent = [t for t in TASK_WEIGHTS if not any(k[1] == t for k in best)]
         if absent:
             thin.append("agent tasks not run: " + ", ".join(absent))
+    # the agent load speed row on today's profile, by the share of its turns that completed
+    parts.append({"name": "agent load", "earned": round(AGENT_LOAD_WEIGHT * min(1.0, (al or {}).get("turns_done", 0) / max(1, (al or {}).get("turns_planned") or 1)), 2)
+                  if al else 0.0, "max": float(AGENT_LOAD_WEIGHT)})
+    if not al:
+        thin.append("no agent load speed row")
+    elif al["turns_done"] < al["turns_planned"]:
+        thin.append("agent load %d of %d turns" % (al["turns_done"], al["turns_planned"]))
     # utility tests on today's public fixture
     u_best = {t: sm.get("n") or 0 for t, sm in utility_cells(fe).items()}
     parts.append({"name": "utility", "earned": round(sum(UTILITY_WEIGHTS[t] * _reps(n, UTILITY_REPS) for t, n in u_best.items()), 2),
@@ -617,7 +647,8 @@ def entity_record(e, idx, std, include_nc, cells, rel):
         lg = dict(l2, v2=True)
     pr = prod_record(rel, e["key"])
     st = stack_record(e, std)
-    ev = evidence_record(fe, ag, None if (lg or {}).get("v2") else lg, l2)
+    alr = agent_load_record(e, std, include_nc)
+    ev = evidence_record(fe, ag, None if (lg or {}).get("v2") else lg, l2, alr)
     tk = tasks_record(fe)
     uy = utility_record(fe)
     gaps = []
@@ -635,6 +666,8 @@ def entity_record(e, idx, std, include_nc, cells, rel):
         gaps.append("agent tasks")
     elif not tk["complete"]:
         gaps.append(f"agent tasks ({tk['n']} of {tk['N']} cells)")
+    if not alr:
+        gaps.append("agent load speed")
     if not uy:
         gaps.append("utility tests")
     elif not uy["complete"]:
@@ -652,7 +685,7 @@ def entity_record(e, idx, std, include_nc, cells, rel):
                  "provisional": bool(lg.get("v2")) or (lg.get("max_tokens") or 0) < 100000, "depth": lg.get("max_tokens"),
                  "latest": round(ag["latest"] * lg["min"] / 100, 1) if ag.get("latest") is not None else None}
     return {"id": e["key"], "model": m.key, "ready": ready, "kind": st.get("kind", "vllm"), "title": e["title"], "org": m.org, "variant": e["variant"], "color": idx % 8, "params": model_params(e["title"]), "weights": WEIGHTS.get(m.key),
-            "speed": sp, "agents": ag, "ladder": lg, "ladder2": l2, "tasks": tk, "utility": uy, "prod": pr, "stack": st, "gaps": gaps, "evidence": ev,
+            "speed": sp, "agents": ag, "ladder": lg, "ladder2": l2, "tasks": tk, "utility": uy, "agent_load": alr, "prod": pr, "stack": st, "gaps": gaps, "evidence": ev,
             "empty": not (sp or ag or lg or l2 or tk or uy)}
 
 
@@ -770,6 +803,10 @@ def compare_rows(recs):
             row("Speed", "Decode at 16k (tok/s)", True, lambda r: r["speed"]["best"]["dec"]["16k"]),
             row("Speed", "Decode at 80k (tok/s)", True, lambda r: r["speed"]["best"]["dec"]["80k"]),
             row("Speed", "First token at 80k (s)", False, lambda r: r["speed"]["best"]["ttft"]["80k"]),
+            row("Speed", "Agent load: decode per session (tok/s)", True, lambda r: r["agent_load"]["mean_decode_tps"]),
+            row("Speed", "Agent load: first token, warm turns (s)", False, lambda r: r["agent_load"]["warm_ttft"]),
+            row("Speed", "Agent load: aggregate output (tok/s)", True, lambda r: r["agent_load"]["agg_decode_tps"]),
+            row("Speed", "Agent load: prefill (tok/s)", True, lambda r: r["agent_load"]["prefill_tps"], 0),
             row("Agents", "Agent score (best)", True, lambda r: r["agents"]["best"], 0)]
     agents = sorted({a for r in recs if r["agents"] for a in r["agents"]["by_agent"]})
     for a in agents:

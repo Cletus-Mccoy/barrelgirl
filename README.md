@@ -6,6 +6,7 @@ An LLM bench for OpenAI-compatible gateways. It measures what matters for agenti
 engine and shows it on one static page:
 
 - **speed**: single-stream decode and time to first token at several context sizes, plus a concurrency sweep (`vbench2.py`, GuideLLM wrapper in the host scripts);
+- **agent load**: four concurrent multi-turn agent sessions with growing 44k to 77k contexts and a reused prefix, per-session first token and decode, aggregate output and prefill (`agent_load.py`, the `agents4-64k` row of `vbench2.py`);
 - **agents**: scripted A2A episodes against real agent frameworks (control, empty search, blocked tool), pass rate per agent and episode, loop detection (`a2a_episodes.py`, `agent_episodes.py`, `a2a_discovery.py`);
 - **context ladders**: one correct tool call after a schema lookup at rungs up to 130k tokens (`ladder.py`), and a scripted multi-step session with injected errors (`ladder2.py`);
 - **agent tasks on standard tool profiles**: multi-step, tool discovery, error recovery, knowing when to stop, a long session, verifying a write and an ambiguous request, scored on the end state of a replay world, with a pinned tool set (`small`, `realistic`, `eager`) recorded by hash in every result so numbers repeat across sites (`agent_tasks.py`, `tool_profiles.py`);

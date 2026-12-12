@@ -12,11 +12,13 @@ like code, and it changes what full evidence means for every model at once.
 usage: standard.py   print the standard as JSON"""
 import json
 
-VERSION = 3   # 2: agent tasks step 2 (longsession, verify, ambiguity), card 25; 3: the utility tests, card 40
+VERSION = 4   # 2: agent tasks step 2 (longsession, verify, ambiguity), card 25; 3: the utility tests, card 40; 4: agent load speed, card 41
 
 STANDARD = {
     # speed: the speed suite by prompt size, single and 8 concurrent requests (vbench2.py)
     "speed": {"suite": "vbench2"},
+    # production-shaped speed: concurrent multi-turn agent sessions with a reused prefix, contexts around 64k (agent_load.py, a vbench2 row)
+    "agent_load": {"profile": "agents4-64k"},
     # context ladder v1: one correct tool call after a schema lookup at every rung, up to the model's served context
     "ladder": {"rungs": [8000, 20000, 40000, 60000, 80000, 100000, 130000], "reps": 5},
     # context ladder v2: multi-step sessions with injected errors; a session is built to grow to about 40k
@@ -37,6 +39,7 @@ WEIGHTS = {
     "ladder2": 12,
     "task": {"multistep": 2, "discovery": 2, "recovery": 3, "stop": 3, "longsession": 3, "verify": 2, "ambiguity": 2},
     "utility": {"graphify": 3, "compress": 2, "memorize": 2, "dream": 3},
+    "agent_load": 4,
 }
 
 
@@ -50,7 +53,7 @@ def max_weights():
     return {"agents": float(a2a_cells() * WEIGHTS["a2a_cell"]), "context ladder": float(sum(WEIGHTS["ladder_rung"].values())),
             "ladder v2": float(WEIGHTS["ladder2"]),
             "agent tasks": float(sum(WEIGHTS["task"][t] for t in STANDARD["tasks"]["tasks"]) * len(STANDARD["tasks"]["profiles"])),
-            "utility": float(sum(WEIGHTS["utility"][t] for t in STANDARD["utility"]["tasks"]))}
+            "utility": float(sum(WEIGHTS["utility"][t] for t in STANDARD["utility"]["tasks"])), "agent load": float(WEIGHTS["agent_load"])}
 
 
 if __name__ == "__main__":

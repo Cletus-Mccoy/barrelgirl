@@ -12,6 +12,7 @@ ring, the agent task runner and the tests read it, and `python3 barrelgirl/stand
 | Part | What every model runs |
 |---|---|
 | speed | the speed suite (`vbench2.py`), single and 8 concurrent requests by prompt size |
+| agent load | the `agents4-64k` row of the speed suite (`agent_load.py`): four concurrent multi-turn sessions, contexts 44k to 77k with a reused prefix |
 | context ladder v1 | rungs 8k, 20k, 40k, 60k, 80k, 100k, 130k (up to the served context), 5 repetitions |
 | context ladder v2 | 5 multi-step sessions (built to grow to about 40k) |
 | A2A agents | Agent Zero, Hermes and OpenClaw x control_ok, empty_search, blocked, 5 repetitions, through the gateway |
@@ -131,6 +132,40 @@ waitrun.sh 25 agent_tasks.py <label> /root/bench-results/<label>-tasks-small/tas
 
 Every model runs all three profiles with 3 repetitions: that is part of the bench standard below, not a choice per model. Without an engine, `--fixture-only [--player
 good|lost]` replays canned players through the same scorer (CI runs it on every profile).
+
+## Agent load: the agents4-64k row of the speed suite (card 41)
+
+The single-stream and 8-request rows stop at 16k and the ladders run one request at a time, so nothing measured what live agents do
+to an engine: a few chats at once, each turn re-sending a 60k-plus history of which the prefix cache serves most, while the new part
+is prefilled between the other sessions' decode steps. A model can be fast on every other row and crawl under that load. The
+`agents4-64k` row replays it, as part of `vbench2.py` (default rows) or alone with `agent_load.py`:
+
+| Profile field | agents4-64k |
+|---|---|
+| sessions (concurrent threads, one conversation each) | 4 |
+| turns per session (a turn waits for the previous answer) | 5 |
+| first prompt (distinct per session and run) | 44000 tokens |
+| appended per later turn, after the previous answer | 8000 tokens |
+| answer per turn (min, max), temperature 0 | 250, 300 |
+| resulting prompts | 44.0k, 52.3k, 60.6k, 68.9k, 77.2k (about 87 percent of a later prompt repeats the previous one) |
+
+The profile is named and hashed (`agent_load.profile_record`); **compare only equal hashes**. The row (in the vbench2 `results` list):
+
+```
+{"name": "agents4-64k", "kind": "agent_load", "n": 4, "profile": {"name", "version", "sessions", "turns", "first_tokens", "new_tokens", "answer", "hash"},
+ "mean_decode_tps": per-session decode tok/s (what one chat sees), "warm_ttft": mean first token of turns 2 to 5 (s), "p90_warm_ttft",
+ "mean_ttft", "agg_decode_tps": all output tokens over the run's span, "prefill_tps": new prompt tokens over the union of the prefill windows,
+ "new_prompt_tokens", "mean_prompt_tokens", "cache_hit": cached share of later prompts where the engine reports cached tokens,
+ "turns_done", "turns_planned", "errors", "wall", "sessions": [{"session", "turns", "mean_ttft", "mean_decode_tps", "max_prompt_tokens"}],
+ "turns": [{"session", "turn", "target_tokens", "t_start", "t_first", "t_end", "prompt_tokens", "cached_tokens", "completion_tokens"}],
+ "chars_per_token", "prefix_hits", "prefix_queries", "spec": {...} (vLLM /metrics deltas)}
+```
+
+New prompt tokens per turn are the engine's uncached count (`usage.prompt_tokens_details.cached_tokens`) when it reports one, else
+the growth over the previous prompt. The row is skipped when its largest prompt does not fit `--max-ctx`. It takes a few minutes: on
+an engine at about 1750 tok/s prefill and 20 tok/s output across four chats, about 7 to 8 minutes. The evidence ring gives it weight
+4, by the share of its 20 turns that completed; the compare view shows per-session decode, warm first token, aggregate output and
+prefill. `tests/mock_engine.py` is a small streaming engine with a prefix cache, one prefill at a time and shared decode, for dry runs.
 
 ## Utility tests: utility-<label>.json (card 40)
 

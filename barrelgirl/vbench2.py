@@ -4,7 +4,8 @@
 usage: vbench2.py LABEL OUT.json --model REAL_NAME [--thinking default|off] [--base http://127.0.0.1:8000] [--max-ctx 130000]
 
 What is fixed, so runs of different models are comparable:
-  - the same rows (prompt sizes 1k, 16k, 80k, 120k; single and 8 concurrent), the same output length (min 250, max 300 tokens), temperature 0;
+  - the same rows (prompt sizes 1k, 16k, 80k, 120k; single and 8 concurrent; the agent load row agents4-64k, card 41: four concurrent
+    sessions of growing 44k to 76k contexts, agent_load.py), the same output length (min 250, max 300 tokens), temperature 0;
   - cold rows use prompts that no earlier run could have cached (the seed includes a per-run nonce); warm rows re-send the cold prompt;
   - the first token is the first streamed content OR reasoning delta (models that think first still get a time to first token);
   - the thinking mode is recorded (requested mode, and the reasoning tokens the engine actually reported);
@@ -14,12 +15,13 @@ import argparse, glob, json, os, random, sys, threading, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bench_recipe as br  # noqa: E402
+import agent_load  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("label"); ap.add_argument("out"); ap.add_argument("--model", required=True)
 ap.add_argument("--thinking", default="default", choices=["default", "off"]); ap.add_argument("--base", default="", help="engine base URL (default by --engine-kind: BENCH_VLLM_URL, BENCH_OLLAMA_URL or BENCH_GATEWAY_URL)")
 ap.add_argument("--max-ctx", type=int, default=130000, help="skip rows whose prompt would not fit")
-ap.add_argument("--rows", default="1k,16k,80k,120k,c8-1k,c8-16k", help="comma list of rows to run")
+ap.add_argument("--rows", default="1k,16k,80k,120k,c8-1k,c8-16k,agents4-64k", help="comma list of rows to run")
 ap.add_argument("--key-file", default="", help="engine api key file (default: BENCH_VLLM_KEY_FILE or the engine's secrets file)")
 ap.add_argument("--engine-kind", default=br.engine_kind(), choices=["vllm", "ollama", "api"],
                 help="ollama: OpenAI-compatible endpoint without /metrics or /tokenize (card 14); busy and contamination checks are unavailable, "
@@ -142,6 +144,18 @@ if busy() != 0: sys.exit("engine busy before the run; refusing to benchmark")
 SERVED0 = served()
 SIZES = {"1k": 1000, "16k": 16000, "80k": 80000, "120k": 120000}
 for row in a.rows.split(","):
+    if row in agent_load.PROFILES:   # production-shaped load (card 41): concurrent multi-turn sessions with a reused prefix
+        if agent_load.max_tokens(agent_load.PROFILES[row]) > a.max_ctx: continue
+        m0 = metrics()
+        r = agent_load.row(row, a.base, a.model, H, a.engine_kind, a.thinking, corpus=agent_load.Corpus(corp), log=lambda s: None, nonce=NONCE)
+        m1 = metrics(); SENT[0] += len(r["turns"]) + 1
+        r["prefix_hits"] = m1.get("vllm:prefix_cache_hits_total", 0) - m0.get("vllm:prefix_cache_hits_total", 0)
+        r["prefix_queries"] = m1.get("vllm:prefix_cache_queries_total", 0) - m0.get("vllm:prefix_cache_queries_total", 0)
+        r["spec"] = {k: m1[k] - m0.get(k, 0) for k in m1 if "spec_decode" in k}
+        res.append(r)
+        print("%-24s n=%d per-session decode=%5.1f warm ttft=%6.1fs agg=%6.1f tok/s prefill=%6.0f tok/s turns %d/%d" % (
+              row, r["n"], r["mean_decode_tps"] or 0, r["warm_ttft"] or 0, r["agg_decode_tps"] or 0, r["prefill_tps"] or 0, r["turns_done"], r["turns_planned"]), flush=True)
+        continue
     if row.startswith("c8-"):
         n = SIZES[row[3:]]
         if n > a.max_ctx: continue

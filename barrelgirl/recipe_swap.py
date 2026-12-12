@@ -28,7 +28,7 @@ ap.add_argument("--recipe-version", type=int, default=None, help="store version 
 ap.add_argument("--service-dir", default=br.vllm_service_dir())
 ap.add_argument("--results", default=br.results_dir())
 ap.add_argument("--hold", action="store_true"); ap.add_argument("--no-bench", action="store_true"); ap.add_argument("--dry-run", action="store_true")
-ap.add_argument("--rows", default="1k,16k,80k,120k,c8-1k,c8-16k")
+ap.add_argument("--rows", default="1k,16k,80k,120k,c8-1k,c8-16k,agents4-64k")
 ap.add_argument("--startup-timeout", type=int, default=1800)
 ap.add_argument("--ollama-url", default=br.engine_url("ollama"), help="the production Ollama an Ollama recipe runs in")
 ap.add_argument("--trial-name", default="bench-trial", help="the name an Ollama trial is created under")
