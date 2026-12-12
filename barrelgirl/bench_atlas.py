@@ -259,6 +259,14 @@ def tasks_record(fe):
             "n": len(ks), "N": N, "complete": len(ks) == N and all(cells[k]["n"] >= TASK_REPS for k in ks)}
 
 
+def lane_task_cover(fe, lane):
+    """(cells run, cells the lane needs, complete) for the agent tasks that judge a lane (standard.lane_tasks) on every profile."""
+    lt = _std.lane_tasks(lane)
+    cells = {k: sm for k, sm in task_cells(fe).items() if k[1] in lt}
+    need = len(TASK_PROFILES) * len(lt)
+    return len(cells), need, len(cells) == need and all((sm.get("n") or 0) >= TASK_REPS for sm in cells.values())
+
+
 def _utility_reference():
     """Today's public utility fixture hash and the pinned Honcho version: results on another fixture or prompt are not compared."""
     try:
@@ -390,7 +398,9 @@ def evidence_record(fe, ag, lg, l2, al=None, lane="chat", sp=None):
         thin.append("no ladder v2")
     part("ladder v2", l2_got, LADDER2_WEIGHT, thin)
     # agent tasks on the standard profiles, only with today's catalogue hash
-    best = {k: sm.get("n") or 0 for k, sm in task_cells(fe).items()}
+    # a lane may judge only some tiers (the utility lane: the medium tasks, owner 2026-12-12); other tasks then count nothing here
+    ltasks = _std.lane_tasks(lane)
+    best = {k: sm.get("n") or 0 for k, sm in task_cells(fe).items() if k[1] in ltasks}
     thin = []
     if not best:
         thin.append("no agent tasks")
@@ -398,10 +408,10 @@ def evidence_record(fe, ag, lg, l2, al=None, lane="chat", sp=None):
         missing = [p for p in TASK_PROFILES if not any(k[0] == p for k in best)]
         if missing:
             thin.append("agent tasks not on " + " or ".join(missing))
-        absent = [t for t in TASK_WEIGHTS if not any(k[1] == t for k in best)]
+        absent = [t for t in ltasks if not any(k[1] == t for k in best)]
         if absent:
             thin.append("agent tasks not run: " + ", ".join(absent))
-    part("agent tasks", sum(TASK_WEIGHTS[k[1]] * _reps(n, TASK_REPS) for k, n in best.items()), sum(TASK_WEIGHTS.values()) * len(TASK_PROFILES), thin)
+    part("agent tasks", sum(TASK_WEIGHTS[k[1]] * _reps(n, TASK_REPS) for k, n in best.items()), sum(TASK_WEIGHTS[t] for t in ltasks) * len(TASK_PROFILES), thin)
     # the agent load speed row on today's profile, by the share of its turns that completed
     thin = []
     if not al:
@@ -421,7 +431,8 @@ def evidence_record(fe, ag, lg, l2, al=None, lane="chat", sp=None):
         low = [t for t in u_best if u_best[t] < UTILITY_REPS]
         if low and lane == "utility":
             thin.append("utility tests under %d repetitions: %s" % (UTILITY_REPS, ", ".join(low)))
-    part("utility", sum(UTILITY_WEIGHTS[t] * _reps(n, UTILITY_REPS) for t, n in u_best.items()), sum(UTILITY_WEIGHTS.values()), thin)
+    us = _std.utility_scale(lane)   # the utility lane weighs its utility tests more (owner 2026-12-12); 1 in the chat lane
+    part("utility", us * sum(UTILITY_WEIGHTS[t] * _reps(n, UTILITY_REPS) for t, n in u_best.items()), us * sum(UTILITY_WEIGHTS.values()), thin)
     parts = [built[n][0] for n in want if n in built]
     thin = [t for n in want if n in built for t in built[n][1]]
     total = sum(p["max"] for p in parts)
@@ -760,8 +771,12 @@ def entity_record(e, idx, std, include_nc, cells, rel):
         gaps.append("ladder v2 (multi-step)")
     if not tk:
         gaps.append("agent tasks")
-    elif not tk["complete"]:
+    elif chat and not tk["complete"]:
         gaps.append(f"agent tasks ({tk['n']} of {tk['N']} cells)")
+    elif not chat:   # the utility lane needs only its tiers of the agent tasks (the medium tasks, owner 2026-12-12)
+        ln_n, ln_N, ln_ok = lane_task_cover(fe, lane)
+        if not ln_ok:
+            gaps.append(f"agent tasks ({ln_n} of {ln_N} {', '.join(_std.LANES[lane]['task_tiers'])} cells)" if ln_n else "agent tasks")
     if chat and not alr:
         gaps.append("agent load speed")
     if not uy:

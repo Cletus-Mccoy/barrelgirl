@@ -152,7 +152,35 @@ class LaneEvidence(unittest.TestCase):
         self.assertEqual([p["name"] for p in ev["parts"]], ["speed", "context ladder", "ladder v2", "utility", "agent tasks"])
         self.assertEqual({p["name"]: p["max"] for p in ev["parts"]}["context ladder"], 6.0)   # rungs 8k to 60k: 1 + 1 + 2 + 2
         self.assertEqual(ev["thin"], ["no agent tasks"])   # no agent cells, no agent load, no 130k complaint
-        self.assertEqual(ev["pct"], round(100 * (4 + 6 + 12 + 10) / (4 + 6 + 12 + 10 + 51)))
+        # utility tests count 5 x their weights (50) and only the medium agent tasks judge (2+2+2+2 x 3 profiles = 24)
+        self.assertEqual(ev["pct"], round(100 * (4 + 6 + 12 + 50) / (4 + 6 + 12 + 50 + 24)))
+
+    def test_utility_tests_are_the_largest_utility_lane_part(self):
+        ev = bench_atlas.evidence_record(fe(n=3), None, self.LADDER64, None, None, lane="utility", sp=self.SPEED)
+        mx = {p["name"]: p["max"] for p in ev["parts"]}
+        self.assertEqual((mx["utility"], mx["agent tasks"]), (50.0, 24.0))
+        self.assertEqual(max(mx, key=mx.get), "utility")
+        chat = bench_atlas.evidence_record(fe(n=3), None, self.LADDER64, None)
+        self.assertEqual({p["name"]: p["max"] for p in chat["parts"]}["utility"], 10.0)   # the chat lane keeps weight 1
+
+    def test_utility_lane_judges_only_the_medium_agent_tasks(self):
+        self.assertEqual(standard.lane_tasks("utility"), ["multistep", "discovery", "verify", "ambiguity"])
+        self.assertEqual(len(standard.lane_tasks("chat")), 7)
+        medium = {(p, t): {"n": 3} for p in bench_atlas.TASK_PROFILES for t in standard.lane_tasks("utility")}
+        hard = {(p, t): {"n": 3} for p in bench_atlas.TASK_PROFILES for t in ("recovery", "stop", "longsession")}
+        orig = bench_atlas.task_cells
+        try:
+            bench_atlas.task_cells = lambda fe_: dict(medium)
+            ev = bench_atlas.evidence_record(fe(n=3), None, self.LADDER64, None, None, lane="utility", sp=self.SPEED)
+            self.assertEqual({p["name"]: p["earned"] for p in ev["parts"]}["agent tasks"], 24.0)
+            self.assertEqual(bench_atlas.lane_task_cover({}, "utility"), (12, 12, True))
+            self.assertFalse(bench_atlas.lane_task_cover({}, "chat")[2])   # chat still wants the hard tasks
+            bench_atlas.task_cells = lambda fe_: dict(hard)   # hard tasks alone earn nothing in the utility lane
+            ev = bench_atlas.evidence_record(fe(n=3), None, self.LADDER64, None, None, lane="utility", sp=self.SPEED)
+            self.assertEqual({p["name"]: p["earned"] for p in ev["parts"]}["agent tasks"], 0.0)
+            self.assertIn("no agent tasks", ev["thin"])
+        finally:
+            bench_atlas.task_cells = orig
 
     def test_chat_lane_is_the_full_standard(self):
         ev = bench_atlas.evidence_record({"tasks": []}, None, self.LADDER64, None)

@@ -39,8 +39,8 @@ block in `barrelgirl/standard.py` (`LANES`), the place to change a threshold.
 | Who | every model not in the utility lane (larger, strong agentic) | total parameters at or below **16B**; when the parameter count is unknown, weights at or below **17 GB** |
 | Headline (y axis) | agent readiness = agent score x weakest context ladder rung (ladder to 130k) | utility readiness = weighted utility score x weakest ladder v1 rung up to **65536** tokens |
 | Ladder judged | every rung, 8k to 130k | rungs 8k, 20k, 40k, 60k; rungs above 64k are ignored |
-| Evidence ring | agents, context ladder, ladder v2, agent tasks, agent load, utility (the full standard, as before) | speed, context ladder (to 60k), ladder v2, utility tests, agent tasks |
-| Still to run | as before | the utility-lane parts; A2A agent cells, the agent load row and production are not required |
+| Evidence ring | agents, context ladder, ladder v2, agent tasks, agent load, utility (the full standard, as before) | speed (4), context ladder to 60k (6), ladder v2 (12), utility tests at **5 x** their weights (50), and only the **medium (tier 1) agent tasks** multistep, discovery, verify, ambiguity on all three profiles (24): the utility functions weigh the most (owner 2026-12-12) |
+| Still to run | as before | the utility-lane parts; the medium agent tasks only; A2A agent cells, the hard agent tasks, the agent load row and production are not required |
 
 Lane assignment, in order: a `"lane": "chat"` or `"utility"` key on the model's `weights.json` entry (a hand override; `weights.py`
 keeps hand-added keys unless `--refresh`); else the total parameters from the `weights.json` entry (`"params"`, billions), the model

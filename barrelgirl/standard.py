@@ -42,6 +42,10 @@ WEIGHTS = {
     "agent_load": 4,
 }
 
+# The tier of each agent task (agent_tasks.TASKS carries the same tiers; kept here so lanes can pick tiers without importing it).
+TASK_TIERS = {"multistep": "medium", "discovery": "medium", "recovery": "hard", "stop": "hard", "longsession": "hard",
+              "verify": "medium", "ambiguity": "medium"}
+
 
 # Lanes (owner 2026-12-12, card 42): the Verdict judges two kinds of model apart. The suite above stays the same for every model;
 # a lane only says which parts JUDGE a model, how deep its context ladder has to go and which score is its headline.
@@ -58,7 +62,11 @@ LANES = {
     "chat": {"label": "Chat", "max_context": 130000,
              "parts": ["agents", "context ladder", "ladder v2", "agent tasks", "agent load", "utility"]},
     "utility": {"label": "Utility", "max_params_b": 16.0, "max_weights_gb": 17.0, "max_context": 65536,
-                "parts": ["speed", "context ladder", "ladder v2", "utility", "agent tasks"]},
+                "parts": ["speed", "context ladder", "ladder v2", "utility", "agent tasks"],
+                # owner 2026-12-12: utility completion may include tier 1 agentic work (the medium agent tasks), but the utility
+                # functions weigh more. Only these agent tasks judge a utility model, and its utility tests count utility_scale times
+                # their WEIGHTS, so they are the largest part of its evidence.
+                "task_tiers": ["medium"], "utility_scale": 5},
 }
 DEFAULT_LANE = "chat"
 # evidence weight of the speed suite, a part only lanes that list "speed" count (the chat lane's speed sits on the x axis and in agent load)
@@ -79,6 +87,17 @@ def lane_of(params_b=None, weights_gb=None, override=None):
             return "utility", "parameters unknown, %g GB weights at or below %g GB" % (weights_gb, u["max_weights_gb"])
         return "chat", "parameters unknown, %g GB weights above %g GB" % (weights_gb, u["max_weights_gb"])
     return DEFAULT_LANE, "size unknown"
+
+
+def lane_tasks(lane):
+    """The agent tasks that judge a lane: every standard task, or only those whose tier is in the lane's task_tiers."""
+    tiers = LANES[lane].get("task_tiers")
+    return [t for t in STANDARD["tasks"]["tasks"] if not tiers or TASK_TIERS.get(t) in tiers]
+
+
+def utility_scale(lane):
+    """How many times its WEIGHTS the utility part counts in a lane's evidence (1 unless the lane says otherwise)."""
+    return LANES[lane].get("utility_scale", 1)
 
 
 def lane_rungs(lane):
