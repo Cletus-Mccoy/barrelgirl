@@ -125,7 +125,7 @@ def entities(models):
         variants = {}
 
         def ent(vn):
-            return variants.setdefault(vn, {"model": m, "variant": vn, "tags": tags, "cells": {}, "ladders": [], "tasks": [], "stacks": []})
+            return variants.setdefault(vn, {"model": m, "variant": vn, "tags": tags, "cells": {}, "ladders": [], "tasks": [], "utility": [], "stacks": []})
         for st in m.setups:
             agent = st.get("agent")
             if not agent or agent == "chat":
@@ -161,6 +161,8 @@ def entities(models):
                     "partial": bool((st["rep"].get("params") or {}).get("partial"))})
         for tk in getattr(m, "tasks", []):
             ent(variant_name(tag_of(tk["run"]), tags))["tasks"].append(tk)
+        for ut in getattr(m, "utility", []):
+            ent(variant_name(tag_of(ut["run"]), tags))["utility"].append(ut)
         for lad in getattr(m, "ladders", []):
             e = ent(variant_name(tag_of(lad["run"]), tags))
             e["ladders"].append(lad)

@@ -340,6 +340,16 @@ def by_title(data, mode="std"):
     return {r["title"]: r for r in data["modes"][mode]["ents"]}
 
 
+def utility_run(n=3, fixture_hash=None, tasks=None):
+    """A utility result as utility.py writes it (card 40), on today's public fixture unless another hash is given."""
+    import utility as ut
+    import utility_prompts as up
+    return {"dir": "20261212-010000-u-utility", "when": "2026-12-12 01:00",
+            "data": {"fixture": {"hash": fixture_hash or ut.fixture_hash(ut.DEFAULT_FIXTURE)},
+                     "prompts": {"dream": {"version": up.HONCHO["version"] + " (" + up.HONCHO["commit"][:8] + ")"}},
+                     "summary": {t: {"n": n, "score": 0.5, "pass_rate": 0.5, "mean_wall": 10.0} for t in (tasks or bench_atlas.UTILITY_WEIGHTS)}}}
+
+
 class Evidence(unittest.TestCase):
     """card 27: the ring shows how well a score is backed, not how complete the bench is."""
     FULL_LADDER = {"rungs": [{"tokens": t, "label": f"{t // 1000}k", "n": 5} for t in bench_atlas.LADDER_WEIGHTS], "max_tokens": 130000}
@@ -350,8 +360,8 @@ class Evidence(unittest.TestCase):
 
     def test_full_without_tasks_is_the_share_of_the_rest(self):
         ev = bench_atlas.evidence_record({"tasks": []}, self.grid(), self.FULL_LADDER, self.FULL_L2)
-        self.assertEqual(ev["pct"], round(100 * (9 + 16 + 12) / (9 + 16 + 12 + 51)))
-        self.assertEqual(ev["thin"], ["no agent tasks"])
+        self.assertEqual(ev["pct"], round(100 * (9 + 16 + 12) / (9 + 16 + 12 + 51 + 10)))
+        self.assertEqual(ev["thin"], ["no agent tasks", "no utility tests"])
 
     def test_repetitions_scale_the_weight(self):
         one = bench_atlas.evidence_record({"tasks": []}, self.grid(n=1), self.FULL_LADDER, self.FULL_L2)
@@ -393,7 +403,8 @@ class Evidence(unittest.TestCase):
             rec = tp.Profile(profile).record()
             if hsh: rec = dict(rec, hash=hsh)
             return {"data": {"profile": rec, "summary": {t: {"n": n} for t in bench_atlas.TASK_WEIGHTS}}}
-        full = bench_atlas.evidence_record({"tasks": [run(p) for p in ("small", "realistic", "eager")]}, self.grid(), self.FULL_LADDER, self.FULL_L2)
+        full = bench_atlas.evidence_record({"tasks": [run(p) for p in ("small", "realistic", "eager")], "utility": [utility_run()]}, self.grid(),
+                                           self.FULL_LADDER, self.FULL_L2)
         self.assertEqual((full["pct"], full["thin"]), (100, []))
         two = bench_atlas.evidence_record({"tasks": [run("small"), run("realistic")]}, self.grid(), self.FULL_LADDER, self.FULL_L2)
         self.assertIn("agent tasks not on eager", two["thin"])   # eager is required by the standard (card 29)
@@ -406,6 +417,10 @@ class Evidence(unittest.TestCase):
         early = bench_atlas.evidence_record({"tasks": [step1]}, self.grid(), self.FULL_LADDER, self.FULL_L2)
         self.assertIn("agent tasks not run: longsession, verify, ambiguity", early["thin"])   # a file from before standard 2
         canned = {"data": dict(run("small")["data"], fixture_only=True)}
+        self.assertIn("utility tests not run: dream", bench_atlas.evidence_record(
+            {"tasks": [], "utility": [utility_run(tasks=["graphify", "compress", "memorize"])]}, self.grid(), self.FULL_LADDER, self.FULL_L2)["thin"])
+        self.assertIn("no utility tests", bench_atlas.evidence_record(
+            {"tasks": [], "utility": [utility_run(fixture_hash="0" * 64)]}, self.grid(), self.FULL_LADDER, self.FULL_L2)["thin"])
         self.assertIn("no agent tasks", bench_atlas.evidence_record({"tasks": [canned]}, self.grid(), self.FULL_LADDER, self.FULL_L2)["thin"])
 
     @unittest.skipUnless((FILES / "tool_profiles.py").exists(), "tool profiles land with card 25")

@@ -63,7 +63,8 @@ def filtered(e, std, include_nc):
     cells = {c: [x for x in es if keep(x)] for c, es in e["cells"].items()}
     return dict(e, cells={c: es for c, es in cells.items() if es},
                 ladders=[l for l in e["ladders"] if include_nc or ok_stack(lad.stack_hash(l["run"]), std)],
-                tasks=[t for t in e.get("tasks", []) if include_nc or ok_stack(lad.stack_hash(t["run"]), std)])
+                tasks=[t for t in e.get("tasks", []) if include_nc or ok_stack(lad.stack_hash(t["run"]), std)],
+                utility=[u for u in e.get("utility", []) if include_nc or ok_stack(lad.stack_hash(u["run"]), std)])
 
 
 # ---- speed -----------------------------------------------------------------------------------------
@@ -207,6 +208,8 @@ LADDER2_WEIGHT, LADDER2_DEPTH, LADDER2_SESSIONS = _std.WEIGHTS["ladder2"], _std.
 TASK_WEIGHTS = _std.WEIGHTS["task"]
 TASK_PROFILES = tuple(_std.STANDARD["tasks"]["profiles"])
 TASK_REPS = _std.STANDARD["tasks"]["reps"]
+UTILITY_WEIGHTS = _std.WEIGHTS["utility"]
+UTILITY_REPS = _std.STANDARD["utility"]["reps"]
 
 
 def _reps(n, full=None):
@@ -253,6 +256,48 @@ def tasks_record(fe):
             "stray": round(100 * sum(cells[k].get("stray_write_sessions", 0) for k in ks) / max(1, sum(cells[k]["n"] for k in ks)), 1),
             "loops": round(100 * sum(cells[k].get("loop_sessions", 0) for k in ks) / max(1, sum(cells[k]["n"] for k in ks)), 1),
             "n": len(ks), "N": N, "complete": len(ks) == N and all(cells[k]["n"] >= TASK_REPS for k in ks)}
+
+
+def _utility_reference():
+    """Today's public utility fixture hash and the pinned Honcho version: results on another fixture or prompt are not compared."""
+    try:
+        import utility as ut
+        import utility_prompts as up
+        return ut.fixture_hash(ut.DEFAULT_FIXTURE), up.HONCHO["version"] + " (" + up.HONCHO["commit"][:8] + ")"
+    except Exception:  # noqa: BLE001 - no fixture: utility results simply count nothing
+        return None, None
+
+
+def utility_cells(fe):
+    """{task: summary} for utility results on today's fixture: per task the file with the most repetitions, the newest on a tie."""
+    fh, dream_v = _utility_reference()
+    best = {}
+    for u in fe.get("utility", []):
+        d = u["data"]
+        if not fh or (d.get("fixture") or {}).get("hash") != fh or d.get("fixture_only"):
+            continue
+        for task, sm in (d.get("summary") or {}).items():
+            if task not in UTILITY_WEIGHTS:
+                continue
+            if task == "dream" and ((d.get("prompts") or {}).get("dream") or {}).get("version") != dream_v:
+                continue
+            if (sm.get("n") or 0) >= (best.get(task) or {}).get("n", 0):
+                best[task] = dict(sm, dir=u["dir"], when=u["when"])
+    return best
+
+
+def utility_record(fe):
+    """Utility scores (percent) per task and overall, or None. The overall score is the mean over the standard's tasks that ran."""
+    cells = utility_cells(fe)
+    if not cells:
+        return None
+    pct = lambda v: round(100 * v, 1) if v is not None else None
+    return {"all": pct(sum(c["score"] for c in cells.values()) / len(cells)),
+            "by_task": {t: pct(cells[t]["score"]) if t in cells else None for t in UTILITY_WEIGHTS},
+            "pass": {t: pct(cells[t]["pass_rate"]) if t in cells else None for t in UTILITY_WEIGHTS},
+            "wall": {t: cells[t].get("mean_wall") for t in cells}, "n": len(cells), "N": len(UTILITY_WEIGHTS),
+            "complete": len(cells) == len(UTILITY_WEIGHTS) and all(c["n"] >= UTILITY_REPS for c in cells.values()),
+            "dirs": sorted({c["dir"] for c in cells.values()})}
 
 
 def evidence_record(fe, ag, lg, l2):
@@ -311,6 +356,16 @@ def evidence_record(fe, ag, lg, l2):
         absent = [t for t in TASK_WEIGHTS if not any(k[1] == t for k in best)]
         if absent:
             thin.append("agent tasks not run: " + ", ".join(absent))
+    # utility tests on today's public fixture
+    u_best = {t: sm.get("n") or 0 for t, sm in utility_cells(fe).items()}
+    parts.append({"name": "utility", "earned": round(sum(UTILITY_WEIGHTS[t] * _reps(n, UTILITY_REPS) for t, n in u_best.items()), 2),
+                  "max": float(sum(UTILITY_WEIGHTS.values()))})
+    if not u_best:
+        thin.append("no utility tests")
+    else:
+        absent = [t for t in UTILITY_WEIGHTS if t not in u_best]
+        if absent:
+            thin.append("utility tests not run: " + ", ".join(absent))
     total = sum(p["max"] for p in parts)
     got = sum(p["earned"] for p in parts)
     return {"pct": round(100 * got / total) if total else 0, "parts": parts, "thin": thin}
@@ -564,6 +619,7 @@ def entity_record(e, idx, std, include_nc, cells, rel):
     st = stack_record(e, std)
     ev = evidence_record(fe, ag, None if (lg or {}).get("v2") else lg, l2)
     tk = tasks_record(fe)
+    uy = utility_record(fe)
     gaps = []
     if not sp:
         gaps.append("speed")
@@ -579,6 +635,10 @@ def entity_record(e, idx, std, include_nc, cells, rel):
         gaps.append("agent tasks")
     elif not tk["complete"]:
         gaps.append(f"agent tasks ({tk['n']} of {tk['N']} cells)")
+    if not uy:
+        gaps.append("utility tests")
+    elif not uy["complete"]:
+        gaps.append(f"utility tests ({uy['n']} of {uy['N']} tasks)")
     if not pr:
         gaps.append("production")
     m = e["model"]
@@ -592,8 +652,8 @@ def entity_record(e, idx, std, include_nc, cells, rel):
                  "provisional": bool(lg.get("v2")) or (lg.get("max_tokens") or 0) < 100000, "depth": lg.get("max_tokens"),
                  "latest": round(ag["latest"] * lg["min"] / 100, 1) if ag.get("latest") is not None else None}
     return {"id": e["key"], "model": m.key, "ready": ready, "kind": st.get("kind", "vllm"), "title": e["title"], "org": m.org, "variant": e["variant"], "color": idx % 8, "params": model_params(e["title"]), "weights": WEIGHTS.get(m.key),
-            "speed": sp, "agents": ag, "ladder": lg, "ladder2": l2, "tasks": tk, "prod": pr, "stack": st, "gaps": gaps, "evidence": ev,
-            "empty": not (sp or ag or lg or l2 or tk)}
+            "speed": sp, "agents": ag, "ladder": lg, "ladder2": l2, "tasks": tk, "utility": uy, "prod": pr, "stack": st, "gaps": gaps, "evidence": ev,
+            "empty": not (sp or ag or lg or l2 or tk or uy)}
 
 
 QUANT = {"nvfp4", "fp8", "fp16", "bf16", "int4", "int8", "awq", "gptq", "mxfp4", "gguf"}
@@ -730,7 +790,10 @@ def compare_rows(recs):
     rows += [row("Agent tasks", f"Task {t} (%)", True, lambda r, t=t: r["tasks"]["by_task"][t], 0) for t in TASK_WEIGHTS]
     rows += [row("Agent tasks", "Sessions with a stray write (%)", False, lambda r: r["tasks"]["stray"], 0),
              row("Agent tasks", "Sessions with loop turns (%)", False, lambda r: r["tasks"]["loops"], 0),
-             row("Production", "Failed requests (%)", False, lambda r: r["prod"]["failed_pct"]),
+             row("Utility", "Utility score, all tasks (%)", True, lambda r: r["utility"]["all"], 0)]
+    rows += [row("Utility", f"Utility {t} score (%)", True, lambda r, t=t: r["utility"]["by_task"][t], 0) for t in UTILITY_WEIGHTS]
+    rows += [row("Utility", f"Utility {t} seconds per run", False, lambda r, t=t: r["utility"]["wall"][t], 0) for t in UTILITY_WEIGHTS]
+    rows += [row("Production", "Failed requests (%)", False, lambda r: r["prod"]["failed_pct"]),
              row("Production", "Runaway generations (%)", False, lambda r: r["prod"]["runaway_pct"]),
              row("Production", "Runaway at 80k and over (%)", False, lambda r: r["prod"]["top_runaway_pct"])]
     return [r for r in rows if any(v is not None for v in r["v"].values())]

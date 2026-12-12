@@ -16,6 +16,7 @@ ring, the agent task runner and the tests read it, and `python3 barrelgirl/stand
 | context ladder v2 | 5 multi-step sessions (built to grow to about 40k) |
 | A2A agents | Agent Zero, Hermes and OpenClaw x control_ok, empty_search, blocked, 5 repetitions, through the gateway |
 | agent tasks | multistep, discovery, recovery, stop, longsession, verify, ambiguity on the `small`, `realistic` and `eager` tool profiles, 3 repetitions |
+| utility tests | graphify extraction, history compression, memory extraction, Honcho dream pass on the public fixture, 3 repetitions (`utility.py`) |
 
 Rules:
 - Every model runs the whole suite on the standard stack. A part a model has not run yet shows as thin evidence (the ring), never as an
@@ -38,6 +39,7 @@ Rules:
 | `ladder-<label>.json` | `ladder.py` | context ladder |
 | `ladder-<label>.json` with `"suite": "ladder2"` (folder `<ts>-<label>-ladder2`) | `ladder2.py` | context ladder v2, multi-step sessions |
 | `tasks-<label>.json` with `"suite": "tasks"` (folder `<ts>-<label>-tasks-<profile>`) | `agent_tasks.py` | agent tasks on a standard tool profile |
+| `utility-<label>.json` with `"suite": "utility"` (folder `<ts>-<label>-utility`) | `utility.py` | utility tests |
 | `stack.json` | `stamp.py` (engine host) with `stack_gateway.py` (gateway host) | stack snapshot |
 | `STANDARD-STACK.json` in the results root (optional) | owner | which stack hash is the standard |
 
@@ -129,6 +131,51 @@ waitrun.sh 25 agent_tasks.py <label> /root/bench-results/<label>-tasks-small/tas
 
 Every model runs all three profiles with 3 repetitions: that is part of the bench standard below, not a choice per model. Without an engine, `--fixture-only [--player
 good|lost]` replays canned players through the same scorer (CI runs it on every profile).
+
+## Utility tests: utility-<label>.json (card 40)
+
+A gateway's small utility model does jobs for other software: graph extraction, history compaction, memory notes, memory
+consolidation. `utility.py` sends each job **the prompt its real consumer sends** (pinned by version, hashed) on a **public,
+synthetic or public-domain fixture** (`barrelgirl/fixtures/utility`, see its `NOTICE`), and scores the replies mechanically:
+no judge model.
+
+| Task | Consumer prompt (source, version) | Input | Scored on |
+|---|---|---|---|
+| `graphify` | graphifyy 0.9.129 `_EXTRACTION_SYSTEM` (Apache-2.0, vendored), temperature 0, 16384 output tokens | five public-domain PEPs of 9k to 50k bytes, split at headings into parts of at most 4000 bytes and packed into chunks of about 6000 tokens, each part wrapped as graphify's `_read_files` does (7 requests) | per chunk: valid JSON, not hollow, not cut off, every part file is the `source_file` of a node (the consumer's shrink guard refuses a graph that drops files), schema and dangling edges; per document: entity and relation recall against the reference lists in `fixture.json` |
+| `compress` | Agent Zero v2.16 `fw.topic_summary.sys.md` + `.msg.md` (MIT, vendored), no sampling parameters | a synthetic 93k-character Agent Zero history (user messages, agent JSON with tool calls, long tool results); the longest topic's middle messages as one Python list, as `Topic.summarize_messages` sends them when the topic is compacted | must-keep facts retained, superseded values stated without the current one, one paragraph of at most 150 words without formatting, compression ratio |
+| `memorize` | Agent Zero v2.16 `memory.memories_sum.sys.md` (MIT, vendored) | the same history as `History.output_text`, cut to its last 80000 characters like the extension does | JSON array (lenient parse like Agent Zero's DirtyJson), durable facts found, ephemeral facts (test markers, temp paths, byte counts, the corrected old value) written |
+| `dream` | Honcho v3.8.0 `DeductionSpecialist` system and user prompt and tools (AGPL-3.0, **not vendored**: `utility_prompts.py fetch` downloads the two source files at commit f7dafc6d, checks their sha256 and renders the prompt by parsing, never executing) | a synthetic memory of 35 observations and 7 messages behind an emulated memory store (Honcho's reply formats), peer card on, up to 20 tool rounds plus a final write-only call | knowledge updates resolved (old observation deleted, new kept), implications and the contradiction written as conclusions that cite the right observation ids, duplicate merged, wrongful deletes, invented ids, tool errors, DONE |
+
+Task scores (0 to 1): graphify 0.5 x chunk pass rate + 0.25 x entity recall + 0.25 x relation recall; compress must-keep recall,
+minus 0.2 for a format violation and 0.2 per stale value, 0 when the summary is not shorter than its input; memorize durable recall
+minus 0.15 per ephemeral fact, 0 without a parseable array; dream the mean of the four checks minus 0.1 per wrongful delete and
+0.05 per tool error. A run passes when its task's hard conditions hold (every chunk passes; recall at least 0.8 with no stale or
+ephemeral fact; dream score at least 0.75 with no wrongful delete and DONE). The compress and memorize consumers send no output cap;
+the harness stops a runaway at 16384 tokens and reports it.
+
+```
+{"suite": "utility", "version": 1, "label", "model", "request_alias", "engine_kind": "vllm|ollama|api", "fixture_only": bool,
+ "fixture": {"name", "version", "hash"}, "prompts": {"<task>": {"source", "version", "licence", "url", "sha256", "params"}},
+ "tasks": [...], "reps": int, "safety_max_tokens": int, "score": 0..1,
+ "summary": {"<task>": {"n", "passed", "pass_rate", "score", "mean_wall", "mean_prompt_tokens", "mean_completion_tokens"}},
+ "runs": [{"task", "rep", "item", "score", "passed", "wall", "prompt_tokens", "completion_tokens", "detail": {...}}]}
+```
+
+**Compare only equal fixture hashes** (the hash covers every fixture file, the vendored prompts included) and, for `dream`, the same
+Honcho version. The page counts a utility result only on today's fixture hash and Honcho pin; the evidence ring weighs graphify 3,
+compress 2, memorize 2, dream 3, by repetitions out of 3. Run, with the engine kinds of the other suites:
+
+```
+python3 utility_prompts.py fetch                      # once per host: the Honcho prompt into ~/.cache/barrelgirl/prompts
+utility.py <label> /root/bench-results/<label>-utility/utility-<label>.json --engine-kind ollama --base http://127.0.0.1:<port> \
+    --model <ollama name> --real-model <name> --reps 3
+utility.py <label> .../utility-<label>.json --engine-kind api --model <gateway alias> --real-model <name>   # a gateway route
+```
+
+Stamp the folder like the ladders (`stamp.py`), copy it to the results root as `<YYYYMMDD>-<HHMMSS>-<label>-utility`.
+`utility.py x out.json --fixture-only [--player good|lost]` replays canned players through the scorers (CI); without the Honcho
+cache it uses a stand-in dream prompt, recorded as `stand-in` and never compared. `utility_synth.py` regenerates the synthetic
+files deterministically (a test checks that it reproduces the frozen ones).
 
 ## stack.json
 

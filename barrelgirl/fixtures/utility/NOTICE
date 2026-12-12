@@ -1,0 +1,31 @@
+Public utility-test fixture of barrelgirl (utility.py, card 40). No site data, no personal data.
+
+Third-party material in this directory:
+
+prompts/graphify.system.txt
+  The semantic extraction system prompt (_EXTRACTION_SYSTEM in graphify/llm.py) of graphifyy 0.9.129,
+  https://pypi.org/project/graphifyy/0.9.129/ , licensed under the Apache License 2.0. Copied unchanged.
+
+prompts/a0.topic_summary.sys.md, prompts/a0.topic_summary.msg.md, prompts/a0.memories_sum.sys.md
+  From Agent Zero v2.16, https://github.com/agent0ai/agent-zero (prompts/ and plugins/_memory/prompts/). Copied unchanged.
+  MIT License, Copyright (c) 2025 Agent Zero, s.r.o:
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation
+  files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy,
+  modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software
+  is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be
+  included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+  NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+  IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+  DEALINGS IN THE SOFTWARE.
+
+graphify/pep-0453.md, pep-0405.md, pep-0011.md, pep-0602.md, pep-0357.md
+  Python Enhancement Proposals from https://github.com/python/peps at commit fdd929a15027c564ee31691f773d47509f6c6cb7.
+  Placed in the public domain (PEP 11 and PEP 602: public domain or CC0-1.0-Universal, whichever is more permissive).
+  Section titles were turned into markdown headings; nothing else was changed.
+
+The Honcho dream prompt (Honcho v3.8.0, AGPL-3.0) is NOT in this directory: utility_prompts.py fetch downloads it from the
+pinned commit and renders it into a local cache.
+
+Everything else (chat-ops.json, dream-world.json, graphify-chunks.json, fixture.json) is synthetic or derived, written for the
+bench (utility_synth.py and the reference lists in fixture.json), under this repository's licence.

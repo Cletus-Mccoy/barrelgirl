@@ -103,6 +103,7 @@ class Model:
         self.vbench = []   # speed-suite runs (vbench*.json in a run directory): decode speed by prompt size
         self.ladders = []  # context-ladder runs (ladder-*.json): tool choice and argument validity by context size
         self.tasks = []    # agent task runs on a standard tool profile (tasks-*.json, card 25)
+        self.utility = []  # utility test runs (utility-*.json, card 40)
         self.runs = OrderedDict()
 
     def note_name(self, name):
@@ -204,7 +205,18 @@ def build_models(runs, h):
             m = get(real)
             m.tasks.append({"run": run, "dir": run["dir"], "when": run["when"], "epoch": run["epoch"], "label": run["label"], "data": td})
             m.runs[run["dir"]] = run
+        for ud in run.get("utility", []):
+            if ud.get("fixture_only"):
+                continue   # a canned player, not a model
+            name = ud.get("model") or engine_served(run, runs)[0]
+            if not name:
+                continue
+            real, _ = resolve_model(run, runs, name, name)
+            m = get(real)
+            m.utility.append({"run": run, "dir": run["dir"], "when": run["when"], "epoch": run["epoch"], "label": run["label"], "data": ud})
+            m.runs[run["dir"]] = run
     for m in models.values():
+        m.utility.sort(key=lambda v: v["epoch"])
         m.tasks.sort(key=lambda v: v["epoch"])
         m.ladders.sort(key=lambda v: v["epoch"])
         m.points.sort(key=lambda p: p["epoch"])

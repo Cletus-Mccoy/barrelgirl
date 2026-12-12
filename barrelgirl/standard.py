@@ -12,7 +12,7 @@ like code, and it changes what full evidence means for every model at once.
 usage: standard.py   print the standard as JSON"""
 import json
 
-VERSION = 2   # 2: agent tasks step 2 (longsession, verify, ambiguity), card 25
+VERSION = 3   # 2: agent tasks step 2 (longsession, verify, ambiguity), card 25; 3: the utility tests, card 40
 
 STANDARD = {
     # speed: the speed suite by prompt size, single and 8 concurrent requests (vbench2.py)
@@ -26,6 +26,8 @@ STANDARD = {
     # agent tasks on the standard tool profiles: all three are required, so tool load and tool delivery are measured for everyone
     "tasks": {"profiles": ["small", "realistic", "eager"], "tasks": ["multistep", "discovery", "recovery", "stop", "longsession", "verify", "ambiguity"],
               "reps": 3},
+    # utility tests: the jobs other software hands a small model, with the consumers' real prompts on the public fixture (utility.py)
+    "utility": {"tasks": ["graphify", "compress", "memorize", "dream"], "reps": 3},
 }
 
 # How much each part of the standard is worth as evidence behind a score: harder evidence weighs more.
@@ -34,6 +36,7 @@ WEIGHTS = {
     "ladder_rung": {8000: 1, 20000: 1, 40000: 2, 60000: 2, 80000: 3, 100000: 3, 130000: 4},
     "ladder2": 12,
     "task": {"multistep": 2, "discovery": 2, "recovery": 3, "stop": 3, "longsession": 3, "verify": 2, "ambiguity": 2},
+    "utility": {"graphify": 3, "compress": 2, "memorize": 2, "dream": 3},
 }
 
 
@@ -46,7 +49,8 @@ def max_weights():
     """Full evidence per family, as the evidence ring counts it."""
     return {"agents": float(a2a_cells() * WEIGHTS["a2a_cell"]), "context ladder": float(sum(WEIGHTS["ladder_rung"].values())),
             "ladder v2": float(WEIGHTS["ladder2"]),
-            "agent tasks": float(sum(WEIGHTS["task"][t] for t in STANDARD["tasks"]["tasks"]) * len(STANDARD["tasks"]["profiles"]))}
+            "agent tasks": float(sum(WEIGHTS["task"][t] for t in STANDARD["tasks"]["tasks"]) * len(STANDARD["tasks"]["profiles"])),
+            "utility": float(sum(WEIGHTS["utility"][t] for t in STANDARD["utility"]["tasks"]))}
 
 
 if __name__ == "__main__":

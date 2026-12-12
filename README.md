@@ -9,8 +9,9 @@ engine and shows it on one static page:
 - **agents**: scripted A2A episodes against real agent frameworks (control, empty search, blocked tool), pass rate per agent and episode, loop detection (`a2a_episodes.py`, `agent_episodes.py`, `a2a_discovery.py`);
 - **context ladders**: one correct tool call after a schema lookup at rungs up to 130k tokens (`ladder.py`), and a scripted multi-step session with injected errors (`ladder2.py`);
 - **agent tasks on standard tool profiles**: multi-step, tool discovery, error recovery, knowing when to stop, a long session, verifying a write and an ambiguous request, scored on the end state of a replay world, with a pinned tool set (`small`, `realistic`, `eager`) recorded by hash in every result so numbers repeat across sites (`agent_tasks.py`, `tool_profiles.py`);
+- **utility tests**: the jobs a small utility model does for other software, each with its consumer's real prompt (graphify extraction, Agent Zero history compaction and memory notes, a Honcho dream pass) on a public synthetic fixture, scored mechanically (`utility.py`, `utility_prompts.py`);
 - **production reliability**: failed and runaway percent per model from a LiteLLM usage database, with engine-down slots and benchmark windows left out (`usage_export.py`);
-- **engines**: a local vLLM engine, a local Ollama server or a hosted model behind the gateway (`--engine-kind vllm|ollama|api` on `vbench2.py`, `ladder2.py`, `stamp.py`; `ladder.py` takes `vllm|api`). Ollama and hosted runs have no `/metrics`, so the busy check is skipped;
+- **engines**: a local vLLM engine, a local Ollama server or a hosted model behind the gateway (`--engine-kind vllm|ollama|api` on `vbench2.py`, `ladder2.py`, `utility.py`, `stamp.py`; `ladder.py` takes `vllm|api`). Ollama and hosted runs have no `/metrics`, so the busy check is skipped;
 - **stack snapshots**: every run carries the effective gateway sampling, the engine's chat template defaults and the agent images (`stack_gateway.py`, `stamp.py`), so results from different stacks are never compared silently.
 
 **The bench standard** (`standard.py`, docs/BENCH-PROTOCOL.md): every model runs the same full suite, nothing is optional; the page shows how much of it backs each score.
@@ -41,6 +42,7 @@ python3 barrelgirl/ladder.py --help                         # context ladder v1
 python3 barrelgirl/ladder2.py --fixture-only ...            # ladder v2 against the canned fixture (no engine)
 python3 barrelgirl/agent_tasks.py x out.json --fixture-only --profile realistic   # agent tasks, canned players (no engine)
 python3 barrelgirl/tool_profiles.py                        # the standard tool profiles and their hashes
+python3 barrelgirl/utility.py x out.json --fixture-only     # utility tests, canned players (no engine); utility_prompts.py fetch first for real runs
 python3 barrelgirl/usage_export.py config.json results/reliability.json
 python3 barrelgirl/weights.py results/ --ollama http://HOST:11434   # model sizes: Hub safetensors, Ollama tags
 python3 barrelgirl/recipes.py list                          # the recipe store in bench.sqlite (import, add, show, docker-run, ...)
@@ -85,7 +87,7 @@ A plain Ollama install needs nothing: `--engine-kind ollama` (or `BENCH_ENGINE_K
 
 ## Layout
 
-- `barrelgirl/`: the package (renderer, suites, exporters, recipe store, switcheroo, host helpers `recipe_swap.py`, `waitrun.sh`, `stamp.py`, the bench night executor `bench_night.py` and its engine-host side `bench_remote.py`)
+- `barrelgirl/`: the package (renderer, suites, exporters, the public utility fixture in `fixtures/utility`, recipe store, switcheroo, host helpers `recipe_swap.py`, `waitrun.sh`, `stamp.py`, the bench night executor `bench_night.py` and its engine-host side `bench_remote.py`)
 - `tests/`: unit tests and fixtures
 - `docs/`: protocol, recipe format, the deployment role's notes
 - `assets/`: logo and banner
