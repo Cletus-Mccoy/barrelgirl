@@ -17,7 +17,7 @@ engine and shows it on one static page:
 
 **The bench standard** (`standard.py`, docs/BENCH-PROTOCOL.md): every model runs the same full suite, nothing is optional; the page shows how much of it backs each score.
 
-`history.py` reads the result folders and writes `index.html`: a verdict page, a compare view, one screen per model and an evidence drawer behind every number. The verdict chart plots speed against agent readiness (agent score times the weakest context rung), one dot per model sized by its weights in GB (`weights.json`), production reliability as the ring, and pills to show or hide local vLLM, local Ollama and hosted models.
+`history.py` reads the result folders and writes `index.html`: a verdict page, a compare view, one screen per model and an evidence drawer behind every number. The verdict chart plots speed against agent readiness (agent score times the weakest context rung), one dot per model sized by its weights in GB (`weights.json`), production reliability as the ring, and pills to show or hide local vLLM, local Ollama and hosted models. A Chat / Utility switch (`#verdict`, `#utility`) judges small models (16B parameters or less) apart: utility readiness = weighted utility score times the weakest context rung up to 64k (`docs/BENCH-PROTOCOL.md`, Lanes).
 
 ## Running it
 
@@ -30,7 +30,7 @@ results/
     stack.json                  # gateway sampling, engine defaults, agent images, stack_hash
     *.json, transcripts/        # the suite's own files
   reliability.json              # optional, from usage_export.py
-  weights.json                  # optional, from weights.py: model size in GB for the chart
+  weights.json                  # optional, from weights.py: model size in GB for the chart (optional params, lane override)
   bench.sqlite                  # result tables (rebuilt on every render) and the recipe store (kept)
   index.html                    # rendered by history.py
 ```

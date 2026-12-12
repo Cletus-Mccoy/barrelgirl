@@ -27,6 +27,41 @@ Rules:
   score nor counts as evidence.
 - Changing the standard is a change to `standard.py`, reviewed like code; it changes what full evidence means for every model at once.
 
+## Lanes: chat and utility (card 42)
+
+The Verdict judges two kinds of model apart; a Chat / Utility switch above the chart picks the lane (`#verdict` opens chat,
+`#utility` opens utility, so a link can open either). The suite above is unchanged and every model still runs all of it: a lane
+only decides **which parts judge a model, how deep its context ladder has to go and which score is its headline**. The lanes are one
+block in `barrelgirl/standard.py` (`LANES`), the place to change a threshold.
+
+| | Chat | Utility |
+|---|---|---|
+| Who | every model not in the utility lane (larger, strong agentic) | total parameters at or below **16B**; when the parameter count is unknown, weights at or below **17 GB** |
+| Headline (y axis) | agent readiness = agent score x weakest context ladder rung (ladder to 130k) | utility readiness = weighted utility score x weakest ladder v1 rung up to **65536** tokens |
+| Ladder judged | every rung, 8k to 130k | rungs 8k, 20k, 40k, 60k; rungs above 64k are ignored |
+| Evidence ring | agents, context ladder, ladder v2, agent tasks, agent load, utility (the full standard, as before) | speed, context ladder (to 60k), ladder v2, utility tests, agent tasks |
+| Still to run | as before | the utility-lane parts; A2A agent cells, the agent load row and production are not required |
+
+Lane assignment, in order: a `"lane": "chat"` or `"utility"` key on the model's `weights.json` entry (a hand override; `weights.py`
+keeps hand-added keys unless `--refresh`); else the total parameters from the `weights.json` entry (`"params"`, billions), the model
+name (27B, 35B-A3B counts 35, `qwen3:8b`) or the known list in `bench_atlas.KNOWN_PARAMS`; else the weight GB; with nothing known the
+model stays in the chat lane. A mixture-of-experts model is placed by its total parameters, not its active ones.
+
+**The utility score** is weighted by the standard's utility weights (graphify 3, compress 2, memorize 2, dream 3) over the tasks that
+ran: `sum(weight x task score) / sum(weight of the tasks that ran)`. A task that has not run is missing, never zero; the score says
+`n of N tasks` and is **complete** only when every task of the standard ran with the standard repetitions (3). Per-task scores, pass
+rates and repetitions are kept. **Seconds per run** (the mean wall time of one run per task, and their sum for one run of every task)
+are a column of their own and never enter the quality score.
+
+**Utility readiness** = utility score x the weakest ladder v1 rung at or below 65536 tokens (best value per rung). A model served at
+40k or 64k is not penalised for missing 130k. Without a v1 rung in range the ladder v2 rungs in range stand in, marked v2. The value is
+**provisional** (dashed dot outline) when the ladder stops short of the lane's top standard rung (60k) or comes from ladder v2, and
+**partial** (faded dot) when the utility tests are not complete or a rung in range is missing or under 5 repetitions. Without any rung
+in range the model sits at its raw utility score as a hollow dot.
+
+The chat lane is judged exactly as before this change. Judging changed, the suite did not, so `standard.VERSION` stays 4: the
+version stamps which parts a run was measured with (`stamp.py` records it beside the stack), and no part was added or changed.
+
 ## Files in a run directory
 
 | File | Written by | Read as |
@@ -198,7 +233,7 @@ the harness stops a runaway at 16384 tokens and reports it.
 
 **Compare only equal fixture hashes** (the hash covers every fixture file, the vendored prompts included) and, for `dream`, the same
 Honcho version. The page counts a utility result only on today's fixture hash and Honcho pin; the evidence ring weighs graphify 3,
-compress 2, memorize 2, dream 3, by repetitions out of 3. Run, with the engine kinds of the other suites:
+compress 2, memorize 2, dream 3, by repetitions out of 3. The overall utility score uses the same weights (see Lanes above). Run, with the engine kinds of the other suites:
 
 ```
 python3 utility_prompts.py fetch                      # once per host: the Honcho prompt into ~/.cache/barrelgirl/prompts

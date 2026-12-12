@@ -288,16 +288,26 @@ def utility_cells(fe):
 
 
 def utility_record(fe):
-    """Utility scores (percent) per task and overall, or None. The overall score is the mean over the standard's tasks that ran."""
+    """Utility scores (percent) per task and overall, or None (card 42).
+
+    The overall score is weighted by the standard's utility weights (graphify 3, compress 2, memorize 2, dream 3) over the tasks that
+    ran: a task that has not run is missing, never zero, and the record says so (n of N, complete). Complete means every task of the
+    standard ran with the standard repetitions. Seconds per run stay apart from the quality score: per task the mean wall time of one
+    run, and secs = one run of every task that ran."""
     cells = utility_cells(fe)
     if not cells:
         return None
     pct = lambda v: round(100 * v, 1) if v is not None else None
-    return {"all": pct(sum(c["score"] for c in cells.values()) / len(cells)),
-            "by_task": {t: pct(cells[t]["score"]) if t in cells else None for t in UTILITY_WEIGHTS},
-            "pass": {t: pct(cells[t]["pass_rate"]) if t in cells else None for t in UTILITY_WEIGHTS},
-            "wall": {t: cells[t].get("mean_wall") for t in cells}, "n": len(cells), "N": len(UTILITY_WEIGHTS),
-            "complete": len(cells) == len(UTILITY_WEIGHTS) and all(c["n"] >= UTILITY_REPS for c in cells.values()),
+    wsum = sum(UTILITY_WEIGHTS[t] for t in cells)
+    walls = {t: cells[t].get("mean_wall") for t in cells}
+    return {"all": pct(sum(UTILITY_WEIGHTS[t] * (cells[t].get("score") or 0) for t in cells) / wsum),
+            "by_task": {t: pct(cells[t].get("score")) if t in cells else None for t in UTILITY_WEIGHTS},
+            "pass": {t: pct(cells[t].get("pass_rate")) if t in cells else None for t in UTILITY_WEIGHTS},
+            "reps": {t: cells[t].get("n") or 0 for t in cells}, "weights": dict(UTILITY_WEIGHTS),
+            "wall": walls, "secs": round(sum(v for v in walls.values() if v is not None), 1) if any(v is not None for v in walls.values()) else None,
+            "n": len(cells), "N": len(UTILITY_WEIGHTS), "missing": [t for t in UTILITY_WEIGHTS if t not in cells],
+            "low_reps": [t for t in cells if (cells[t].get("n") or 0) < UTILITY_REPS],
+            "complete": len(cells) == len(UTILITY_WEIGHTS) and all((c.get("n") or 0) >= UTILITY_REPS for c in cells.values()),
             "dirs": sorted({c["dir"] for c in cells.values()})}
 
 
@@ -323,53 +333,65 @@ def agent_load_record(e, std, include_nc):
                                   "cache_hit", "turns_done", "turns_planned", "wall")} | {"dir": v["dir"], "when": v["when"], "profile": r["profile"]}
 
 
-def evidence_record(fe, ag, lg, l2, al=None):
-    """{pct, parts: [{name, earned, max}], thin: [what is thin or missing]}. lg is the v1 ladder record (None when only v2 exists)."""
-    parts, thin = [], []
+def evidence_record(fe, ag, lg, l2, al=None, lane="chat", sp=None):
+    """{pct, parts: [{name, earned, max}], thin: [what is thin or missing], lane}. lg is the v1 ladder record (None when only v2 exists).
+    The lane (standard.LANES, card 42) picks the parts that judge the model and how deep its ladder has to go; the chat lane is the
+    full standard as before. sp: the speed record, counted only by lanes that list speed."""
+    want = _std.LANES[lane]["parts"]
+    rungs = _std.lane_rungs(lane)
+    top = max(rungs)
+    built = {}
+
+    def part(name, earned, mx, thin):
+        built[name] = ({"name": name, "earned": round(earned, 2), "max": float(mx)}, thin)
+
     # agents over A2A: one point per cell of the standard (every agent x every episode), scaled by repetitions
     a_max = float(_std.a2a_cells() * _std.WEIGHTS["a2a_cell"])
     rows = [g for g in (ag or {}).get("grid", []) if not g.get("nodata")]
-    a_got = sum(_reps(g.get("n")) for g in rows)
+    thin = []
+    if not rows:
+        thin.append("no agent cells")
+    else:
+        low = sum(1 for g in rows if (g.get("n") or 0) < FULL_REPS)
+        if len(rows) < a_max:
+            thin.append(f"agents {len(rows)} of {int(a_max)} cells")
+        if low:
+            thin.append(f"{low} agent cell{'s' if low > 1 else ''} under {FULL_REPS} repetitions")
     if a_max:
-        parts.append({"name": "agents", "earned": round(a_got, 2), "max": a_max})
-        if not rows:
-            thin.append("no agent cells")
-        else:
-            low = sum(1 for g in rows if (g.get("n") or 0) < FULL_REPS)
-            if len(rows) < a_max:
-                thin.append(f"agents {len(rows)} of {int(a_max)} cells")
-            if low:
-                thin.append(f"{low} agent cell{'s' if low > 1 else ''} under {FULL_REPS} repetitions")
-    # ladder v1 by depth
-    l_max = float(sum(LADDER_WEIGHTS.values()))
-    l_got = sum(LADDER_WEIGHTS.get(r["tokens"], 0) * _reps(r.get("n"), LADDER_REPS) for r in (lg or {}).get("rungs", []))
-    parts.append({"name": "context ladder", "earned": round(l_got, 2), "max": l_max})
+        part("agents", sum(_reps(g.get("n")) for g in rows), a_max, thin)
+    # the speed suite (lanes that list it): a speed suite run is full, a GuideLLM single stream half
+    thin = [] if sp else ["no speed run"]
+    if sp and sp["best"].get("src") != "speed suite":
+        thin.append("speed from GuideLLM only, no speed suite")
+    part("speed", 0 if not sp else _std.SPEED_WEIGHT * (1.0 if sp["best"].get("src") == "speed suite" else 0.5), _std.SPEED_WEIGHT, thin)
+    # ladder v1 by depth, over the rungs of the lane
+    ok_rungs = [r for r in (lg or {}).get("rungs", []) if r["tokens"] in rungs]
+    thin = []
     if not lg:
         thin.append("no context ladder")
     else:
-        if (lg.get("max_tokens") or 0) < 130000:
+        if (lg.get("max_tokens") or 0) < top:
             thin.append(f"context ladder only to {(lg.get('max_tokens') or 0) // 1000}k")
-        low = [r["label"] for r in lg.get("rungs", []) if (r.get("n") or 0) < LADDER_REPS]
+        low = [r["label"] for r in ok_rungs if (r.get("n") or 0) < LADDER_REPS]
         if low:
             thin.append("ladder rungs under %d repetitions: %s" % (LADDER_REPS, ", ".join(low)))
+    part("context ladder", sum(LADDER_WEIGHTS.get(r["tokens"], 0) * _reps(r.get("n"), LADDER_REPS) for r in ok_rungs),
+         sum(LADDER_WEIGHTS[t] for t in rungs), thin)
     # ladder v2: the deepest rung reached, scaled by sessions
-    l2_got = 0.0
+    l2_got, thin = 0.0, []
     if l2:
         depth = min((l2.get("max_tokens") or 0) / LADDER2_DEPTH, 1.0)
         l2_got = LADDER2_WEIGHT * depth * _reps(l2.get("sessions"), LADDER2_SESSIONS)
-    parts.append({"name": "ladder v2", "earned": round(l2_got, 2), "max": float(LADDER2_WEIGHT)})
-    if not l2:
-        thin.append("no ladder v2")
-    else:
         if (l2.get("max_tokens") or 0) < LADDER2_DEPTH:
             thin.append(f"ladder v2 only to {(l2.get('max_tokens') or 0) // 1000}k")
         if (l2.get("sessions") or 0) < LADDER2_SESSIONS:
             thin.append(f"ladder v2 {l2.get('sessions') or 0} sessions")
+    else:
+        thin.append("no ladder v2")
+    part("ladder v2", l2_got, LADDER2_WEIGHT, thin)
     # agent tasks on the standard profiles, only with today's catalogue hash
-    t_max = float(sum(TASK_WEIGHTS.values()) * len(TASK_PROFILES))
     best = {k: sm.get("n") or 0 for k, sm in task_cells(fe).items()}
-    t_got = sum(TASK_WEIGHTS[k[1]] * _reps(n, TASK_REPS) for k, n in best.items())
-    parts.append({"name": "agent tasks", "earned": round(t_got, 2), "max": t_max})
+    thin = []
     if not best:
         thin.append("no agent tasks")
     else:
@@ -379,26 +401,69 @@ def evidence_record(fe, ag, lg, l2, al=None):
         absent = [t for t in TASK_WEIGHTS if not any(k[1] == t for k in best)]
         if absent:
             thin.append("agent tasks not run: " + ", ".join(absent))
+    part("agent tasks", sum(TASK_WEIGHTS[k[1]] * _reps(n, TASK_REPS) for k, n in best.items()), sum(TASK_WEIGHTS.values()) * len(TASK_PROFILES), thin)
     # the agent load speed row on today's profile, by the share of its turns that completed
-    parts.append({"name": "agent load", "earned": round(AGENT_LOAD_WEIGHT * min(1.0, (al or {}).get("turns_done", 0) / max(1, (al or {}).get("turns_planned") or 1)), 2)
-                  if al else 0.0, "max": float(AGENT_LOAD_WEIGHT)})
+    thin = []
     if not al:
         thin.append("no agent load speed row")
     elif al["turns_done"] < al["turns_planned"]:
         thin.append("agent load %d of %d turns" % (al["turns_done"], al["turns_planned"]))
+    part("agent load", AGENT_LOAD_WEIGHT * min(1.0, al.get("turns_done", 0) / max(1, al.get("turns_planned") or 1)) if al else 0.0, AGENT_LOAD_WEIGHT, thin)
     # utility tests on today's public fixture
     u_best = {t: sm.get("n") or 0 for t, sm in utility_cells(fe).items()}
-    parts.append({"name": "utility", "earned": round(sum(UTILITY_WEIGHTS[t] * _reps(n, UTILITY_REPS) for t, n in u_best.items()), 2),
-                  "max": float(sum(UTILITY_WEIGHTS.values()))})
+    thin = []
     if not u_best:
         thin.append("no utility tests")
     else:
         absent = [t for t in UTILITY_WEIGHTS if t not in u_best]
         if absent:
             thin.append("utility tests not run: " + ", ".join(absent))
+        low = [t for t in u_best if u_best[t] < UTILITY_REPS]
+        if low and lane == "utility":
+            thin.append("utility tests under %d repetitions: %s" % (UTILITY_REPS, ", ".join(low)))
+    part("utility", sum(UTILITY_WEIGHTS[t] * _reps(n, UTILITY_REPS) for t, n in u_best.items()), sum(UTILITY_WEIGHTS.values()), thin)
+    parts = [built[n][0] for n in want if n in built]
+    thin = [t for n in want if n in built for t in built[n][1]]
     total = sum(p["max"] for p in parts)
     got = sum(p["earned"] for p in parts)
-    return {"pct": round(100 * got / total) if total else 0, "parts": parts, "thin": thin}
+    return {"pct": round(100 * got / total) if total else 0, "parts": parts, "thin": thin, "lane": lane}
+
+
+def lane_record(title, weights, params):
+    """{lane, why, params_b, gb} for one model (standard.lane_of): parameters from weights.json, else the name, else the GB fallback."""
+    w = weights or {}
+    pb = w.get("params") if isinstance(w.get("params"), (int, float)) else (params or {}).get("total")
+    gb = w.get("gb") if isinstance(w.get("gb"), (int, float)) else None
+    lane, why = _std.lane_of(pb, gb, w.get("lane"))
+    return {"lane": lane, "why": why, "params_b": pb, "gb": gb}
+
+
+def utility_ready(uy, lg, l2):
+    """Utility readiness (card 42): the weighted utility score times the weakest ladder v1 rung up to the utility lane's max context.
+    Rungs above it are ignored, so a model served at 40k or 64k is not penalised for missing 130k. Without a v1 rung in range the
+    ladder v2 rungs in range stand in, marked v2. Provisional when the ladder stops short of the lane's top standard rung."""
+    if not uy or uy.get("all") is None:
+        return None
+    rungs = _std.lane_rungs("utility")
+    top = max(rungs)
+    src, v2 = (lg or {}).get("rungs") or [], False
+    if lg and lg.get("v2"):
+        v2 = True
+    inr = [r for r in src if r["tokens"] <= _std.LANES["utility"]["max_context"] and r.get("best") is not None]
+    if not inr and l2:
+        inr, v2 = [r for r in l2.get("rungs") or [] if r["tokens"] <= _std.LANES["utility"]["max_context"] and r.get("best") is not None], True
+    if not inr:
+        return None
+    low = min(inr, key=lambda r: r["best"])
+    depth = max(r["tokens"] for r in inr)
+    latest_min = min((r["latest"] for r in inr if r.get("latest") is not None), default=None)
+    return {"score": round(uy["all"] * low["best"] / 100, 1), "utility": uy["all"], "ctx_min": low["best"], "ctx_at": low["label"],
+            "v2": v2, "depth": depth, "max_context": _std.LANES["utility"]["max_context"],
+            "provisional": v2 or depth < top,
+            # partial: utility tests incomplete, or a v1 rung in range missing or under the standard repetitions
+            "partial": not uy["complete"] or (not v2 and (any(t not in {r["tokens"] for r in inr} for t in rungs if t <= depth)
+                                                          or any((r.get("n") or 0) < LADDER_REPS for r in inr))),
+            "latest": round(uy["all"] * latest_min / 100, 1) if latest_min is not None else None}
 
 
 # ---- production reliability (optional file) -----------------------------------------------------------
@@ -562,6 +627,26 @@ def ready_clause(r, base, flags):
     return {"text": f"readiness {g['score']:.0f} against {b['score']:.0f}" + (f" ({d:+d})" if d else "") + prov, "facts": facts}
 
 
+def utility_clause(r):
+    """Utility lane (card 42): the utility readiness and the weighted utility score, with what is missing."""
+    u, g = r.get("utility"), r.get("uready")
+    if not u:
+        return None
+    notes = [] if u["complete"] else [f"{u['n']} of {u['N']} tasks" if u["n"] < u["N"] else "under the standard repetitions"]
+    facts = [[f"{r['title']} utility score", f"{u['all']:.0f}% weighted over {u['n']} of {u['N']} tasks (" +
+              ", ".join(f"{t} {v:.0f}%" for t, v in u["by_task"].items() if v is not None) + ")"]]
+    if u.get("secs") is not None:
+        facts.append([f"{r['title']} seconds per run", f"{u['secs']:g} s for one run of every task that ran"])
+    if g:
+        prov = f", provisional: ladder only to {round(g['depth'] / 1000)}k" if g["provisional"] else ""
+        facts.insert(0, [f"{r['title']} utility readiness", f"{g['score']:.0f} = utility {g['utility']:.0f}% x weakest context rung to "
+                         f"{g['max_context'] // 1024}k {g['ctx_min']:.0f}% at {g['ctx_at']}" + (" (ladder v2)" if g["v2"] else "") + prov])
+        text = f"utility readiness {g['score']:.0f} (utility {u['all']:.0f}% x weakest rung {g['ctx_min']:.0f}%)" + (" (provisional)" if g["provisional"] else "")
+    else:
+        text = f"utility {u['all']:.0f}%, no context ladder to 64k yet"
+    return {"text": text + (f" [{', '.join(notes)}]" if notes else ""), "facts": facts}
+
+
 def ladder_clause(r, base, flags):
     g = r["ladder"]
     if not g or g["min"] is None:
@@ -621,7 +706,10 @@ def reads(recs, prod_key):
         is_base = base_rec is not None and r["id"] == base_rec["id"]
         base = None if is_base else base_rec
         flags = []
-        clauses = [ready_clause(r, base, flags), speed_clause(r, base), agent_clause(r, base, flags), ladder_clause(r, base, flags)] + prod_clauses(r, base, flags)
+        if r.get("lane") == "utility":   # judged on utility readiness (card 42); agents are not required in this lane
+            clauses = [utility_clause(r), speed_clause(r, base), agent_clause(r, base, []), ladder_clause(r, base, flags)] + prod_clauses(r, base, flags)
+        else:
+            clauses = [ready_clause(r, base, flags), speed_clause(r, base), agent_clause(r, base, flags), ladder_clause(r, base, flags)] + prod_clauses(r, base, flags)
         clauses = [c for c in clauses if c]
         # One line per clause (card 16): the page shows the read with white-space: pre-line, so each comparison stands on its own line.
         lines = [c["text"][:1].upper() + c["text"][1:] + "." for c in clauses]
@@ -631,7 +719,8 @@ def reads(recs, prod_key):
             lines.append("Newest run is on a non-standard stack, not comparable.")
         text = "\n".join(lines)
         r["production"] = is_base
-        r["read"] = {"text": text or "Nothing measured yet.", "tone": "watch" if flags else "steady" if r["agents"] and r["ladder"] else "",
+        judged = (r["utility"] and r["ladder"]) if r.get("lane") == "utility" else (r["agents"] and r["ladder"])
+        r["read"] = {"text": text or "Nothing measured yet.", "tone": "watch" if flags else "steady" if judged else "",
                      "facts": [f for c in clauses for f in c["facts"]], "base": (base.get("short") or base["title"]) if base else ""}
 
 
@@ -648,33 +737,44 @@ def entity_record(e, idx, std, include_nc, cells, rel):
     pr = prod_record(rel, e["key"])
     st = stack_record(e, std)
     alr = agent_load_record(e, std, include_nc)
-    ev = evidence_record(fe, ag, None if (lg or {}).get("v2") else lg, l2, alr)
+    m = e["model"]
+    params = model_params(e["title"])
+    ln = lane_record(e["title"], WEIGHTS.get(m.key), params)
+    lane = ln["lane"]
+    chat = lane == "chat"
+    ev = evidence_record(fe, ag, None if (lg or {}).get("v2") else lg, l2, alr, lane=lane, sp=sp)
     tk = tasks_record(fe)
     uy = utility_record(fe)
     gaps = []
     if not sp:
         gaps.append("speed")
-    if not ag:
+    if chat and not ag:   # the utility lane does not require A2A agent cells (an Ollama-only model cannot route agents)
         gaps.append("agents")
-    elif not ag["complete"]:
+    elif chat and not ag["complete"]:
         gaps.append(f"agent cells ({ag['n']} of {ag['N']})")
     if not lg:
         gaps.append("context ladder")
+    elif not chat and not lg.get("v2") and (lg.get("max_tokens") or 0) < max(_std.lane_rungs(lane)):
+        gaps.append(f"context ladder to {max(_std.lane_rungs(lane)) // 1000}k (now {(lg.get('max_tokens') or 0) // 1000}k)")
     if not l2:
         gaps.append("ladder v2 (multi-step)")
     if not tk:
         gaps.append("agent tasks")
     elif not tk["complete"]:
         gaps.append(f"agent tasks ({tk['n']} of {tk['N']} cells)")
-    if not alr:
+    if chat and not alr:
         gaps.append("agent load speed")
     if not uy:
         gaps.append("utility tests")
-    elif not uy["complete"]:
+    elif not uy["complete"] and chat:
         gaps.append(f"utility tests ({uy['n']} of {uy['N']} tasks)")
-    if not pr:
+    elif not uy["complete"]:   # the utility lane names what is missing: its headline score rests on these tests
+        if uy["missing"]:
+            gaps.append(f"utility tests ({uy['n']} of {uy['N']} tasks, not run: {', '.join(uy['missing'])})")
+        if uy["low_reps"]:
+            gaps.append(f"utility tests under {UTILITY_REPS} repetitions: {', '.join(uy['low_reps'])}")
+    if chat and not pr:
         gaps.append("production")
-    m = e["model"]
     # agent readiness (owner 2026-12-05): an agent is only as good as the context it can still use, so the agent score is
     # multiplied by the weakest context rung. 98% agents on a ladder that drops to 80% at 8k reads 78, not 98.
     ready = None
@@ -684,7 +784,8 @@ def entity_record(e, idx, std, include_nc, cells, rel):
                  # the weakest rung only counts over the depth that was run: a ladder that stops short (v2 sessions end at 40k) is provisional
                  "provisional": bool(lg.get("v2")) or (lg.get("max_tokens") or 0) < 100000, "depth": lg.get("max_tokens"),
                  "latest": round(ag["latest"] * lg["min"] / 100, 1) if ag.get("latest") is not None else None}
-    return {"id": e["key"], "model": m.key, "ready": ready, "kind": st.get("kind", "vllm"), "title": e["title"], "org": m.org, "variant": e["variant"], "color": idx % 8, "params": model_params(e["title"]), "weights": WEIGHTS.get(m.key),
+    return {"id": e["key"], "model": m.key, "ready": ready, "uready": utility_ready(uy, lg, l2), "lane": lane, "lane_why": ln["why"],
+            "kind": st.get("kind", "vllm"), "title": e["title"], "org": m.org, "variant": e["variant"], "color": idx % 8, "params": params, "weights": WEIGHTS.get(m.key),
             "speed": sp, "agents": ag, "ladder": lg, "ladder2": l2, "tasks": tk, "utility": uy, "agent_load": alr, "prod": pr, "stack": st, "gaps": gaps, "evidence": ev,
             "empty": not (sp or ag or lg or l2 or tk or uy)}
 
@@ -827,7 +928,9 @@ def compare_rows(recs):
     rows += [row("Agent tasks", f"Task {t} (%)", True, lambda r, t=t: r["tasks"]["by_task"][t], 0) for t in TASK_WEIGHTS]
     rows += [row("Agent tasks", "Sessions with a stray write (%)", False, lambda r: r["tasks"]["stray"], 0),
              row("Agent tasks", "Sessions with loop turns (%)", False, lambda r: r["tasks"]["loops"], 0),
-             row("Utility", "Utility score, all tasks (%)", True, lambda r: r["utility"]["all"], 0)]
+             row("Utility", "Utility readiness (utility x weakest rung to 64k)", True, lambda r: r["uready"]["score"], 0),
+             row("Utility", "Utility score, weighted over the tasks (%)", True, lambda r: r["utility"]["all"], 0),
+             row("Utility", "Utility seconds per run, every task", False, lambda r: r["utility"]["secs"], 0)]
     rows += [row("Utility", f"Utility {t} score (%)", True, lambda r, t=t: r["utility"]["by_task"][t], 0) for t in UTILITY_WEIGHTS]
     rows += [row("Utility", f"Utility {t} seconds per run", False, lambda r, t=t: r["utility"]["wall"][t], 0) for t in UTILITY_WEIGHTS]
     rows += [row("Production", "Failed requests (%)", False, lambda r: r["prod"]["failed_pct"]),

@@ -43,6 +43,49 @@ WEIGHTS = {
 }
 
 
+# Lanes (owner 2026-12-12, card 42): the Verdict judges two kinds of model apart. The suite above stays the same for every model;
+# a lane only says which parts JUDGE a model, how deep its context ladder has to go and which score is its headline.
+#   chat     the larger models, judged as before: agent readiness (agent score x weakest context rung, ladder to 130k), every part of
+#            the standard counts as evidence.
+#   utility  small models only (the jobs other software hands a small model), judged with a lower max context: utility readiness
+#            (weighted utility score x weakest ladder v1 rung up to max_context); A2A agent cells and the agent load row are not
+#            required (an Ollama-only model cannot route agents).
+# A model is in the utility lane when its total parameters are at or below max_params_b; when the parameter count is unknown, when
+# its weights are at or below max_weights_gb; with neither known it stays in the chat lane. Parameters come from the weights.json
+# entry ("params", billions), else the model name (27B, qwen3:8b), else bench_atlas.KNOWN_PARAMS. A weights.json entry may carry
+# "lane": "chat" or "utility" to override the rule for one model (weights.py keeps hand-added keys unless --refresh).
+LANES = {
+    "chat": {"label": "Chat", "max_context": 130000,
+             "parts": ["agents", "context ladder", "ladder v2", "agent tasks", "agent load", "utility"]},
+    "utility": {"label": "Utility", "max_params_b": 16.0, "max_weights_gb": 17.0, "max_context": 65536,
+                "parts": ["speed", "context ladder", "ladder v2", "utility", "agent tasks"]},
+}
+DEFAULT_LANE = "chat"
+# evidence weight of the speed suite, a part only lanes that list "speed" count (the chat lane's speed sits on the x axis and in agent load)
+SPEED_WEIGHT = 4
+
+
+def lane_of(params_b=None, weights_gb=None, override=None):
+    """(lane, why). params_b: total parameters in billions or None; weights_gb: weight files in GB or None; override: a lane name or None."""
+    u = LANES["utility"]
+    if override in LANES:
+        return override, "set to %s in weights.json" % override
+    if params_b is not None:
+        if params_b <= u["max_params_b"]:
+            return "utility", "%gB parameters, at or below %gB" % (params_b, u["max_params_b"])
+        return "chat", "%gB parameters, above %gB" % (params_b, u["max_params_b"])
+    if weights_gb is not None:
+        if weights_gb <= u["max_weights_gb"]:
+            return "utility", "parameters unknown, %g GB weights at or below %g GB" % (weights_gb, u["max_weights_gb"])
+        return "chat", "parameters unknown, %g GB weights above %g GB" % (weights_gb, u["max_weights_gb"])
+    return DEFAULT_LANE, "size unknown"
+
+
+def lane_rungs(lane):
+    """The ladder v1 rungs that judge a lane: the standard rungs at or below its max context."""
+    return [r for r in STANDARD["ladder"]["rungs"] if r <= LANES[lane]["max_context"]]
+
+
 def a2a_cells():
     s = STANDARD["a2a"]
     return len(s["agents"]) * len(s["episodes"])
@@ -57,5 +100,5 @@ def max_weights():
 
 
 if __name__ == "__main__":
-    print(json.dumps({"version": VERSION, "standard": STANDARD, "weights": {k: v if not isinstance(v, dict) else {str(a): b for a, b in v.items()}
+    print(json.dumps({"version": VERSION, "standard": STANDARD, "lanes": LANES, "weights": {k: v if not isinstance(v, dict) else {str(a): b for a, b in v.items()}
                                                                           for k, v in WEIGHTS.items()}, "max": max_weights()}, indent=1))

@@ -132,7 +132,7 @@ JS = r"""
 (function(){
 'use strict';
 var D=JSON.parse(document.getElementById('atlas-data').textContent);
-var NC=false,DIFF=true,SEL=null,PANE='speed',NS='http://www.w3.org/2000/svg';
+var NC=false,DIFF=true,SEL=null,PANE='speed',LANE='chat',NS='http://www.w3.org/2000/svg';
 function $(s,r){return (r||document).querySelector(s)}
 function add(e,c){if(c==null||c===false)return;if(Array.isArray(c))c.forEach(function(x){add(e,x)});else e.appendChild(typeof c==='object'?c:document.createTextNode(String(c)))}
 function E(tag,p){var e=document.createElement(tag);p=p||{};for(var k in p){var v=p[k];if(v==null||v===false)continue;
@@ -150,6 +150,15 @@ function kindPills(){
   if(present.length<2)return null;
   return E('span',{style:'display:inline-flex;gap:6px'},present.map(function(k){return E('button',{class:'pill','aria-pressed':kindOn(k[0])?'true':'false',title:'Show or hide the '+k[1]+' models in every chart, table and list',
     onclick:function(){KON[k[0]]=!kindOn(k[0]);try{localStorage.setItem('bg-kinds',JSON.stringify(KON))}catch(e){}SEL=null;renderAll()}},k[1])}))}
+// lanes (card 42): the Verdict judges chat models (larger, strong agentic) and utility models (small, lower max context) apart.
+// #verdict opens the chat lane, #utility the utility lane, so a link can open either.
+var LANES=[['chat','Chat','Larger models, judged on agent readiness with the context ladder to 130k'],['utility','Utility','Small models (16B parameters or less), judged on utility readiness with the context ladder to 64k']];
+function laneOf(r){return r.lane||'chat'}
+function lanePills(){
+  var all=M().ents;
+  return E('div',{class:'tabs',role:'tablist','aria-label':'Lane'},LANES.map(function(l){var n=all.filter(function(r){return laneOf(r)===l[0]}).length;
+    return E('button',{class:'tab',role:'tab','aria-selected':LANE===l[0]?'true':'false',title:l[2],onclick:function(){location.hash=l[0]==='chat'?'verdict':'utility'}},l[1]+' ('+n+')')}));
+}
 function byId(id){var a=M().ents.filter(function(r){return r.id===id});return a[0]||D.modes.all.ents.filter(function(r){return r.id===id})[0]}
 function col(r){return 'var(--c'+r.color+')'}
 function nm(r){return r.short||r.title}
@@ -300,13 +309,17 @@ function openRead(r){
 function dotR(r){var g=r.weights&&r.weights.gb;return g?Math.max(5,Math.min(16,3.5+2.2*Math.log2(1+g/2.5))):6}   // area grows with the weight in GB (log scale); unknown: small neutral dot
 function evPct(r){return r.evidence?Math.max(0,Math.min(100,r.evidence.pct)):0}
 function evTip(r){var e=r.evidence;if(!e)return '';return '. Evidence behind the score: '+e.pct+'% of the full bench'+(e.thin&&e.thin.length?' (thin: '+e.thin.join(', ')+')':'')}
-function scatter(ents){
+function scatter(ents,lane){
   // Y is agent readiness (agent score x weakest context rung); a model without a context ladder sits at its raw agent score, hollow.
+  // The utility lane (card 42): Y is utility readiness (weighted utility score x weakest rung up to 64k), raw utility score when no ladder.
   // Dot size: model weights in GB (weights.json), so a small but capable model stands out. Labels: 8 directions at two distances, the spot that overlaps least.
-  function yv(r){return r.ready?r.ready.score:r.agents.best}
-  var pts=ents.filter(function(r){return r.speed&&r.agents}),W=1000,H=580,L=56,B=46,T=30,Rr=20;
-  var svg=S('svg',{viewBox:'0 0 '+W+' '+H,width:'100%',role:'img',class:'verdict','aria-label':'Decode speed against agent readiness, dot size by model weights in GB'});
-  if(!pts.length){svg.appendChild(S('text',{x:W/2,y:H/2,'text-anchor':'middle',text:'No model has both a speed and an agent result yet'}));return svg}
+  var U=lane==='utility';
+  function rd_(r){return U?r.uready:r.ready}
+  function raw(r){return U?r.utility.all:r.agents.best}
+  function yv(r){return rd_(r)?rd_(r).score:raw(r)}
+  var pts=ents.filter(function(r){return r.speed&&(U?r.utility:r.agents)}),W=1000,H=580,L=56,B=46,T=30,Rr=20;
+  var svg=S('svg',{viewBox:'0 0 '+W+' '+H,width:'100%',role:'img',class:'verdict','aria-label':U?'Decode speed against utility readiness, dot size by model weights in GB':'Decode speed against agent readiness, dot size by model weights in GB'});
+  if(!pts.length){svg.appendChild(S('text',{x:W/2,y:H/2,'text-anchor':'middle',text:U?'No utility-lane model has both a speed and a utility result yet':'No model has both a speed and an agent result yet'}));return svg}
   var xmax=niceMax(Math.max.apply(null,pts.map(function(r){return r.speed.x}))*1.12),ys=pts.map(function(r){return yv(r)}),ymin=Math.max(0,10*Math.floor((Math.min.apply(null,ys)-10)/10)),ymax=100;
   // the lowest gridline sits a dot's height above the axis (card 26): a model at the bottom of the scale keeps its dot and ring clear of the tick values
   var PAD=Math.max.apply(null,pts.map(function(r){return dotR(r)}))+8;
@@ -314,7 +327,7 @@ function scatter(ents){
   for(var v=ymin;v<=ymax;v+=10){svg.appendChild(S('line',{x1:L,x2:W-Rr,y1:Y(v),y2:Y(v),stroke:'var(--line)'}));svg.appendChild(S('text',{x:L-8,y:Y(v)+4,'text-anchor':'end',text:v+'%'}))}
   for(var i=0;i<=5;i++){var xv=xmax*i/5;svg.appendChild(S('line',{y1:T,y2:H-B,x1:X(xv),x2:X(xv),stroke:'var(--line)','stroke-dasharray':'2 4'}));svg.appendChild(S('text',{x:X(xv),y:H-B+18,'text-anchor':'middle',text:f0(xv)}))}
   svg.appendChild(S('text',{x:(L+W-Rr)/2,y:H-6,'text-anchor':'middle',text:'Decode tok/s, one request, higher is faster'}));
-  svg.appendChild(S('text',{transform:'translate(14 '+((T+H-B)/2)+') rotate(-90)','text-anchor':'middle',text:'Agent readiness: agent score x weakest context rung'}));
+  svg.appendChild(S('text',{transform:'translate(14 '+((T+H-B)/2)+') rotate(-90)','text-anchor':'middle',text:U?'Utility readiness: weighted utility score x weakest context rung to 64k':'Agent readiness: agent score x weakest context rung'}));
   var discs=pts.map(function(r){return {x:X(r.speed.x),y:Y(yv(r)),r:dotR(r)+5}});   // dot plus its production ring
   // draw the big dots first so small ones stay on top
   var order=pts.map(function(r,i){return i}).sort(function(a,b){return dotR(pts[b])-dotR(pts[a])});
@@ -324,15 +337,16 @@ function scatter(ents){
   function link(el,i){el.addEventListener('mouseenter',function(){svg.classList.add('on');[dotG[i],labG[i]].forEach(function(e){e&&e.classList.add('hl')})});
     el.addEventListener('mouseleave',function(){svg.classList.remove('on');[dotG[i],labG[i]].forEach(function(e){e&&e.classList.remove('hl')})})}
   order.forEach(function(i){
-    var r=pts[i],cx=discs[i].x,cy=discs[i].y,rd=dotR(r),ring=r.prod?(r.prod.tone==='good'?'var(--good)':'var(--warn)'):'var(--mute)';
+    var r=pts[i],cx=discs[i].x,cy=discs[i].y,rd=dotR(r),ring=r.prod?(r.prod.tone==='good'?'var(--good)':'var(--warn)'):'var(--mute)',rq=rd_(r);
     var size=(r.weights?'weights '+f1(r.weights.gb)+' GB':'weights unknown')+(r.params?', '+r.params.total+'B parameters'+(r.params.active?' ('+r.params.active+'B active)':''):'');
-    var g=S('g',{style:'cursor:pointer'},S('title',{text:r.title+': '+f1(r.speed.x)+' tok/s, '+(r.ready?'readiness '+f0(r.ready.score)+' (agents '+f0(r.agents.best)+'% x weakest context rung '+f0(r.ready.ctx_min)+'%'+(r.ready.provisional?', provisional: ladder only to '+Math.round((r.ready.depth||0)/1000)+'k':'')+')':'agents '+f0(r.agents.best)+'%, context not run')+', '+size+(r.prod?', production failed '+f1(r.prod.failed_pct)+'%':', no production data')}),
+    var why=U?(rq?'utility readiness '+f0(rq.score)+' (utility '+f0(rq.utility)+'% x weakest context rung to 64k '+f0(rq.ctx_min)+'% at '+rq.ctx_at+(rq.provisional?', provisional: ladder only to '+Math.round((rq.depth||0)/1000)+'k':'')+')':'utility '+f0(r.utility.all)+'%, context not run')+(r.utility.secs!=null?', '+f0(r.utility.secs)+' s per run':''):null;
+    var g=S('g',{style:'cursor:pointer'},S('title',{text:r.title+': '+f1(r.speed.x)+' tok/s, '+(U?why:r.ready?'readiness '+f0(r.ready.score)+' (agents '+f0(r.agents.best)+'% x weakest context rung '+f0(r.ready.ctx_min)+'%'+(r.ready.provisional?', provisional: ladder only to '+Math.round((r.ready.depth||0)/1000)+'k':'')+')':'agents '+f0(r.agents.best)+'%, context not run')+', '+size+(r.prod?', production failed '+f1(r.prod.failed_pct)+'%':', no production data')}),
       // the ring (card 27): a faint full track, and an arc as long as the evidence behind the score, coloured by production reliability
       S('circle',{cx:cx,cy:cy,r:rd+4,fill:'none',stroke:'var(--line)','stroke-width':2}),
       S('circle',{cx:cx,cy:cy,r:rd+4,fill:'none',stroke:ring,'stroke-width':2,pathLength:100,'stroke-dasharray':evPct(r)+' 100',transform:'rotate(-90 '+cx+' '+cy+')'}),
-      r.ready?S('circle',{cx:cx,cy:cy,r:rd,fill:col(r),'fill-opacity':r.ready.partial?.45:.92,stroke:r.ready.provisional?'var(--ink)':'none','stroke-width':r.ready.provisional?1.5:0,'stroke-dasharray':r.ready.provisional?'2 2':null}):S('circle',{cx:cx,cy:cy,r:rd-1.5,fill:'var(--panel)',stroke:col(r),'stroke-width':3}));
+      rq?S('circle',{cx:cx,cy:cy,r:rd,fill:col(r),'fill-opacity':rq.partial?.45:.92,stroke:rq.provisional?'var(--ink)':'none','stroke-width':rq.provisional?1.5:0,'stroke-dasharray':rq.provisional?'2 2':null}):S('circle',{cx:cx,cy:cy,r:rd-1.5,fill:'var(--panel)',stroke:col(r),'stroke-width':3}));
     g.firstChild.textContent+=evTip(r);
-    var yl=r.ready?r.ready.latest:r.agents.latest;if(yl!=null&&Math.abs(yl-yv(r))>=1){g.appendChild(S('line',{x1:cx,x2:cx,y1:cy,y2:Y(yl),stroke:'var(--mute)','stroke-dasharray':'3 3'}));g.appendChild(S('circle',{cx:cx,cy:Y(yl),r:3,fill:'var(--panel)',stroke:col(r),'stroke-width':1.5}))}
+    var yl=rq?rq.latest:(U?null:r.agents.latest);if(yl!=null&&Math.abs(yl-yv(r))>=1){g.appendChild(S('line',{x1:cx,x2:cx,y1:cy,y2:Y(yl),stroke:'var(--mute)','stroke-dasharray':'3 3'}));g.appendChild(S('circle',{cx:cx,cy:Y(yl),r:3,fill:'var(--panel)',stroke:col(r),'stroke-width':1.5}))}
     g.setAttribute('class','pt');g.addEventListener('click',function(){location.hash='m-'+r.id});link(g,i);layer.appendChild(g);dotG[i]=g;
   });
   // labels: crowded points first, each takes the free spot that overlaps the least with dots, labels and the plot edge
@@ -371,7 +385,8 @@ function scatter(ents){
   return svg;
 }
 function glyph(draw,w){var svg=S('svg',{viewBox:'0 0 '+(w||26)+' 26',width:w||26,height:26,'aria-hidden':'true'});draw(svg);return svg}
-function chartLegend(){
+function chartLegend(lane){
+  var U=lane==='utility';
   // one line of marks with one or two words each; the explanation is the tooltip of every item
   var C=function(a){return S('circle',a)},it=function(g,txt,tip){return E('span',{title:tip},g,txt)},sep=function(h){return E('b',{text:h})};
   var ring=function(stroke,pct){return glyph(function(s){s.appendChild(C({cx:13,cy:13,r:8,fill:'none',stroke:'var(--line)','stroke-width':2.5}));s.appendChild(C({cx:13,cy:13,r:8,fill:'none',stroke:stroke,'stroke-width':2.5,pathLength:100,'stroke-dasharray':(pct==null?100:pct)+' 100',transform:'rotate(-90 13 13)'}))})};
@@ -379,8 +394,8 @@ function chartLegend(){
   var grp=function(){return E('span',{class:'lggrp'},Array.prototype.slice.call(arguments))};
   return E('div',{class:'legend2'},
     grp(sep('Ring'),it(ring('var(--mute)',35),'length: evidence','How well the score is backed: the share of the full bench behind it. Harder evidence weighs more (deeper context rungs, ladder v2, hard agent tasks) and every cell counts by its repetitions out of the standard repetitions (5; agent tasks 3). No-data and not runnable cells add nothing. Hover a dot for what is thin.'),it(ring('var(--good)',100),'healthy','Ring colour, production healthy: under 2 percent failed requests and under 2 percent runaway generations'),it(ring('var(--warn)',100),'watch','Ring colour, production needs a look: failed requests or runaway generations at 2 percent or more'),it(ring('var(--mute)',100),'no prod data','Ring colour grey: no production data for this model')),
-    grp(sep('Dot'),it(glyph(function(s){s.appendChild(C({cx:13,cy:13,r:7,fill:'var(--mute)',stroke:'var(--ink)','stroke-width':1.5,'stroke-dasharray':'2 2'}))}),'<130k','Provisional readiness: the context ladder stops short of 130k'),
-      it(glyph(function(s){s.appendChild(C({cx:13,cy:13,r:6,fill:'var(--panel)',stroke:'var(--mute)','stroke-width':2.5}))}),'no ladder','No context ladder yet: placed at its raw agent score'),
+    grp(sep('Dot'),it(glyph(function(s){s.appendChild(C({cx:13,cy:13,r:7,fill:'var(--mute)',stroke:'var(--ink)','stroke-width':1.5,'stroke-dasharray':'2 2'}))}),U?'<60k':'<130k',U?'Provisional readiness: the context ladder stops short of its 60k rung (the utility lane judges rungs up to 64k)':'Provisional readiness: the context ladder stops short of 130k'),
+      it(glyph(function(s){s.appendChild(C({cx:13,cy:13,r:6,fill:'var(--panel)',stroke:'var(--mute)','stroke-width':2.5}))}),'no ladder',U?'No context ladder yet: placed at its raw utility score':'No context ladder yet: placed at its raw agent score'),
       it(glyph(function(s){s.appendChild(S('line',{x1:13,x2:13,y1:2,y2:17,stroke:'var(--mute)','stroke-dasharray':'3 3'}));s.appendChild(C({cx:13,cy:20,r:4,fill:'var(--panel)',stroke:'var(--mute)','stroke-width':2}))}),'latest','Latest run, when it differs from the best')),
     grp(sep('GB'),it(size(5),'5','Dot size: model weights, 5 GB'),it(size(20),'20','20 GB'),it(size(80),'80','80 GB')));
 }
@@ -397,24 +412,71 @@ function lineChart(vals,labels,color,max,unit){
 
 /* ---------- Verdict ---------- */
 function renderVerdict(){
-  var v=$('#v-verdict');v.textContent='';var ents=M().ents;
-  add(v,[E('h1',{text:'Which model should serve production?'}),E('p',{class:'lead',text:'Speed against agent readiness (agent score times the weakest context rung), with production reliability as the ring around each dot. Open any number for the runs behind it.'}),ncBar()]);
+  var v=$('#v-verdict');v.textContent='';var U=LANE==='utility',ents=M().ents.filter(function(r){return laneOf(r)===LANE});
+  add(v,[E('h1',{text:U?'Which small model should do the utility jobs?':'Which model should serve production?'}),
+    E('p',{class:'lead',text:U?'Small models only (16B parameters or less): speed against utility readiness (the weighted utility score times the weakest context rung up to 64k). The ring is the evidence behind the score in this lane: speed, the context ladders to 64k, the utility tests and the agent tasks. Open any number for the runs behind it.':'Speed against agent readiness (agent score times the weakest context rung), with production reliability as the ring around each dot. Open any number for the runs behind it.'}),
+    lanePills(),ncBar()]);
   var sc=E('div'),says=E('div',{class:'says'});
-  sc.appendChild(scatter(ents));
-  sc.appendChild(chartLegend());
+  sc.appendChild(scatter(ents,LANE));
+  sc.appendChild(chartLegend(LANE));
   var base=M().production;
   says.appendChild(E('div',{class:'note',style:'margin:0',text:base?'Compared with '+base+' (production: '+M().production_how+'). Click a sentence for its numbers.':'No production model known (needs reliability.json), so nothing is compared. Click a sentence for its numbers.'}));
-  var judged=ents.filter(function(r){return r.agents||r.ladder||r.prod}),speedOnly=ents.filter(function(r){return judged.indexOf(r)<0});
+  var judged=ents.filter(function(r){return U?(r.utility||r.ladder):(r.agents||r.ladder||r.prod)}),speedOnly=ents.filter(function(r){return judged.indexOf(r)<0});
   judged.forEach(function(r){var t=r.read.tone;says.appendChild(E('div',{class:'say'},E('b',{},nm(r)+' ',r.production?E('span',{class:'chip good',text:'production'}):null,' ',t?E('span',{class:'chip '+(t==='steady'?'good':'warn'),text:t}):null),E('button',{class:'cell',style:'display:block;margin:0 auto;min-width:0;max-width:62ch;color:var(--mute);white-space:pre-line',onclick:function(){openRead(r)},text:r.read.text})))});
   if(speedOnly.length)says.appendChild(E('div',{class:'note',text:'Speed only, nothing to judge yet: '+speedOnly.map(function(r){return nm(r)}).join(', ')+'.'}));
-  if(!ents.length)says.appendChild(E('p',{class:'note',text:'No benchmark results yet.'}));
-  add(v,E('div',{class:'row top'},E('div',{class:'card'},E('h2',{class:'cardtitle',text:'Speed against agent readiness'}),sc),E('div',{class:'card'},E('h2',{class:'cardtitle',text:'What the data says'}),says)));
-  var score=function(r){return r.ready?r.ready.score:(r.agents?r.agents.best:-1)};
-  var rows=ents.slice().sort(function(a,b){return kindOrder(a)-kindOrder(b)||score(b)-score(a)});
-  var tb=E('tbody'),gk=null,grp=grouped(rows);rows.forEach(function(r){if(grp&&(r.kind||'vllm')!==gk){gk=r.kind||'vllm';tb.appendChild(E('tr',{class:'grp'},E('td',{colspan:'6',text:KINDS[kindOrder(r)][1]})))}tb.appendChild(E('tr',{},E('td',{class:'name'},E('i',{class:'dot',style:'background:'+col(r)+';margin-right:8px'}),E('a',{href:'#m-'+r.id,style:'color:inherit;text-decoration:none',title:r.title,text:nm(r)})),E('td',{},speedCell(r)),E('td',{},agentsCell(r)),E('td',{},ladderCell(r)),E('td',{},prodCell(r)),E('td',{},stackCell(r))))});
-  add(v,E('div',{class:'card',style:'margin-top:18px'},E('h2',{class:'cardtitle',text:'The five numbers per model'}),E('table',{},E('thead',{},E('tr',{},E('th',{style:'text-align:left',text:'Model'}),E('th',{title:'Decode tok/s of one request',text:'Speed'}),E('th',{title:'Mean over agents and episodes of pass rate, loops counted against',text:'Agents'}),E('th',{title:'Right tool call with valid arguments over growing context',text:'Context ladder'}),E('th',{title:'Failed share of production requests, runaway generations',text:'Production'}),E('th',{text:'Stack'}))),tb)));
+  if(!ents.length)says.appendChild(E('p',{class:'note',text:U?'No utility-lane model has results yet.':'No benchmark results yet.'}));
+  add(v,E('div',{class:'row top'},E('div',{class:'card'},E('h2',{class:'cardtitle',text:U?'Speed against utility readiness':'Speed against agent readiness'}),sc),E('div',{class:'card'},E('h2',{class:'cardtitle',text:'What the data says'}),says)));
+  if(U)utilityTable(v,ents);else chatTable(v,ents);
   var gaps=ents.filter(function(r){return r.gaps.length});
   add(v,E('div',{class:'card',style:'margin-top:18px'},E('h2',{class:'cardtitle',text:'Still to run'}),E('div',{class:'cover'},gaps.length?gaps.map(function(r){return E('div',{class:'gapitem'},E('b',{text:nm(r)}),': '+r.gaps.join(', '))}):E('span',{class:'note',text:'Every model has every number.'}))));
+}
+function chatTable(v,ents){
+  var score=function(r){return r.ready?r.ready.score:(r.agents?r.agents.best:-1)};
+  var rows=ents.slice().sort(function(a,b){return kindOrder(a)-kindOrder(b)||score(b)-score(a)});
+  var tb=E('tbody'),gk=null,grp=grouped(rows);rows.forEach(function(r){if(grp&&(r.kind||'vllm')!==gk){gk=r.kind||'vllm';tb.appendChild(E('tr',{class:'grp'},E('td',{colspan:'6',text:KINDS[kindOrder(r)][1]})))}tb.appendChild(E('tr',{},nameTd(r),E('td',{},speedCell(r)),E('td',{},agentsCell(r)),E('td',{},ladderCell(r)),E('td',{},prodCell(r)),E('td',{},stackCell(r))))});
+  add(v,E('div',{class:'card',style:'margin-top:18px'},E('h2',{class:'cardtitle',text:'The five numbers per model'}),E('table',{},E('thead',{},E('tr',{},E('th',{style:'text-align:left',text:'Model'}),E('th',{title:'Decode tok/s of one request',text:'Speed'}),E('th',{title:'Mean over agents and episodes of pass rate, loops counted against',text:'Agents'}),E('th',{title:'Right tool call with valid arguments over growing context',text:'Context ladder'}),E('th',{title:'Failed share of production requests, runaway generations',text:'Production'}),E('th',{text:'Stack'}))),tb)));
+}
+function nameTd(r){return E('td',{class:'name'},E('i',{class:'dot',style:'background:'+col(r)+';margin-right:8px'}),E('a',{href:'#m-'+r.id,style:'color:inherit;text-decoration:none',title:r.title+' · lane: '+(r.lane_why||'chat'),text:nm(r)}))}
+var UTASKS=['graphify','compress','memorize','dream'];
+function utilityCell(r){
+  var u=r.utility;if(!u)return gapCell('utility tests',r);
+  var g=r.uready,sub=g?('readiness '+f0(g.score)+(g.provisional?' · provisional':'')):'no ladder to 64k';
+  if(!u.complete)sub+=' · '+(u.n<u.N?u.n+' of '+u.N+' tasks':'reps short');
+  return E('button',{class:'cell',title:'Utility score weighted '+UTASKS.map(function(t){return t+' '+u.weights[t]}).join(', ')+' over the tasks that ran',onclick:function(){openUtility(r)}},E('span',{class:'v',text:f0(u.all)+'%'}),E('span',{class:'s',text:sub}),E('span',{class:'bar'},E('i',{style:'width:'+u.all+'%'})));
+}
+function ttftOf(r){var b=r.speed&&r.speed.best;if(!b)return null;var k=['16k','1k'].filter(function(s){return b.ttft[s]!=null})[0];return k?{v:b.ttft[k],at:k}:null}
+function depthCell(r){
+  var g=r.uready,l=r.ladder;if(!l)return gapCell('context ladder',r);
+  var txt=g?('to '+Math.round(g.depth/1000)+'k'):('to '+Math.round((l.max_tokens||0)/1000)+'k');
+  return E('button',{class:'cell',title:'Deepest ladder rung in the utility lane (rungs up to 64k) and its weakest rung',onclick:function(){openEv(r,'ladder')}},E('span',{class:'v',text:txt}),E('span',{class:'s',text:g?'weakest '+f0(g.ctx_min)+'% at '+g.ctx_at+(g.v2?' · ladder v2':''):'no rung up to 64k'}));
+}
+function utilityTable(v,ents){
+  var score=function(r){return r.uready?r.uready.score:(r.utility?r.utility.all:-1)};
+  var rows=ents.slice().sort(function(a,b){return kindOrder(a)-kindOrder(b)||score(b)-score(a)}),cols=6+UTASKS.length;
+  var tb=E('tbody'),gk=null,grp=grouped(rows);
+  rows.forEach(function(r){
+    if(grp&&(r.kind||'vllm')!==gk){gk=r.kind||'vllm';tb.appendChild(E('tr',{class:'grp'},E('td',{colspan:String(cols),text:KINDS[kindOrder(r)][1]})))}
+    var u=r.utility,t=ttftOf(r),tr=E('tr',{},nameTd(r),E('td',{},speedCell(r)),E('td',{},utilityCell(r)));
+    UTASKS.forEach(function(k){var x=u&&u.by_task[k];tr.appendChild(x==null?E('td',{class:'gapbg',style:'color:var(--mute)',text:'not run'}):E('td',{title:k+': '+(u.reps[k]||0)+' repetitions, pass rate '+f0(u.pass[k])+'%'+(u.wall[k]!=null?', '+f0(u.wall[k])+' s per run':'')},E('div',{style:'font:500 15px var(--mono)',text:f0(x)+'%'}),E('div',{class:'note',style:'margin:0',text:(u.reps[k]||0)+' reps'})))});
+    tr.appendChild(E('td',{title:'Seconds for one run of every utility task that ran (sum of the mean wall time per task); not part of the score',style:'font:500 15px var(--mono)',text:u&&u.secs!=null?f0(u.secs)+' s':'–'}));
+    tr.appendChild(E('td',{title:t?'First token at '+t.at+' context, speed suite best run':'No speed run',style:'font:500 15px var(--mono)'},t?f1(t.v)+' s':'–',t?E('div',{class:'note',style:'margin:0',text:'at '+t.at}):null));
+    tr.appendChild(E('td',{},depthCell(r)));
+    tb.appendChild(tr);
+  });
+  var th=E('tr',{},E('th',{style:'text-align:left',text:'Model'}),E('th',{title:'Decode tok/s of one request',text:'Speed'}),E('th',{title:'Weighted utility score; readiness = score x weakest context rung up to 64k',text:'Utility'}));
+  UTASKS.forEach(function(k){th.appendChild(E('th',{title:'Task score of '+k,text:k}))});
+  th.appendChild(E('th',{title:'Seconds per run of every task, kept out of the score',text:'Seconds per run'}));th.appendChild(E('th',{text:'First token'}));th.appendChild(E('th',{text:'Context depth'}));
+  add(v,E('div',{class:'card',style:'margin-top:18px'},E('h2',{class:'cardtitle',text:'Utility numbers per model'}),rows.length?E('table',{},E('thead',{},th),tb):E('p',{class:'note',text:'No utility-lane models in this selection.'})));
+}
+function openUtility(r){
+  var u=r.utility,g=r.uready,rows=[['Lane',r.lane_why||'utility'],['#','Utility score'],['Score',f1(u.all)+'% weighted over '+u.n+' of '+u.N+' tasks'+(u.complete?'':' (not complete)')]];
+  UTASKS.forEach(function(k){if(u.by_task[k]!=null)rows.push([k+' (weight '+u.weights[k]+')',u.by_task[k],'bar']);else rows.push([k+' (weight '+u.weights[k]+')','not run'])});
+  rows.push(['#','Repetitions and time']);UTASKS.forEach(function(k){if(u.by_task[k]!=null)rows.push([k,(u.reps[k]||0)+' reps · pass '+f0(u.pass[k])+'%'+(u.wall[k]!=null?' · '+f1(u.wall[k])+' s per run':'')])});
+  if(u.secs!=null)rows.push(['One run, every task',f1(u.secs)+' s']);
+  rows.push(['#','Utility readiness']);
+  if(g)rows.push(['Readiness',f1(g.score)+' = '+f0(g.utility)+'% x '+f0(g.ctx_min)+'% (weakest rung to 64k, at '+g.ctx_at+')'],['Ladder depth','to '+Math.round(g.depth/1000)+'k'+(g.v2?' (ladder v2)':'')+(g.provisional?', provisional':'')]);
+  else rows.push(['Readiness','no context ladder rung up to 64k yet']);
+  evidence(r.title+': utility',rows.concat(stackRows(r)),(u.dirs||[]).map(function(d){return runLink(d)}));
 }
 function ncBar(){
   var n=D.nc_runs;
@@ -455,7 +517,7 @@ function renderCompare(){
 function tile(k,r,cellFn,sub){return E('div',{class:'card'},E('div',{class:'k tile',style:'font-size:11px;letter-spacing:.7px;text-transform:uppercase;color:var(--mute);font-weight:600',text:k}),cellFn(r))}
 function renderModel(id){
   var v=$('#v-model');v.textContent='';var r=byId(id);if(!r){location.hash='verdict';return}
-  add(v,[E('h1',{},E('i',{class:'dot',style:'background:'+col(r)+';margin-right:10px'}),r.title),E('p',{class:'lead',style:'white-space:pre-line',text:r.read.text}),ncBar()]);
+  add(v,[E('h1',{},E('i',{class:'dot',style:'background:'+col(r)+';margin-right:10px'}),r.title,' ',E('a',{class:'chip',href:laneOf(r)==='utility'?'#utility':'#verdict',title:'Lane: '+(r.lane_why||''),style:'vertical-align:middle;text-decoration:none',text:laneOf(r)==='utility'?'utility lane':'chat lane'})),E('p',{class:'lead',style:'white-space:pre-line',text:r.read.text}),ncBar()]);
   add(v,E('div',{class:'five'},tile('Speed',r,speedCell),tile('Agents',r,agentsCell),tile('Context',r,ladderCell),tile('Production',r,prodCell),tile('Stack',r,stackCell)));
   var tabs=E('div',{class:'tabs',role:'tablist'});['speed','agents','context','production'].forEach(function(p){tabs.appendChild(E('button',{class:'tab',role:'tab','aria-selected':p===PANE?'true':'false',text:p[0].toUpperCase()+p.slice(1),onclick:function(){PANE=p;renderModel(id)}}))});
   var pane=E('div',{class:'card'});add(v,[tabs,pane]);
@@ -527,6 +589,7 @@ function renderMethod(){
     s('Model','One row per real model and recipe variant. A gateway alias such as chat is resolved per run, never taken at face value, so a model that later sits behind the same alias is not mixed in.'),
     s('Speed','Decode tokens per second of one request at 1k context, from the speed suite (GuideLLM single stream if there is no suite run). The best run is shown; when the latest run is different its number and the reason are shown under it.'),
     s('Evidence ring','The ring around each dot is as long as the evidence behind its score: the share of the full bench that feeds it. Weights favour harder evidence: an A2A cell 1, context ladder rungs 1 (8k, 20k), 2 (40k, 60k), 3 (80k, 100k) and 4 (130k), ladder v2 up to 12 by the depth its sessions reached (full at 40k), agent tasks 2 (medium) or 3 (hard) on each of the small, realistic and eager profiles. Every cell counts by its repetitions out of the standard repetitions (5; agent tasks 3). The full suite is the bench standard: every model is held to all of it. No-data and not runnable cells, runs that never reached the model, non-comparable stacks and agent tasks on an older tool catalogue add nothing. The colour is production reliability.'),
+    s('Lanes','The Verdict has two lanes. Chat: the larger models, judged on agent readiness with the context ladder to 130k and every part of the standard as evidence. Utility: small models only, 16B total parameters or less (17 GB of weights or less when the parameter count is unknown), judged on utility readiness = the weighted utility score (graphify 3, compress 2, memorize 2, dream 3) times the weakest ladder rung up to 64k; rungs above 64k are ignored. Its evidence ring counts speed, the context ladders to 64k, the utility tests and the agent tasks; A2A agent cells and the agent load row are not required. Seconds per run are shown beside the score, never in it. The lanes are one block in standard.py.'),
     s('Agents','Per agent and episode the cell value is pass rate times one minus the loop rate. The agent score is the mean over the cells a model has, best result per cell. A partial run is flagged and a model with fewer cells than the others says so. A missing cell is missing, never zero.'),
     s('Context ladder','Does the model still call the right tool with valid arguments when the history grows from 8k to 130k tokens? It is a single call after a schema lookup, so a clean ladder does not prove a model survives a long multi-step session.'),
     s('Production','Failed (5xx) share of gateway requests and the share of successful calls that ran to 32,000 tokens or more, from the LiteLLM usage database export. Windows that attribute the shared alias to an engine are listed in the evidence. The gateway does not record tool-call failures or loops.'),
@@ -543,6 +606,8 @@ function renderRail(){
 }
 function nav(){
   var h=(location.hash||'#verdict').slice(1),key=h.indexOf('m-')===0?'model':h;
+  if(key==='utility'){key='verdict';if(LANE!=='utility'){LANE='utility';renderVerdict()}h='verdict'}
+  else if(key==='verdict'&&LANE!=='chat'){LANE='chat';renderVerdict()}
   if(['verdict','compare','model','log','method'].indexOf(key)<0){key='verdict';h='verdict'}
   [].forEach.call(document.querySelectorAll('.view'),function(x){x.classList.remove('on')});$('#v-'+key).classList.add('on');
   [].forEach.call(document.querySelectorAll('.rail a'),function(a){a.removeAttribute('aria-current')});
@@ -550,7 +615,7 @@ function nav(){
   if(key==='model')renderModel(h.slice(2));
   closeDrawer();window.scrollTo(0,0);
 }
-function renderAll(){renderRail();renderVerdict();renderCompare();renderLog();renderMethod();nav()}
+function renderAll(){LANE=(location.hash==='#utility')?'utility':'chat';renderRail();renderVerdict();renderCompare();renderLog();renderMethod();nav()}
 window.addEventListener('hashchange',nav);
 renderAll();
 })();
