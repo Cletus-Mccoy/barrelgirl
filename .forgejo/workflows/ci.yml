@@ -13,9 +13,17 @@ jobs:
     runs-on: homelab-ci
     steps:
       - name: Checkout from the forge
+        env:
+          JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git clone -q "http://x-access-token:${{ github.token }}@${FORGE_URL#http://}/${{ github.repository }}.git" /work
+          # The job token never goes into a URL (card 44): git sends it as an Authorization header scoped to this repo,
+          # through GIT_CONFIG_* env, so it is not on a command line or in .git/config.
+          repo_url="${FORGE_URL}/${{ github.repository }}.git"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${repo_url}.extraHeader"
+          GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "${JOB_TOKEN}" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0
+          git clone -q "${repo_url}" /work
           cd /work
           git fetch -q origin "${{ github.ref }}"
           git checkout -q FETCH_HEAD
