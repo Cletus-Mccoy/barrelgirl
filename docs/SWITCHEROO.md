@@ -109,3 +109,27 @@ call, so the rules stay in `bench_calendar.py`. Mode `agent` offers `slots_list`
 mode `planner` adds `slot_book` and `slot_decline`. Run one instance per mode, each with its own token, as the switcheroo user, bound
 to the tailnet address. The gateway gives the agent instance to the agents and the planner instance to the planner only.
 Checked with the official MCP Python client (2.3.0): initialize, tools/list and tools/call.
+
+## Scheduled bench nights: the bench token (card 35)
+
+A window scheduler slot of kind bench can carry a job (entries `RECIPE|LABEL|REAL_MODEL|FLAGS`, the format of the old chain
+lists). The bench executor `bench_night.py` runs it from the bench host and drives this host only through the switcheroo, with its
+own token (`--bench-token-file`, role `bench`). That token reaches the `/api/bench` calls, `/api/status` and the outcome of its
+own bench requests; every swap, revert, calendar and log call answers 403 for it, and the planner and agent tokens cannot use the
+bench calls. Like a swap, a bench request is only spooled; `switcheroo_exec.py` checks it again (`bench_remote.check_request`)
+and does the work as root:
+
+| Call | Root side |
+|---|---|
+| `POST /api/bench/hold {recipe, label, real, slot, minutes}` | refused unless the scheduler says the hold fits in the named booked slot, and no trial, swap or other hold runs; then `bench_remote.py hold` as unit `switcheroo-bench-hold` (waits for an idle engine, then `recipe_swap.py RECIPE --label LABEL --hold`) and a revert timer `switcheroo-bench-hold-revert` that stops it at the slot end |
+| `POST /api/bench/release {label}` | stops the hold (recipe_swap restores production) and any running step |
+| `POST /api/bench/step {step, label, real?, served?}` | `ladder2`, `ladder1` or `stamp` while the hold runs, `export` any time, as unit `switcheroo-bench-STEP` |
+| `POST /api/bench/finish {}` | stops leftover steps and removes the reboot hold file |
+| `GET /api/bench/status` | the hold (`starting`, `idle-wait`, `swapping`, `ready`, `released`, `failed`, `gone`) and step states with their unit states, the engine metrics, whether a trial runs |
+| `GET /api/bench/log?what=hold` | the last lines of the hold or a step log, secret-looking lines dropped |
+| `GET /api/bench/export/LABEL.json`, `.tgz` | the speed, ladder v2 and ladder v1 folders of LABEL; the executor unpacks them into the bench results |
+
+The recipe of a hold is a recipe id of the store on this host (the same files `recipe_swap.py` reads for the old chain), never a
+recipe body from the caller, so the bench token cannot run an image, flag or mount the store does not already have. An owner
+trial is refused while a bench hold runs, and the other way round. Status and log files live in `STATE/bench/` (group of the
+folder, so the API reads them).

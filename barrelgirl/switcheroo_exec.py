@@ -12,12 +12,20 @@ every request file once and exits. switcheroo.py, the network side, has no docke
           switcheroo-RID with --hold (and --no-bench unless bench), output to STATE/logs/RID.log; a transient timer
           switcheroo-RID-revert stops that unit after the minutes, and stopping it restores production (recipe_swap's restore handlers).
   revert  stops the active model-switch unit (only units this switcheroo started; a bench chain hold is never touched).
+Bench requests (card 35, Homelab 1393), spooled by the bench token, checked with bench_remote.check_request:
+  bench-hold     refused unless it names a booked slot of the calendar and ends by its end, and no other swap, trial or bench hold
+                 runs; then bench_remote.py hold runs as the unit switcheroo-bench-hold (it waits for an idle engine itself) with a
+                 revert timer at the slot end, so production comes back even when the bench executor is gone
+  bench-release  stops the hold and any bench step (no-block: the restore runs in the unit)
+  bench-step     ladder2, ladder1 or stamp while the hold runs, export any time: bench_remote.py step as switcheroo-bench-STEP
+  bench-finish   the night is over: stops leftover bench units and removes the reboot hold file
 The outcome of each request is STATE/results/RID.json; STATE/state.json is the active switch, read by the status endpoint."""
 import argparse, glob, json, os, re, subprocess, sys, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bench_calendar as bc  # noqa: E402
 import bench_recipe as br  # noqa: E402
+import bench_remote as bx  # noqa: E402
 import swap_policy as sp  # noqa: E402
 
 RID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}\Z")
@@ -72,10 +80,23 @@ def other_swap_running(runner=run):
     return rc == 0 and any(p.isdigit() and int(p) != os.getpid() for p in out.split())
 
 
+def unit_active(unit, runner=run):
+    rc, out = runner(["systemctl", "is-active", unit])
+    return out.strip() in ("active", "activating", "deactivating", "reloading")
+
+
+def bench_hold_running(runner=run):
+    return unit_active(bx.HOLD_UNIT + ".service", runner)
+
+
+REBOOT_HOLD = "/var/lib/autoupdate/reboot-hold"
+
+
 class Exec:
-    def __init__(self, state_dir, policy, swap_tool, engine, runner=run):
+    def __init__(self, state_dir, policy, swap_tool, engine, runner=run, reboot_hold=REBOOT_HOLD):
         self.state, self.policy, self.swap_tool, self.engine, self.run = state_dir, policy, swap_tool, engine, runner
-        for d in ("spool", "results", "logs", "recipes"):
+        self.reboot_hold = reboot_hold
+        for d in ("spool", "results", "logs", "recipes", "bench"):
             os.makedirs(os.path.join(state_dir, d), exist_ok=True)
 
     def result(self, rid, data):
@@ -106,7 +127,80 @@ class Exec:
             return self.result(rid, {"state": "refused", "errors": ["unreadable request: " + err]})
         return self.handle(rid, req)
 
+    def bench(self, rid, req):
+        """A bench request from the bench executor (card 35). Refusals carry the reason; nothing here waits for the engine."""
+        errs = bx.check_request(req)
+        res = lambda d: self.result(rid, dict(d, action=req.get("action") if isinstance(req, dict) else None))
+        if errs:
+            return res({"state": "refused", "errors": errs})
+        a, me = req["action"], os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench_remote.py"))
+        tools = os.path.dirname(self.swap_tool)
+        common = ["--state-dir", self.state, "--engine", self.engine, "--tools", tools]
+        if a == "bench-hold":
+            cal = bc.open_calendar(self.state, self.policy)
+            start = cal.nowdt()
+            clash = cal.slot_conflict(start, start + bc.timedelta(minutes=req["minutes"]), req["slot"])
+            if clash:
+                return res({"state": "refused", "errors": [clash]})
+            if bench_hold_running(self.run) or active_switch_units(self.run) or other_swap_running(self.run):
+                return res({"state": "refused", "errors": ["another swap, trial or bench hold is running"]})
+            bx.write_status(self.state, "hold", {"label": req["label"], "recipe": req["recipe"], "real": req["real"], "state": "starting",
+                                                 "slot": req["slot"]})
+            for st in bx.STEPS:   # a new hold starts with clean step states
+                bx.write_status(self.state, st, {"label": req["label"], "step": st, "state": "none"})
+            self.run(["systemctl", "reset-failed", bx.HOLD_UNIT + ".service"])
+            rc, out = self.run(["systemd-run", "--unit", bx.HOLD_UNIT, "--collect", "--quiet", "-p", "KillMode=mixed",
+                                "-p", "TimeoutStopSec=900", "-p", "SuccessExitStatus=143",
+                                sys.executable, me, "hold", "--recipe", req["recipe"], "--label", req["label"], "--real", req["real"],
+                                "--swap-tool", self.swap_tool] + common)
+            if rc:
+                bx.write_status(self.state, "hold", {"label": req["label"], "state": "failed", "note": "systemd-run failed"})
+                return res({"state": "failed", "errors": ["systemd-run: " + out.strip()[-400:]]})
+            rc, out = self.run(["systemd-run", "--unit", bx.HOLD_UNIT + "-revert", "--collect", "--quiet",
+                                "--on-active=%dmin" % req["minutes"], "systemctl", "stop", bx.HOLD_UNIT + ".service"])
+            if rc:   # no stop at the slot end means no hold
+                self.run(["systemctl", "stop", "--no-block", bx.HOLD_UNIT + ".service"])
+                return res({"state": "failed", "errors": ["revert timer: " + out.strip()[-400:]]})
+            return res({"state": "started", "unit": bx.HOLD_UNIT, "label": req["label"]})
+        if a == "bench-release":
+            units = [bx.HOLD_UNIT + "-revert.timer"] + [bx.STEP_UNIT % s + ".service" for s in ("ladder2", "ladder1", "stamp")]
+            for u in units:
+                self.run(["systemctl", "stop", "--no-block", u])
+            running = bench_hold_running(self.run)
+            if running:
+                self.run(["systemctl", "stop", "--no-block", bx.HOLD_UNIT + ".service"])
+            return res({"state": "releasing" if running else "nothing to release", "label": req["label"]})
+        if a == "bench-step":
+            unit = bx.STEP_UNIT % req["step"]
+            if unit_active(unit + ".service", self.run):
+                return res({"state": "refused", "errors": ["%s still runs" % unit]})
+            if req["step"] != "export" and not bench_hold_running(self.run):
+                return res({"state": "refused", "errors": ["no bench hold runs; %s needs the held engine" % req["step"]]})
+            args = ["step", req["step"], "--label", req["label"]]
+            for k in ("real", "served"):
+                if req.get(k):
+                    args += ["--" + k, req[k]]
+            bx.write_status(self.state, req["step"], {"label": req["label"], "step": req["step"], "state": "starting"})
+            self.run(["systemctl", "reset-failed", unit + ".service"])
+            rc, out = self.run(["systemd-run", "--unit", unit, "--collect", "--quiet", "-p", "KillMode=mixed", sys.executable, me] + args + common)
+            if rc:
+                bx.write_status(self.state, req["step"], {"label": req["label"], "step": req["step"], "state": "failed", "note": "systemd-run failed"})
+                return res({"state": "failed", "errors": ["systemd-run: " + out.strip()[-400:]]})
+            return res({"state": "started", "unit": unit, "label": req["label"]})
+        # bench-finish
+        for s in ("ladder2", "ladder1", "stamp"):
+            self.run(["systemctl", "stop", "--no-block", bx.STEP_UNIT % s + ".service"])
+        removed = False
+        try:
+            os.remove(self.reboot_hold)
+            removed = True
+        except OSError:
+            pass
+        return res({"state": "finished", "reboot_hold_removed": removed})
+
     def handle(self, rid, req):
+        if isinstance(req, dict) and str(req.get("action", "")).startswith("bench-"):
+            return self.bench(rid, req)
         errs = sp.check_request(req, self.policy)
         if errs:
             return self.result(rid, {"state": "refused", "errors": errs})
@@ -125,7 +219,7 @@ class Exec:
         clash = cal.slot_conflict(start, start + bc.timedelta(minutes=req["minutes"]), req.get("slot"))
         if clash:   # checked again here: the root side trusts nothing the network side decided
             return self.result(rid, {"state": "refused", "errors": [clash]})
-        if active_switch_units(self.run) or other_swap_running(self.run):
+        if active_switch_units(self.run) or other_swap_running(self.run) or bench_hold_running(self.run):
             return self.result(rid, {"state": "refused", "errors": ["another swap or bench hold is running; revert it or wait"]})
         ollama = recipe.get("engine", {}).get("kind") == "ollama"
         # an Ollama model trial runs next to production (card 30): there is no vLLM engine to find busy

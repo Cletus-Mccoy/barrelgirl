@@ -247,7 +247,7 @@ def check_request(req, policy, check_weights=True):
         return []
     p = dict(DEFAULTS, **policy)
     errs = []
-    if "slot" in req and not (isinstance(req["slot"], str) and re.match(r"s[0-9a-f]{8}\Z", req["slot"])):
+    if "slot" in req and not (isinstance(req["slot"], str) and re.match(r"[sw][0-9a-f]{8}\Z", req["slot"])):
         errs.append("slot must be a slot id from the bench calendar")
     v, mins = req.get("version"), req.get("minutes")
     if not isinstance(v, int) or isinstance(v, bool) or v < 1:

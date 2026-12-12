@@ -219,6 +219,38 @@ Models served by Ollama (the utility and embedding tiers on the GPU host) take t
   includes the kind, so an Ollama run is never comparable with the vllm standard stack. The page groups by engine from that field.
 * Agent cells run only where an agent can be routed to the model; the utility tier is not an agent model.
 
+## Scheduled bench nights (card 35)
+
+`bench_night.py` runs the bench job of a booked window scheduler slot on the bench host: the port of the old control-node chain
+(`chain3.sh` with its `n-*` and `h-*` steps). One entry per line, `RECIPE|LABEL|REAL_MODEL|FLAGS`:
+
+| Flag | Effect |
+|---|---|
+| (none) | hold, ladder v2, agent cells, stamp, release, copy, stack copy, rebuild |
+| `noladder` | no ladder v2 |
+| `agentsonly` | no ladder v2 (agent cells only) |
+| `ladder1` | also ladder v1 (to 130k, direct to the real model) |
+| `tasks`, `tasksPn` | the agent tasks on small, realistic and eager (parallel n) |
+| `noagents` | no A2A agent cells |
+| `serial` | the agent cells one agent at a time (slow models time out when three agents share the engine) |
+| `big` | the earlier start cutoff (120B class: about an hour to load plus ladders) |
+
+`production` as recipe runs the entry on the production engine without a swap. Start cutoffs come from the slot end: a `big`
+entry does not start after the end minus 3.5 h, any other swap entry not after the end minus 2 h (04:30 and 06:00 for an 08:00
+end); the job settings `big_cutoff` and `last_start` override them. A hold that failed is released and tried once more after
+10 minutes, then the entry is skipped. When the hold is gone before the agent cells (the hold limit of recipe_swap, a crash),
+the agent cells and the stamp are skipped: they would measure production under the bench label. At the slot end, or on abort,
+the running entry stops, the hold is released and what ran is copied; the switcheroo's own timer also ends the hold at the slot
+end. The executor reports state, step, per-entry results and the last log lines onto the slot. Result folders keep the names
+of the chain: `<time>-<label>-speed`, `<time>-<label>-ladder2`, `<time>-<label>-ladder`, `<time>-<label>-tasks-<profile>`,
+`<time>-agents-a2a-<agent>-<label>`.
+
+Configuration is one JSON file (`--config`): `resource`, `scheduler {url, token_file}`, `switcheroo {url, token_file}`,
+`service_dir`, `results_dir`, `app_dir`, `engine_url`, `engine_key_file`, `gateway_url`, `gateway_key_file`, `served_alias` (the
+name every bench recipe serves, the gateway alias), `state_dir`, and optionally `agents`, `a2a_targets`, `settings_config`,
+`results_url`, `timezone`, `poll_seconds`, `minutes` (per-step time limits). It runs as an unprivileged user that owns the
+results; `--once` polls once and exits, a check of the wiring.
+
 ## The standard stack
 
 A run is comparable when its `stack_hash` equals the `standard_hash`: gateway sampling of the repo (temperature 0.6, top_p 0.95, top_k 20,

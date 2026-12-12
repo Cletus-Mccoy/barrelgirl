@@ -85,7 +85,7 @@ A plain Ollama install needs nothing: `--engine-kind ollama` (or `BENCH_ENGINE_K
 
 ## Layout
 
-- `barrelgirl/`: the package (renderer, suites, exporters, recipe store, switcheroo, host helpers `recipe_swap.py`, `waitrun.sh`, `stamp.py`)
+- `barrelgirl/`: the package (renderer, suites, exporters, recipe store, switcheroo, host helpers `recipe_swap.py`, `waitrun.sh`, `stamp.py`, the bench night executor `bench_night.py` and its engine-host side `bench_remote.py`)
 - `tests/`: unit tests and fixtures
 - `docs/`: protocol, recipe format, the deployment role's notes
 - `assets/`: logo and banner
