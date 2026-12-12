@@ -487,9 +487,22 @@ def write_sqlite(root, runs):
     os.replace(tmp, root / "bench.sqlite")
 
 
+def fill_weights(root, runs):
+    """Size every model before the page build (barrelgirl card 43): weights.py fill(), only for models that lack GB or parameters,
+    with a short timeout and never fatal, so an offline host still renders. BENCH_WEIGHTS_OFFLINE=1 skips it."""
+    if os.environ.get("BENCH_WEIGHTS_OFFLINE") == "1":
+        return
+    try:
+        import weights
+        weights.fill(root, os.environ.get("BENCH_OLLAMA_URL", ""), timeout=10, quiet=True, runs=runs)
+    except Exception as e:   # sizes are a nicety for the build, never a reason to skip it
+        print(f"weights: skipped ({type(e).__name__})")
+
+
 def main():
     root = Path(sys.argv[1])
     runs = load_runs(root)
+    fill_weights(root, runs)
     write_sqlite(root, runs)
     (root / "metrics.txt").write_text(prometheus_text(runs))
     (root / "index.html").write_text(render(runs))

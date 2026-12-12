@@ -47,6 +47,12 @@ keeps hand-added keys unless `--refresh`); else the total parameters from the `w
 name (27B, 35B-A3B counts 35, `qwen3:8b`) or the known list in `bench_atlas.KNOWN_PARAMS`; else the weight GB; with nothing known the
 model stays in the chat lane. A mixture-of-experts model is placed by its total parameters, not its active ones.
 
+**Sizes are filled in automatically** (card 43, owner 2026-12-12): every page build (`history.py`) first runs `weights.fill()`, which adds
+GB and `"params"` to `weights.json` for each model that lacks them, so no model needs a manual entry. Parameters come from the count
+Ollama reports for the model (`BENCH_OLLAMA_URL`), else the model name, else the Hub's safetensors parameter counts summed over the
+dtypes (the Hub's own total under-counts packed 4-bit weights), else `KNOWN_PARAMS`; `"params_src"` records which. Lookups time out
+after 10 s and never stop the build; `BENCH_WEIGHTS_OFFLINE=1` skips them.
+
 **The utility score** is weighted by the standard's utility weights (graphify 3, compress 2, memorize 2, dream 3) over the tasks that
 ran: `sum(weight x task score) / sum(weight of the tasks that ran)`. A task that has not run is missing, never zero; the score says
 `n of N tasks` and is **complete** only when every task of the standard ran with the standard repetitions (3). Per-task scores, pass
