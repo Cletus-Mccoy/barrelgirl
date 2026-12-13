@@ -358,8 +358,12 @@ Models served by Ollama (the utility and embedding tiers on the GPU host) take t
 | `serial` | the agent cells one agent at a time (slow models time out when three agents share the engine) |
 | `big` | the earlier start cutoff (120B class: about an hour to load plus ladders) |
 
-`production` as recipe runs the entry on the production engine without a swap. Start cutoffs come from the slot end: a `big`
-entry does not start after the end minus 3.5 h, any other swap entry not after the end minus 2 h (04:30 and 06:00 for an 08:00
+Every entry is a hold, the production model included (card 46): a production pass names the site's production recipe (for example
+`model-production|LABEL|REAL_MODEL|FLAGS`) and runs as an ordinary hold of it, with the same image, flags and weights as
+production. The engine host's served-name deny list keeps production-only names off the held engine, so a gateway role routed to
+such a name falls back instead of loading the benched engine, and the slot-end revert brings production back with the name. The
+bare word `production`, which used to mean a pass on the live engine without a swap, is refused. Start cutoffs come from the slot
+end: a `big` entry does not start after the end minus 3.5 h, any other entry not after the end minus 2 h (04:30 and 06:00 for an 08:00
 end); the job settings `big_cutoff` and `last_start` override them. A hold that failed is released and tried once more after
 10 minutes, then the entry is skipped. When the hold is gone before the agent cells (the hold limit of recipe_swap, a crash),
 the agent cells and the stamp are skipped: they would measure production under the bench label. At the slot end, or on abort,

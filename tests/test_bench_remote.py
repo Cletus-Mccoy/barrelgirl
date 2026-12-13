@@ -138,6 +138,13 @@ class ExecBench(unittest.TestCase):
     def test_hold_starts_unit_and_slot_end_timer(self):
         run = FakeRunner()
         ex = self.ex(run)
+        # the hold names a recipe of this host's store (card 46: checked before the hold starts)
+        rd = os.path.join(self.tmp.name, "recipes"); os.makedirs(rd)
+        os.environ["BENCH_RECIPES_DIR"] = rd
+        self.addCleanup(os.environ.pop, "BENCH_RECIPES_DIR", None)
+        from test_denylist import production_recipe
+        rec = dict(production_recipe(), id=HOLD["recipe"])
+        json.dump(rec, open(os.path.join(rd, HOLD["recipe"] + ".yml"), "w"))
         import bench_calendar as bc
         orig = bc.open_calendar
         bc.open_calendar = lambda *a: SimpleNamespace(nowdt=orig(self.state, self.pol).nowdt, slot_conflict=lambda *a: None)

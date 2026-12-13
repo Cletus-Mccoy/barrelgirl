@@ -9,9 +9,11 @@ scheduler; when a slot with a job starts it runs the entries in order and report
 vault: the engine host is driven through the switcheroo API with a bench token (bench_remote.py does the root work there), the
 bench host steps (agent tasks, A2A agent cells, stack copy, page rebuild) run here as child processes.
 
-Per entry (the port of chain3.sh, the 2026-12-10 to 12-12 lessons included):
-  recipe production   no swap, no hold: tasks and agent cells against production, then stack copy and rebuild
-  any other recipe    start cutoff: flag big not after big_cutoff (default slot end minus 3.5 h), others not after last_start
+Per entry (the port of chain3.sh, the 2026-12-10 to 12-12 lessons included). Every entry is a hold of a stored recipe (card 46): a
+pass on the production recipe names the production recipe id and runs as an ordinary hold, so the engine host's served-name deny
+list keeps production-only names (and the gateway roles routed to them) off the engine under test; the word production alone is
+refused, it used to mean a pass against the live engine without a hold.
+  every recipe        start cutoff: flag big not after big_cutoff (default slot end minus 3.5 h), others not after last_start
                       (default slot end minus 2 h); hold start through the switcheroo (it waits for an idle engine itself), wait for
                       ready (75 min); on failure release, wait 10 min, one more try, then skip; ladder v2 (unless noladder or
                       agentsonly), ladder v1 (ladder1); if the hold is gone by then (hold limit, crash) the agent cells and the stamp
@@ -29,7 +31,8 @@ import argparse, io, json, os, re, signal, subprocess, sys, tarfile, threading, 
 from collections import deque
 from datetime import datetime, timedelta
 
-RECIPE = re.compile(r"(production|[a-z0-9][a-z0-9._-]{0,80})\Z")
+RECIPE = re.compile(r"[a-z0-9][a-z0-9._-]{0,80}\Z")
+NO_SWAP = "production"   # the old no-swap keyword (card 46): refused with a pointer to the production recipe id
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}\Z")
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:-]{0,160}\Z")
 FLAGS = ("tasks", "noladder", "agentsonly", "ladder1", "noagents", "big", "serial")
@@ -59,7 +62,6 @@ class Entry:
         m = next((FLAG_PAR.match(f) for f in flags if FLAG_PAR.match(f)), None)
         self.parallel = int(m.group(1)) if m else 1
         self.tasks = "tasks" in flags or m is not None
-        self.production = recipe == "production"
 
     def has(self, flag):
         return flag in self.flags
@@ -77,6 +79,10 @@ def parse_entries(lines):
             errs.append("line %d: four fields RECIPE|LABEL|REAL_MODEL|FLAGS" % n)
             continue
         recipe, label, real, flags = parts
+        if recipe == NO_SWAP:
+            errs.append("line %d: production is no longer a pass without a hold (card 46): name the production recipe id, it runs "
+                        "as an ordinary hold" % n)
+            continue
         fl = tuple(f for f in (x.strip() for x in flags.split(",")) if f)
         bad = [f for f in fl if f not in FLAGS and not FLAG_PAR.match(f)]
         if not RECIPE.match(recipe) or not LABEL.match(label) or not MODEL.match(real) or bad or label in seen:
@@ -583,33 +589,32 @@ class Night:
 
     def run_entry(self, e, cur):
         big, other = cutoffs(self.end, (self.job or {}).get("settings"))
-        if not e.production:
-            cut = big if e.has("big") else other
-            if self.now() >= cut:
-                cur.update(state="skipped", note="past the start cutoff %s" % cut.strftime("%H:%M"))
-                self.log("SKIP %s: past the start cutoff %s, no hold started" % (e.label, cut.strftime("%H:%M")))
-                return
-            if not self.hold_up(e, cur):
-                cur["state"] = "failed"
-                return
-            if not e.has("noladder") and not e.has("agentsonly"):
-                self.step("ladder v2")
-                self.remote_step("ladder2", e, self.mins["ladder2"], real=e.real, served=self.cfg["served_alias"])
-            if e.has("ladder1"):
-                self.step("ladder v1")
-                self.remote_step("ladder1", e, self.mins["ladder1"], real=e.real)
-            if not self.hold_alive(e.label):
-                self.log("HOLD GONE before the agent cells: skipping agents and stamp (they would measure production under %s)" % e.label)
-                self.transfer(e, cur)
-                self.local.rebuild()
-                cur.update(state="hold-gone", note="the hold ended before the agent cells; agents and stamp skipped")
-                return
+        cut = big if e.has("big") else other
+        if self.now() >= cut:
+            cur.update(state="skipped", note="past the start cutoff %s" % cut.strftime("%H:%M"))
+            self.log("SKIP %s: past the start cutoff %s, no hold started" % (e.label, cut.strftime("%H:%M")))
+            return
+        if not self.hold_up(e, cur):
+            cur["state"] = "failed"
+            return
+        if not e.has("noladder") and not e.has("agentsonly"):
+            self.step("ladder v2")
+            self.remote_step("ladder2", e, self.mins["ladder2"], real=e.real, served=self.cfg["served_alias"])
+        if e.has("ladder1"):
+            self.step("ladder v1")
+            self.remote_step("ladder1", e, self.mins["ladder1"], real=e.real)
+        if not self.hold_alive(e.label):
+            self.log("HOLD GONE before the agent cells: skipping agents and stamp (they would measure production under %s)" % e.label)
+            self.transfer(e, cur)
+            self.local.rebuild()
+            cur.update(state="hold-gone", note="the hold ended before the agent cells; agents and stamp skipped")
+            return
         if e.tasks:
             procs = self.local.start_tasks(e.label, self.cfg["served_alias"], e.real, e.parallel)
             cur["results"] += [f for p in procs for f in getattr(p, "folders", [])]
             self.run_local(procs, self.mins["tasks"], "agent tasks (parallel %d)" % e.parallel)
             cur["results"] = sorted(set(cur["results"] + [f for p in procs for f in getattr(p, "folders", [])]))
-            if not e.production and not self.hold_alive(e.label):
+            if not self.hold_alive(e.label):
                 self.log("HOLD GONE during the agent tasks: results after the hold end measured production; check the task log times")
                 cur["note"] = "the hold ended during the agent tasks"
         if not e.has("noagents"):
@@ -622,13 +627,12 @@ class Night:
                 procs = self.local.start_a2a(e.label, g)
                 cur["results"] += [p.folder for p in procs if getattr(p, "folder", None)]
                 self.run_local(procs, self.mins["a2a"], "agent cells %s" % " ".join(g))
-        if not e.production:
-            self.step("stamp")
-            self.remote_step("stamp", e, self.mins["stamp"])
-            self.release(e)
-            self.store.d["current"]["hold"] = False
-            self.store.save()
-            self.transfer(e, cur)
+        self.step("stamp")
+        self.remote_step("stamp", e, self.mins["stamp"])
+        self.release(e)
+        self.store.d["current"]["hold"] = False
+        self.store.save()
+        self.transfer(e, cur)
         self.step("stack copy and rebuild")
         self.local.stack_copy(e.label)
         self.local.rebuild()
@@ -644,12 +648,11 @@ class Night:
         """Stop the running entry and restore production (abort or slot end). Never guarded: it must finish."""
         self.log("STOP %s: %s" % (e.label, stop.note))
         self.local.stop_all()
-        if not e.production:
-            try:
-                self.release(e, guarded=False)
-                self.transfer(e, cur, guarded=False)
-            except ApiError as x:
-                self.log("wind down: %s (the switcheroo timer still ends the hold at the slot end)" % x)
+        try:
+            self.release(e, guarded=False)
+            self.transfer(e, cur, guarded=False)
+        except ApiError as x:
+            self.log("wind down: %s (the switcheroo timer still ends the hold at the slot end)" % x)
         self.local.rebuild()
         cur.update(state={"aborted": "aborted", "ended": "stopped at the slot end"}.get(stop.state, "failed"), note=stop.note)
 
@@ -684,7 +687,7 @@ class Night:
                     break
                 cur = {"label": e.label, "state": "running", "started": self.now().isoformat(timespec="seconds"), "note": "", "results": []}
                 done[e.label] = cur
-                self.store.d["current"] = {"slot": slot["id"], "label": e.label, "hold": False, "production": e.production}
+                self.store.d["current"] = {"slot": slot["id"], "label": e.label, "hold": False}
                 self.store.save()
                 self.log("=== %s (%s, %s) flags=%s" % (e.label, e.recipe, e.real, ",".join(e.flags)))
                 self.report(entry=e.label, step="start")
@@ -707,7 +710,7 @@ class Night:
         except Shutdown:
             final, note = "interrupted", "the executor stopped; it releases the hold and goes on when it starts again"
             cur = self.store.d.get("current")
-            if cur and not cur.get("production"):
+            if cur and not cur.get("production"):   # "production" only in a state file written before card 46 (no hold then)
                 try:
                     self.engine.call("POST", "/api/bench/release", {"label": cur["label"]})   # spool only, no wait
                 except ApiError:

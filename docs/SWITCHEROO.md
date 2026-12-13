@@ -25,6 +25,33 @@ container name, the HF cache and the folders local weights may live in. A recipe
 refused, so the switcheroo never downloads a model and never fetches new remote code. `swap_policy.py POLICY RECIPE...` checks recipes
 by hand.
 
+## Served-name deny list (card 46)
+
+`served_name_denylist` in the policy lists served names no swap or hold may serve (default `[]`; an older policy without the key has
+no deny list). A site fills it with the names its production engine reserves for roles that must never reach a model under test:
+during a swap or hold the name is absent, the engine answers 404 for it and the gateway falls back. The deployment renders it from
+the engines declared on the host; nothing else should declare it.
+
+The rule is remove and log, refuse only when nothing is left:
+
+- a denied name among a recipe's extra served names is removed from that recipe before the engine starts, and the removal is
+  logged (the executor's journal, `served_names_removed` in the request result and `state.json`, the `recipe_swap.py` log and
+  `live.served_names_removed` in the run manifest);
+- a recipe whose primary served name (its model name, the archive identity of the run) is denied, or whose args name a denied name,
+  is refused before anything starts.
+
+Why remove rather than refuse: the production recipe itself must run in a hold (a production bench pass) with exactly the image,
+flags and weights of production; refusing would force a second stored copy of it that drifts. Removing a name can only make the
+gateway fall back, never route traffic to the model under test.
+
+It holds in three places, so no hold serves a denied name whoever starts it: the executor strips swap requests and checks the stored
+recipe of a bench hold before the hold starts; `recipe_swap.py`, the one tool that starts an engine (switcheroo swaps, bench holds,
+the old SSH chains), reads the policy file itself (`--policy`, else `SWITCHEROO_POLICY`, else `/etc/switcheroo/policy.json`; no file
+means no list, an unreadable file refuses every swap) and strips again; and once the engine is up `recipe_swap.py` tears it down,
+restoring production, if `/v1/models` still lists a denied name. A compose-serve recipe rebuilds the `--served-model-name` line from
+the recipe, so the production alias of the running serve.sh is gone during the hold and back after the restore. The fixed Ollama
+trial name may not be on the list.
+
 ## Engine kinds (card 30)
 
 `kinds` in the policy lists the engine kinds a recipe may use (default `["vllm"]`). With `ollama` (and the launch
@@ -129,7 +156,8 @@ and does the work as root:
 | `GET /api/bench/log?what=hold` | the last lines of the hold or a step log, secret-looking lines dropped |
 | `GET /api/bench/export/LABEL.json`, `.tgz` | the speed, ladder v2 and ladder v1 folders of LABEL; the executor unpacks them into the bench results |
 
-The recipe of a hold is a recipe id of the store on this host (the same files `recipe_swap.py` reads for the old chain), never a
+A production pass is an ordinary hold too (card 46): it names the production recipe id (never the bare word `production`, which
+is refused because no such recipe exists), and the deny list keeps production-only names off it. The recipe of a hold is a recipe id of the store on this host (the same files `recipe_swap.py` reads for the old chain), never a
 recipe body from the caller, so the bench token cannot run an image, flag or mount the store does not already have. An owner
 trial is refused while a bench hold runs, and the other way round. Status and log files live in `STATE/bench/` (group of the
 folder, so the API reads them).

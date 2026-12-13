@@ -148,6 +148,83 @@ def validate(r):
     return errs
 
 
+# ---- served-name deny list (card 46) ------------------------------------------------------------------------------------
+# A site may reserve served names for its production engine (the switcheroo policy key served_name_denylist, filled by the
+# deployment from the engines' production aliases). A gateway routes production-only roles to such a name, so a swap or hold
+# must never serve it: then vLLM answers 404 for it and the gateway falls back. The rule lives here because recipe_swap.py (the
+# one tool that starts an engine, for the switcheroo, the bench holds and the old chains) and the switcheroo executor both use it.
+DENYLIST_KEY = "served_name_denylist"
+DEFAULT_POLICY = "/etc/switcheroo/policy.json"
+
+
+def policy_denylist(path=None):
+    """The served-name deny list of the site policy at PATH (default SWITCHEROO_POLICY, else /etc/switcheroo/policy.json).
+    No policy file means no deny list (a host without a switcheroo); a policy file that cannot be read or has a malformed deny
+    list raises ValueError, so a caller fails closed instead of starting an engine with the reserved names."""
+    path = path or os.environ.get("SWITCHEROO_POLICY") or DEFAULT_POLICY
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path) as f:
+            pol = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise ValueError("site policy %s is unreadable (%s): refusing to start an engine without its deny list" % (path, exc))
+    if not isinstance(pol, dict):
+        raise ValueError("site policy %s is not a mapping" % path)
+    return check_denylist(pol.get(DENYLIST_KEY, []))
+
+
+def check_denylist(value):
+    """VALUE as a list of served names, or ValueError. An older policy without the key is the empty list."""
+    if not isinstance(value, list) or not all(isinstance(x, str) and x.strip() == x and x for x in value):
+        raise ValueError("%s must be a list of served names (non-empty strings without spaces around them)" % DENYLIST_KEY)
+    return list(value)
+
+
+def _arg_words(arg):
+    """The words of one serve arg that could be a served name: the value after = split on commas and spaces."""
+    _, _, value = str(arg).partition("=")
+    return set(value.replace(",", " ").split()) | {str(arg)}
+
+
+def strip_denied(recipe, denied):
+    """Apply the served-name deny list DENIED to RECIPE -> (recipe, removed, errors).
+
+    Denied names are removed from serve.served_names of a copy (the caller logs REMOVED); the engine still starts with the same
+    image, flags and weights, only without the reserved names. Refused (errors) when nothing can be served without a denied name:
+    the primary served name is denied (it is the model name and the archive identity of the run, so it cannot be dropped), or a
+    serve arg names a denied name (a name smuggled past served_names). An Ollama trial runs under one fixed trial name, which the
+    caller checks; its served names are removed the same way."""
+    denied = set(denied or [])
+    if not denied:
+        return recipe, [], []
+    names = list((recipe.get("serve") or {}).get("served_names") or [])
+    errs = []
+    if names and names[0] in denied:
+        errs.append("the primary served name %r is on the site's served-name deny list (a production-only name); a recipe "
+                    "whose model name is reserved cannot run in a swap or hold" % names[0])
+    kept = [n for n in names if n not in denied]
+    removed = [n for n in names if n in denied]
+    if names and not kept:
+        errs.append("every served name of the recipe is on the site's served-name deny list")
+    for a in (recipe.get("serve") or {}).get("args") or []:
+        hit = sorted(_arg_words(a) & denied)
+        if hit:
+            errs.append("serve arg %s names the denied served name %s" % (str(a).split("=", 1)[0], ", ".join(hit)))
+    if errs:
+        return recipe, removed, errs
+    if not removed:
+        return recipe, [], []
+    out = json.loads(json.dumps(recipe))
+    out["serve"]["served_names"] = kept
+    return out, removed, []
+
+
+def denied_live(names, denied):
+    """The names of a live engine (its /v1/models ids) that are on the deny list; a swap that shows any is torn down."""
+    return sorted(set(names or []) & set(denied or []))
+
+
 def docker_run(r):
     s, e = r["serve"], r["engine"]
     tf = e.get("kind") == "tensorfold"

@@ -12,6 +12,11 @@ Runs on the engine host as root. Nothing happens unless the engine is idle (no r
 An Ollama recipe (engine.kind ollama, launch ollama-model, card 30) is a model trial inside the running production Ollama: the trial
 name (--trial-name, default bench-trial) is created from a model already on the host with the recipe's serve.parameters, warmed,
 benched with the ollama engine kind and deleted on restore. Production keeps running; nothing is pulled and no container changes.
+Served-name deny list (card 46): the names in served_name_denylist of the switcheroo site policy (--policy, else SWITCHEROO_POLICY,
+else /etc/switcheroo/policy.json; no file = no list) are removed from the recipe before the engine starts and the removal is logged
+and stamped (live.served_names_removed); a recipe that cannot run without one is refused, an unreadable policy refuses everything,
+and an engine that still lists a denied name once it is up is torn down (production restored). Every caller goes through here:
+the switcheroo swaps and bench holds and the old chains alike.
 Results go to RESULTS/LABEL/ (default ~/bench-results). Paths: flags, else BENCH_RECIPES_DIR, BENCH_VLLM_SERVICE_DIR and
 BENCH_RESULTS_DIR, else discovery (bench_recipe.py). --dry-run prints the plan and writes the files it would use, touching nothing."""
 import argparse, glob, json, os, shlex, subprocess, sys, time, urllib.request
@@ -32,6 +37,8 @@ ap.add_argument("--rows", default="1k,16k,80k,120k,c8-1k,c8-16k,agents4-64k")
 ap.add_argument("--startup-timeout", type=int, default=1800)
 ap.add_argument("--ollama-url", default=br.engine_url("ollama"), help="the production Ollama an Ollama recipe runs in")
 ap.add_argument("--trial-name", default="bench-trial", help="the name an Ollama trial is created under")
+ap.add_argument("--policy", default=None, help="the switcheroo site policy whose served_name_denylist applies "
+                "(default SWITCHEROO_POLICY, else /etc/switcheroo/policy.json; a missing file means no deny list)")
 a = ap.parse_args()
 
 BASE = "http://127.0.0.1:8000"
@@ -73,6 +80,19 @@ if errs:
     sys.exit("recipe invalid: " + "; ".join(errs))
 if recipe["id"] != a.recipe_id:
     sys.exit("recipe id %r in %s does not match RECIPE_ID %r" % (recipe["id"], path, a.recipe_id))
+# the served-name deny list (card 46): before anything is touched, also in a dry run
+try:
+    DENIED = br.policy_denylist(a.policy)
+except ValueError as exc:
+    sys.exit("refused: %s" % exc)
+recipe, REMOVED, errs = br.strip_denied(recipe, DENIED)
+if errs:
+    sys.exit("refused by the served-name deny list: " + "; ".join(errs))
+if REMOVED:
+    print("served-name deny list: %s will not be served by %s (production-only names; the gateway falls back while this runs)"
+          % (", ".join(REMOVED), recipe["id"]), flush=True)
+if recipe["engine"]["kind"] == "ollama" and a.trial_name in DENIED:
+    sys.exit("refused: the Ollama trial name %s is on the served-name deny list" % a.trial_name)
 # where the recipe came from, for the manifest: a store export carries its store version; a file of the deployed copy keeps the git lookup
 source = {"store": "bench.sqlite", "version": a.recipe_version, "file": os.path.abspath(path), "source": "recipe store export"} if a.recipe_file else None
 out = os.path.join(a.results, a.label)
@@ -137,7 +157,8 @@ def ollama_trial():
     details = call("/api/show", {"model": trial}).get("details", {})
     live = {"engine": "ollama", "engine_idle": True, "ollama_version": call("/api/version", method="GET").get("version"),
             "served_names": [model], "trial_name": trial, "parameters": params,
-            "details": {k: details.get(k) for k in ("family", "parameter_size", "quantization_level", "format")}}
+            "details": {k: details.get(k) for k in ("family", "parameter_size", "quantization_level", "format")},
+            "served_names_removed": REMOVED}
     bench = {}
     if not a.no_bench:
         vb = os.path.join(out, "vbench2-%s.json" % a.label)
@@ -171,6 +192,8 @@ serve_sh = os.path.join(compose_dir, "serve.sh")
 if a.dry_run:
     os.makedirs(out, exist_ok=True)
     print("recipe %s (%s), launch=%s, primary name %s" % (recipe["id"], recipe["provenance"]["state"], launch, primary))
+    print("served names: %s%s" % (" ".join(recipe["serve"]["served_names"]),
+                                  " (removed by the deny list: %s)" % " ".join(REMOVED) if REMOVED else ""))
     if launch == "compose-serve":
         text = br.render_serve_sh(recipe, open(serve_sh).read() if os.path.exists(serve_sh) else '#!/usr/bin/env bash\nset -euo pipefail\nexec vllm serve "x"\n')
         open(os.path.join(out, "serve.sh.rendered"), "w").write(text); print(text)
@@ -224,11 +247,14 @@ if not healthy():
     print(sh("docker logs --tail 40 %s 2>&1 | grep -v -i key" % shlex.quote(cname)))
     sys.exit("FAILED to come up")
 print("up after %ds" % (time.time() - t0), flush=True)
+LIVE_NAMES = [m["id"] for m in json.loads(get("/v1/models"))["data"]]
+if br.denied_live(LIVE_NAMES, DENIED):   # the last line of defence: whatever the launch did, a denied name never stays served
+    sys.exit("FAILED: the engine serves the denied name(s) %s; restoring production" % ", ".join(br.denied_live(LIVE_NAMES, DENIED)))
 
 live = {"engine_idle": idle_before, "container": cname, "image_id": sh("docker inspect %s --format '{{.Image}}'" % shlex.quote(cname)),
         "image_digest": (sh("docker image inspect %s --format '{{index .RepoDigests 0}}'" % shlex.quote(recipe["engine"]["image"])) or "").split("@")[-1] or None,
         "vllm_version": sh("docker exec %s python3 -c 'import vllm;print(vllm.__version__)'" % shlex.quote(cname)),
-        "served_names": [m["id"] for m in json.loads(get("/v1/models"))["data"]],
+        "served_names": LIVE_NAMES, "served_names_removed": REMOVED,
         "gpu": sh("nvidia-smi --query-gpu=name,driver_version --format=csv,noheader"), "kernel": sh("uname -r"),
         "mem_total_gb": sh("free -g | awk '/Mem:/{print $2}'"), "container_args": sh("docker inspect %s --format '{{json .Args}}'" % shlex.quote(cname))}
 bench = {}

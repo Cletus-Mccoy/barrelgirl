@@ -18,6 +18,9 @@ docker or a shell has to be on a list the site wrote, or made of characters that
   weights        hf: already in policy hf_cache (the switcheroo never downloads a model, so it never fetches new remote code);
                  local: weights_path_on_host under one of policy local_weights_roots and present
   launch         in policy launches; compose-serve renders the args into a shell script, so there JSON values are refused as well
+  served names   policy served_name_denylist (card 46) lists names reserved for the production engine (default none). The executor
+                 removes them from a recipe before it starts the engine and logs that; a recipe whose primary name is denied, or
+                 whose args name a denied name, is refused. recipe_swap.py applies the same rule again (it reads this file).
   kind           in policy kinds (default vllm only). An Ollama recipe (kind ollama, launch ollama-model, card 30) never touches
                  docker: the model must already be in the production Ollama at policy ollama_url (the switcheroo never pulls),
                  its name is an Ollama name, serve.parameters only use policy ollama_params with numbers or safe words, and the
@@ -61,6 +64,7 @@ DEFAULTS = {
     "ollama_url": "http://127.0.0.1:11434",   # the production Ollama; an Ollama trial lives inside it
     "ollama_trial_name": "bench-trial",       # the one name a trial is created under (a static gateway alias can route to it)
     "ollama_params": ["num_ctx", "temperature", "top_p", "top_k", "min_p", "repeat_penalty", "num_predict", "seed"],
+    "served_name_denylist": [],       # served names no swap or hold may serve (card 46): the production engine's aliases
     "calendar": {},                   # bench calendar rules (bench_calendar.DEFAULTS: window, min_minutes, max_nights_per_owner_week)
 }
 DENY_ENV = {"VLLM_API_KEY", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONSTARTUP", "PATH"}
@@ -76,7 +80,26 @@ def load(path):
         raise ValueError("unknown policy keys: %s" % ", ".join(sorted(unknown)))
     import bench_calendar
     bench_calendar.rules(p)   # an unknown calendar key stops the service like an unknown policy key
-    return dict(DEFAULTS, **p)
+    out = dict(DEFAULTS, **p)
+    check_policy_denylist(out)
+    return out
+
+
+def check_policy_denylist(p):
+    """The deny list must be a list of served names, and the fixed Ollama trial name may not be one of them (an Ollama trial
+    always serves that name). ValueError otherwise, which stops the service like an unknown key."""
+    denied = br.check_denylist(p.get("served_name_denylist", []))
+    bad = [n for n in denied if not (NAME.match(n) or OLLAMA_NAME.match(n))]
+    if bad:
+        raise ValueError("served_name_denylist has names with unsafe characters: %s" % ", ".join(bad))
+    if p.get("ollama_trial_name", DEFAULTS["ollama_trial_name"]) in denied:
+        raise ValueError("ollama_trial_name is on served_name_denylist")
+    return denied
+
+
+def apply_denylist(recipe, policy):
+    """(recipe without the denied served names, removed names, errors) under POLICY; see bench_recipe.strip_denied."""
+    return br.strip_denied(recipe, dict(DEFAULTS, **policy).get("served_name_denylist") or [])
 
 
 def image_allowed(image, allowed):
@@ -162,6 +185,7 @@ def check(recipe, policy, check_weights=True):
         return errs
     p = dict(DEFAULTS, **policy)
     e, s, m = recipe["engine"], recipe["serve"], recipe["model"]
+    errs += br.strip_denied(recipe, p["served_name_denylist"])[2]   # removable names are fine; the executor strips and logs them
     if p["host"] and recipe["host"] != p["host"]:
         errs.append("recipe host %r is not this host (%s)" % (recipe["host"], p["host"]))
     if e.get("kind") not in p["kinds"]:

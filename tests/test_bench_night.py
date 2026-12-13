@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the bench executor (card 35, Homelab 1393): the port of the chain runner with fakes for the window scheduler, the
 switcheroo bench calls and the bench host steps. Cutoffs, hold retry, hold gone mid-run, slot end and abort restore production,
-serial agents, production entries, stop control, preflight, restart recovery, and the safe import of engine-host folders."""
+serial agents, production passes as ordinary holds (card 46), stop control, preflight, restart recovery, and the safe import of engine-host folders."""
 import io, json, os, sys, tarfile, tempfile, unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -185,11 +185,16 @@ class Base(unittest.TestCase):
 
 class Parsing(unittest.TestCase):
     def test_entries(self):
-        es, errs = bn.parse_entries(["# c", "", "r-gw|lab-1|org/M|tasks,noladder,noagents", "production|lab-2|org/P|tasksP4,serial",
+        es, errs = bn.parse_entries(["# c", "", "r-gw|lab-1|org/M|tasks,noladder,noagents", "p-production|lab-2|org/P|tasksP4,serial",
                                      "r|lab-3|org/X"])
         self.assertEqual(errs, [])
-        self.assertEqual([(e.label, e.tasks, e.parallel, e.production) for e in es],
-                         [("lab-1", True, 1, False), ("lab-2", True, 4, True), ("lab-3", False, 1, False)])
+        self.assertEqual([(e.label, e.tasks, e.parallel) for e in es], [("lab-1", True, 1), ("lab-2", True, 4), ("lab-3", False, 1)])
+
+    def test_the_no_swap_keyword_is_refused(self):
+        # card 46: production used to mean a pass against the live engine without a hold; it now names the production recipe
+        es, errs = bn.parse_entries(["production|lab-2|org/P|tasks", "r|lab-3|org/X|"])
+        self.assertEqual([e.label for e in es], ["lab-3"])
+        self.assertTrue(errs and "production recipe id" in errs[0], errs)
         for bad in (["r|l|m|fast"], ["R X|l|m|"], ["r|l|m|", "r|l|m|"], ["r|l"]):
             self.assertTrue(bn.parse_entries(bad)[1], bad)
 
@@ -226,12 +231,16 @@ class Entries(Base):
         self.assertEqual(self.eng.names(), ["hold", "ladder1", "stamp", "release", "export", "fetch", "finish"])
         self.assertEqual(self.local.names(), ["import", "stack", "rebuild"])
 
-    def test_production_entry_runs_without_a_swap(self):
-        n = self.night(["production|prod-1|org/P|tasksP4,noagents"])
+    def test_production_pass_is_an_ordinary_hold(self):
+        # card 46: the production recipe goes through the same hold as any recipe, so the engine host's served-name deny list
+        # keeps the production-only alias off it and the revert timer brings production back with the alias
+        n = self.night(["p-production|prod-1|org/P|tasksP4,noagents"])
         self.assertEqual(n.run(self.slot, self.job), "done")
-        self.assertEqual(self.eng.names(), ["finish"])
+        self.assertEqual(self.eng.names(), ["hold", "ladder2", "stamp", "release", "export", "fetch", "finish"])
+        self.assertEqual(self.eng.calls[0][1], "prod-1")
         self.assertEqual(self.local.calls[0][4], 4)
-        self.assertEqual(self.local.names(), ["tasks", "stack", "rebuild"])
+        self.assertEqual(self.local.names(), ["tasks", "import", "stack", "rebuild"])
+        self.assertNotIn("production", self.store.d["slots"][self.slot["id"]]["done"]["prod-1"])
 
     def test_serial_agents_one_at_a_time(self):
         n = self.night(["r-gw|lab-1|org/M|noladder,serial"], local=FakeLocal(self.clock, agent_min=20))
@@ -262,11 +271,11 @@ class LateCutoff(Base):
     start_hm = (6, 15)
 
     def test_nothing_starts_after_the_last_start(self):
-        n = self.night(["r-gw|lab-1|org/M|noladder", "production|prod-1|org/P|tasks,noagents"])
+        n = self.night(["r-gw|lab-1|org/M|noladder", "p-production|prod-1|org/P|tasks,noagents"])
         n.run(self.slot, self.job)
         self.assertEqual(self.row("lab-1")["state"], "skipped")
         self.assertNotIn("hold", self.eng.names())
-        self.assertEqual(self.row("prod-1")["state"], "done")   # production needs no hold, so no cutoff
+        self.assertEqual(self.row("prod-1")["state"], "skipped")   # a production pass is a hold too (card 46): same cutoff
 
 
 class Holds(Base):
@@ -311,7 +320,7 @@ class Holds(Base):
 
 class ApiFailure(Base):
     def test_api_error_mid_entry_fails_it_and_goes_on(self):
-        n = self.night(["r-gw|lab-1|org/M|", "production|prod-2|org/P|noagents"])
+        n = self.night(["r-gw|lab-1|org/M|", "p-production|prod-2|org/P|noladder,noagents"])
         orig = self.eng.step
 
         def boom(name, label, *a):
@@ -374,7 +383,7 @@ class Controls(Base):
 
         def add(name, label, *a):
             if name == "stamp" and label == "lab-1":
-                self.job["entries"] = self.job["entries"] + ["production|prod-2|org/P|noagents"]
+                self.job["entries"] = self.job["entries"] + ["p-production|prod-2|org/P|noladder,noagents"]
             return orig(name, label, *a)
         self.eng.step = add
         n.run(self.slot, self.job)
