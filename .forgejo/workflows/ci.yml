@@ -27,7 +27,18 @@ jobs:
           cd /work
           git fetch -q origin "${{ github.ref }}"
           git checkout -q FETCH_HEAD
+      # A push whose tree a green pull_request run already tested (a fast-forward merge, or a squash of an up-to-date
+      # branch) skips the tests and still ends green; the log names the pull request run. Any doubt or error runs them
+      # (card 1449, scripts/ci/tested-tree.py). The image job below always runs: it publishes from main.
+      - name: Tree already tested by its pull request?
+        id: tested
+        continue-on-error: true
+        env:
+          JOB_TOKEN: ${{ github.token }}
+          REQUIRED_CHECK: 'ci / tests (pull_request)'
+        run: python3 /work/scripts/ci/tested-tree.py
       - name: tests
+        if: ${{ steps.tested.outputs.tested != 'true' }}
         run: |
           set -euo pipefail
           cd /work
