@@ -8,7 +8,9 @@ unreachable engine or an unreadable file is recorded as such and never fails the
 Secrets are dropped by key name; nothing here is read from a command line.
 
 Also importable: engine_snapshot() gives the engine's own view (cache config, prefix cache
-and speculative decoding counters) for before/after comparisons.
+and speculative decoding counters) for before/after comparisons, plus model_map: the full model
+name and engine each served id declares in /v1/models (a router such as llama-swap serves short
+ids; the page resolves them through this map).
 """
 import json
 import re
@@ -70,6 +72,37 @@ def scrub(obj):
     return obj
 
 
+def declared(entry):
+    """{model, engine} a /v1/models entry declares about itself, or {}.
+
+    One rule for every server: meta.model and meta.engine. llama-swap nests all of a model's configured metadata under
+    meta.llamaswap (it cannot write top-level meta keys), so the same two keys are read there when meta has none."""
+    meta = entry.get("meta") if isinstance(entry, dict) else None
+    if not isinstance(meta, dict):
+        return {}
+    nested = meta.get("llamaswap") if isinstance(meta.get("llamaswap"), dict) else {}
+    out = {}
+    for k in ("model", "engine"):
+        v = meta.get(k) or nested.get(k)
+        if isinstance(v, str) and v.strip():
+            out[k] = v.strip()
+    return out
+
+
+def served_map(text):
+    """served id -> {model, engine} for every /v1/models entry that declares either; {} when none do (a plain engine)."""
+    try:
+        data = json.loads(text or "").get("data") or []
+    except (ValueError, AttributeError):
+        return {}
+    out = {}
+    for entry in data if isinstance(data, list) else []:
+        d = declared(entry)
+        if d and isinstance(entry.get("id"), str):
+            out[entry["id"]] = d
+    return dict(sorted(out.items()))
+
+
 def engine_snapshot(url, key=""):
     """The engine's own view: version, uptime, *_config_info labels, counters and derived rates."""
     if not url:
@@ -82,8 +115,11 @@ def engine_snapshot(url, key=""):
             out["version"] = json.loads(version).get("version", "")
         except ValueError:
             pass
-    models = http_get(base + "/v1/models", key) if key else None
-    if models:
+    models = http_get(base + "/v1/models", key)
+    model_map = served_map(models)
+    if model_map:
+        out["model_map"] = model_map
+    if models and key:
         try:
             first = json.loads(models).get("data", [{}])[0]
             out["max_model_len"] = first.get("max_model_len")

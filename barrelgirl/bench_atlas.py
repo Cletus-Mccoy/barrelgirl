@@ -534,11 +534,12 @@ def stack_record(e, std):
     sub = lad.sub_model(e["model"], e["variant"], e["tags"])
     runs += [v["run"] for v in sub.vbench] + [p["run"] for p in sub.points]
     runs = [r for r in runs if lad.stack_of(r)]
+    declared = getattr(e["model"], "engine", "")   # the engine a router declared for the model's served id (bench_ui.resolve)
     if not runs:
-        return {"known": False, "comparable": True, "hash": None, "summary": "", "kind": "vllm"}
+        return {"known": False, "comparable": True, "hash": None, "summary": "", "kind": declared or "vllm"}
     newest = max(runs, key=lambda r: r["epoch"])
     hs = lad.stack_hash(newest)
-    kind = ((lad.stack_of(newest) or {}).get("engine") or {}).get("kind") or "vllm"
+    kind = ((lad.stack_of(newest) or {}).get("engine") or {}).get("kind") or declared or "vllm"
     return {"known": True, "comparable": ok_stack(hs, std), "hash": hs, "summary": lad.stack_summary(lad.stack_of(newest)), "dir": newest["dir"],
             "kind": kind}
 
@@ -867,9 +868,18 @@ def short_names(recs):
             for r in same:
                 r["short"] = short_name(r["title"], keep_quant=True)
     for r in recs:   # another engine is named on the label: an Ollama build or a hosted reference is not the vLLM one (card 14, 18)
-        tag = {"ollama": "Ollama", "api": "API"}.get(r.get("kind", "vllm"))
+        tag = engine_label(r.get("kind", "vllm"))
         if tag:
             r["short"] += " · " + tag
+
+
+ENGINE_LABELS = {"ollama": "Ollama", "api": "API", "tensorfold": "TensorFold"}
+
+
+def engine_label(kind):
+    """The engine named on a short label: '' for vLLM (the default), a known kind's name, any other kind as it is."""
+    kind = str(kind or "vllm")
+    return "" if kind == "vllm" else ENGINE_LABELS.get(kind, kind)
 
 
 def build_mode(ents, std, include_nc, rel):

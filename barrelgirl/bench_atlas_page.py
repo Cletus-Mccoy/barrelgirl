@@ -146,7 +146,7 @@ var KON=(function(){try{return JSON.parse(localStorage.getItem('bg-kinds'))||{}}
 function kindOn(k){return KON[k||'vllm']!==false}
 function M(){var m=D.modes[NC?'all':'std'];return Object.assign({},m,{ents:m.ents.filter(function(r){return kindOn(r.kind)})})}
 function kindPills(){
-  var present=KINDS.filter(function(k){return D.modes[NC?'all':'std'].ents.some(function(r){return (r.kind||'vllm')===k[0]})});
+  var present=allKinds().filter(function(k){return D.modes[NC?'all':'std'].ents.some(function(r){return (r.kind||'vllm')===k[0]})});
   if(present.length<2)return null;
   return E('span',{style:'display:inline-flex;gap:6px'},present.map(function(k){return E('button',{class:'pill','aria-pressed':kindOn(k[0])?'true':'false',title:'Show or hide the '+k[1]+' models in every chart, table and list',
     onclick:function(){KON[k[0]]=!kindOn(k[0]);try{localStorage.setItem('bg-kinds',JSON.stringify(KON))}catch(e){}SEL=null;renderAll()}},k[1])}))}
@@ -163,8 +163,11 @@ function byId(id){var a=M().ents.filter(function(r){return r.id===id});return a[
 function col(r){return 'var(--c'+r.color+')'}
 function nm(r){return r.short||r.title}
 // engine groups (card 14): the local vLLM models, the local Ollama builds and the hosted references each get their own section
-var KINDS=[['vllm','Local · vLLM'],['ollama','Local · Ollama'],['api','Hosted reference (API)']];
-function kindOrder(r){for(var i=0;i<KINDS.length;i++)if(KINDS[i][0]===(r.kind||'vllm'))return i;return 0}
+var KINDS=[['vllm','Local · vLLM'],['tensorfold','Local · TensorFold'],['ollama','Local · Ollama'],['api','Hosted reference (API)']];
+// an engine kind the page does not know is its own group under its own name, after the known ones (never shown as vLLM)
+function allKinds(){var ks=KINDS.slice();((D.modes.all||D.modes.std||{}).ents||[]).forEach(function(r){var k=r.kind||'vllm';if(!ks.some(function(x){return x[0]===k}))ks.push([k,'Local · '+k])});return ks}
+function kindOrder(r){var ks=allKinds();for(var i=0;i<ks.length;i++)if(ks[i][0]===(r.kind||'vllm'))return i;return 0}
+function kindLabel(r){return allKinds()[kindOrder(r)][1]}
 function grouped(list){return list.length>1&&list.some(function(r){return (r.kind||'vllm')!==(list[0].kind||'vllm')})}   // short display name (bench_atlas.short_name); the full title stays in tooltips and on the model page
 function gapCell(what,r){return E('button',{class:'cell gap gapbg',title:'Not run yet: '+what,onclick:function(){evidence((r?r.title+': ':'')+'not run yet',[['Status','No result for '+what],['Next step','Scheduled in the next bench pass']])}},E('span',{class:'v',text:'not run'}),E('span',{class:'s',text:what}))}
 __PURE__
@@ -433,7 +436,7 @@ function renderVerdict(){
 function chatTable(v,ents){
   var score=function(r){return r.ready?r.ready.score:(r.agents?r.agents.best:-1)};
   var rows=ents.slice().sort(function(a,b){return kindOrder(a)-kindOrder(b)||score(b)-score(a)});
-  var tb=E('tbody'),gk=null,grp=grouped(rows);rows.forEach(function(r){if(grp&&(r.kind||'vllm')!==gk){gk=r.kind||'vllm';tb.appendChild(E('tr',{class:'grp'},E('td',{colspan:'6',text:KINDS[kindOrder(r)][1]})))}tb.appendChild(E('tr',{},nameTd(r),E('td',{},speedCell(r)),E('td',{},agentsCell(r)),E('td',{},ladderCell(r)),E('td',{},prodCell(r)),E('td',{},stackCell(r))))});
+  var tb=E('tbody'),gk=null,grp=grouped(rows);rows.forEach(function(r){if(grp&&(r.kind||'vllm')!==gk){gk=r.kind||'vllm';tb.appendChild(E('tr',{class:'grp'},E('td',{colspan:'6',text:kindLabel(r)})))}tb.appendChild(E('tr',{},nameTd(r),E('td',{},speedCell(r)),E('td',{},agentsCell(r)),E('td',{},ladderCell(r)),E('td',{},prodCell(r)),E('td',{},stackCell(r))))});
   add(v,E('div',{class:'card',style:'margin-top:18px'},E('h2',{class:'cardtitle',text:'The five numbers per model'}),E('table',{},E('thead',{},E('tr',{},E('th',{style:'text-align:left',text:'Model'}),E('th',{title:'Decode tok/s of one request',text:'Speed'}),E('th',{title:'Mean over agents and episodes of pass rate, loops counted against',text:'Agents'}),E('th',{title:'Right tool call with valid arguments over growing context',text:'Context ladder'}),E('th',{title:'Failed share of production requests, runaway generations',text:'Production'}),E('th',{text:'Stack'}))),tb)));
 }
 function nameTd(r){return E('td',{class:'name'},E('i',{class:'dot',style:'background:'+col(r)+';margin-right:8px'}),E('a',{href:'#m-'+r.id,style:'color:inherit;text-decoration:none',title:r.title+' · lane: '+(r.lane_why||'chat'),text:nm(r)}))}
@@ -455,7 +458,7 @@ function utilityTable(v,ents){
   var rows=ents.slice().sort(function(a,b){return kindOrder(a)-kindOrder(b)||score(b)-score(a)}),cols=6+UTASKS.length;
   var tb=E('tbody'),gk=null,grp=grouped(rows);
   rows.forEach(function(r){
-    if(grp&&(r.kind||'vllm')!==gk){gk=r.kind||'vllm';tb.appendChild(E('tr',{class:'grp'},E('td',{colspan:String(cols),text:KINDS[kindOrder(r)][1]})))}
+    if(grp&&(r.kind||'vllm')!==gk){gk=r.kind||'vllm';tb.appendChild(E('tr',{class:'grp'},E('td',{colspan:String(cols),text:kindLabel(r)})))}
     var u=r.utility,t=ttftOf(r),tr=E('tr',{},nameTd(r),E('td',{},speedCell(r)),E('td',{},utilityCell(r)));
     UTASKS.forEach(function(k){var x=u&&u.by_task[k];tr.appendChild(x==null?E('td',{class:'gapbg',style:'color:var(--mute)',text:'not run'}):E('td',{title:k+': '+(u.reps[k]||0)+' repetitions, pass rate '+f0(u.pass[k])+'%'+(u.wall[k]!=null?', '+f0(u.wall[k])+' s per run':'')},E('div',{style:'font:500 15px var(--mono)',text:f0(x)+'%'}),E('div',{class:'note',style:'margin:0',text:(u.reps[k]||0)+' reps'})))});
     tr.appendChild(E('td',{title:'Seconds for one run of every utility task that ran (sum of the mean wall time per task); not part of the score',style:'font:500 15px var(--mono)',text:u&&u.secs!=null?f0(u.secs)+' s':'–'}));
@@ -602,7 +605,7 @@ function renderMethod(){
 function renderRail(){
   var n=$('#modelnav');n.textContent='';
   var list=M().ents.slice().sort(function(a,b){return kindOrder(a)-kindOrder(b)}),gk=null,grp=grouped(list);
-  list.forEach(function(r){if(grp&&(r.kind||'vllm')!==gk){gk=r.kind||'vllm';n.appendChild(E('div',{class:'navgrp',text:KINDS[kindOrder(r)][1]}))}n.appendChild(E('a',{href:'#m-'+r.id},E('i',{class:'dot',style:'background:'+col(r)}),nm(r)))});
+  list.forEach(function(r){if(grp&&(r.kind||'vllm')!==gk){gk=r.kind||'vllm';n.appendChild(E('div',{class:'navgrp',text:kindLabel(r)}))}n.appendChild(E('a',{href:'#m-'+r.id},E('i',{class:'dot',style:'background:'+col(r)}),nm(r)))});
 }
 function nav(){
   var h=(location.hash||'#verdict').slice(1),key=h.indexOf('m-')===0?'model':h;
