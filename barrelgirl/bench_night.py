@@ -20,6 +20,11 @@ refused, it used to mean a pass against the live engine without a hold.
                       are skipped (they would measure production) and the results so far are copied; agent tasks (tasks, tasksPn =
                       parallel n), agent cells (unless noagents; serial = one agent at a time); stamp while the engine is live;
                       release and wait for production; copy the speed and ladder folders here; stack copy; rebuild
+                      flag utility: the utility tests (standard v4: graphify, compress, memorize, dream) after the agent tasks,
+                      while the hold is live; flag medium: only the medium tier of the agent tasks
+  recipe ollama       (card 47) no hold: REAL_MODEL is a tag on the configured Ollama (ollama_url); the utility tests (utility), then
+                      the agent tasks (tasks, tasksPn, medium), engine-direct, filed under ollama/<tag>; no ladders, stamp, release
+                      or agent cells (those go through the gateway to production), so ladder1, big, serial and agentsonly are refused
 Controls on the job: stop = no new entry after the running one; abort = stop the running entry now and restore production.
 At the slot end the running entry is stopped the same way and production restored; the switcheroo also stops the hold at the
 slot end by its own timer, so production comes back even when this service is gone.
@@ -33,14 +38,18 @@ from datetime import datetime, timedelta
 
 RECIPE = re.compile(r"[a-z0-9][a-z0-9._-]{0,80}\Z")
 NO_SWAP = "production"   # the old no-swap keyword (card 46): refused with a pointer to the production recipe id
+OLLAMA = "ollama"        # card 47: an entry on the configured Ollama (no hold); REAL_MODEL is the Ollama tag
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,100}\Z")
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:-]{0,160}\Z")
-FLAGS = ("tasks", "noladder", "agentsonly", "ladder1", "noagents", "big", "serial")
+FLAGS = ("tasks", "noladder", "agentsonly", "ladder1", "noagents", "big", "serial", "utility", "medium")
+HOLD_ONLY = ("ladder1", "big", "serial", "agentsonly")   # need a hold (or agent cells, which go through the gateway to production)
+# flag medium: the medium tier of the agent tasks (agent_tasks.py TASKS), what the utility-lane models run (card 42)
+MEDIUM_TASKS = ("multistep", "discovery", "verify", "ambiguity")
 FLAG_PAR = re.compile(r"tasksP([1-9][0-9]?)\Z")
 HM = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]\Z")
 PROFILES = ("small", "realistic", "eager")
 MINUTES = {"hold_ready": 75, "retry_wait": 10, "ladder2": 150, "ladder1": 240, "tasks": 300, "a2a": 150, "release": 15, "stamp": 30,
-           "export": 15, "preflight": 30}
+           "export": 15, "preflight": 30, "utility": 60}
 BIG_BEFORE_END, OTHER_BEFORE_END = timedelta(hours=3, minutes=30), timedelta(hours=2)
 
 
@@ -62,6 +71,8 @@ class Entry:
         m = next((FLAG_PAR.match(f) for f in flags if FLAG_PAR.match(f)), None)
         self.parallel = int(m.group(1)) if m else 1
         self.tasks = "tasks" in flags or m is not None
+        self.ollama, self.utility = recipe == OLLAMA, "utility" in flags
+        self.task_list = MEDIUM_TASKS if "medium" in flags else None
 
     def has(self, flag):
         return flag in self.flags
@@ -87,6 +98,9 @@ def parse_entries(lines):
         bad = [f for f in fl if f not in FLAGS and not FLAG_PAR.match(f)]
         if not RECIPE.match(recipe) or not LABEL.match(label) or not MODEL.match(real) or bad or label in seen:
             errs.append("line %d: bad entry %s" % (n, line[:80]))
+            continue
+        if recipe == OLLAMA and any(f in HOLD_ONLY for f in fl):
+            errs.append("line %d: an ollama entry runs no hold and no agent cells, so %s do not apply" % (n, ", ".join(f for f in fl if f in HOLD_ONLY)))
             continue
         seen.add(label)
         out.append(Entry(recipe, label, real, fl))
@@ -246,9 +260,11 @@ class Proc:
 
 
 class TasksRun:
-    """The three task profiles one after the other (h-tasks-start), in a thread; each profile waits for an idle engine first."""
-    def __init__(self, local, label, served, real, par):
+    """The three task profiles one after the other (h-tasks-start), in a thread; on vLLM each profile waits for an idle engine first.
+    KIND ollama runs against the configured Ollama without a key (card 47); TASKS limits the task list (flag medium)."""
+    def __init__(self, local, label, served, real, par, kind="vllm", tasks=None):
         self.local, self.label, self.served, self.real, self.par = local, label, served, real, par
+        self.kind, self.tasks = kind, tasks
         self.folders, self.cur, self.stopped = [], None, False
         self.t = threading.Thread(target=self.body, daemon=True)
         self.t.start()
@@ -262,15 +278,55 @@ class TasksRun:
             os.makedirs(out, exist_ok=True)
             self.folders.append(os.path.basename(out))
             log = os.path.join(out, "run.log")
-            self.cur = Proc("waitrun", ["bash", os.path.join(L.app, "waitrun.sh"), "25", "true"], log, env=L.env())
-            self.cur.p.wait()
-            if self.stopped:
-                return
+            if self.kind == "vllm":
+                self.cur = Proc("waitrun", ["bash", os.path.join(L.app, "waitrun.sh"), "25", "true"], log, env=L.env())
+                self.cur.p.wait()
+                if self.stopped:
+                    return
             self.cur = Proc("tasks-" + prof, [sys.executable, os.path.join(L.app, "agent_tasks.py"), self.label,
                                                os.path.join(out, "tasks-%s.json" % self.label), "--profile", prof, "--model", self.served,
-                                               "--real-model", self.real, "--reps", "3", "--parallel", str(self.par), "--engine-kind", "vllm",
-                                               "--base", L.cfg["engine_url"], "--key-file", L.cfg["engine_key_file"]], log, env=L.env())
+                                               "--real-model", self.real, "--reps", "3", "--parallel", str(self.par)] + L.engine_args(self.kind)
+                            + (["--tasks", ",".join(self.tasks)] if self.tasks else []), log, env=L.env())
             self.cur.p.wait()
+
+    def running(self):
+        return self.t.is_alive()
+
+    def stop(self):
+        self.stopped = True
+        if self.cur:
+            self.cur.stop()
+
+
+class UtilityRun:
+    """The utility tests (h-utility-start, standard v4, card 40): graphify, compress, memorize and dream x 3 reps on the public fixture,
+    in a thread. Dream needs Honcho's prompt in the prompt cache (utility_prompts.py fetch, sha256-checked); without it the run goes
+    on without dream and the page shows dream as not run."""
+    TASKS = ("graphify", "compress", "memorize", "dream")
+
+    def __init__(self, local, label, served, real, kind="vllm"):
+        self.local, self.label, self.served, self.real, self.kind = local, label, served, real, kind
+        self.folders, self.cur, self.stopped = [], None, False
+        self.t = threading.Thread(target=self.body, daemon=True)
+        self.t.start()
+
+    def body(self):
+        L = self.local
+        out = os.path.join(L.results, "%s-%s-utility" % (L.stamp(), self.label))
+        os.makedirs(out, exist_ok=True)
+        self.folders.append(os.path.basename(out))
+        log, cache = os.path.join(out, "run.log"), L.prompt_cache()
+        tasks = list(self.TASKS)
+        self.cur = Proc("utility-prompts", [sys.executable, os.path.join(L.app, "utility_prompts.py"), "fetch", "--cache", cache], log,
+                        env=L.env())
+        if self.cur.p.wait() != 0:
+            tasks.remove("dream")
+        if self.stopped:
+            return
+        self.cur = Proc("utility", [sys.executable, os.path.join(L.app, "utility.py"), self.label, os.path.join(out, "utility-%s.json" % self.label),
+                                    "--model", self.served, "--real-model", self.real, "--tasks", ",".join(tasks), "--reps", "3",
+                                    "--prompt-cache", cache] + L.engine_args(self.kind), log, env=L.env())
+        self.cur.p.wait()
 
     def running(self):
         return self.t.is_alive()
@@ -295,10 +351,24 @@ class Local:
         return dict(os.environ, ENGINE_URL=self.cfg["engine_url"], BENCH_VLLM_KEY_FILE=self.cfg["engine_key_file"],
                     TZ=self.cfg.get("timezone", "UTC"), BENCH_TZ=self.cfg.get("timezone", "UTC"))
 
-    def start_tasks(self, label, served, real, par):
-        t = TasksRun(self, label, served, real, par)
+    def engine_args(self, kind):
+        """The engine arguments of agent_tasks.py and utility.py: vLLM with its key file, or the Ollama URL without a key."""
+        if kind == "ollama":
+            return ["--engine-kind", "ollama", "--base", self.cfg["ollama_url"]]
+        return ["--engine-kind", "vllm", "--base", self.cfg["engine_url"], "--key-file", self.cfg["engine_key_file"]]
+
+    def prompt_cache(self):
+        return self.cfg.get("prompt_cache") or os.path.join(self.service, "cache", "utility-prompts")
+
+    def start_tasks(self, label, served, real, par, kind="vllm", tasks=None):
+        t = TasksRun(self, label, served, real, par, kind=kind, tasks=tasks)
         self.procs.append(t)
         return [t]
+
+    def start_utility(self, label, served, real, kind="vllm"):
+        u = UtilityRun(self, label, served, real, kind=kind)
+        self.procs.append(u)
+        return [u]
 
     def start_a2a(self, label, agents):
         out = []
@@ -592,7 +662,10 @@ class Night:
         cut = big if e.has("big") else other
         if self.now() >= cut:
             cur.update(state="skipped", note="past the start cutoff %s" % cut.strftime("%H:%M"))
-            self.log("SKIP %s: past the start cutoff %s, no hold started" % (e.label, cut.strftime("%H:%M")))
+            self.log("SKIP %s: past the start cutoff %s, not started" % (e.label, cut.strftime("%H:%M")))
+            return
+        if e.ollama:
+            self.run_ollama(e, cur)
             return
         if not self.hold_up(e, cur):
             cur["state"] = "failed"
@@ -617,6 +690,11 @@ class Night:
             if not self.hold_alive(e.label):
                 self.log("HOLD GONE during the agent tasks: results after the hold end measured production; check the task log times")
                 cur["note"] = "the hold ended during the agent tasks"
+        if e.utility and self.hold_alive(e.label):
+            procs = self.local.start_utility(e.label, self.cfg["served_alias"], e.real)
+            cur["results"] += [f for p in procs for f in getattr(p, "folders", [])]
+            self.run_local(procs, self.mins["utility"], "utility tests")
+            cur["results"] = sorted(set(cur["results"] + [f for p in procs for f in getattr(p, "folders", [])]))
         if not e.has("noagents"):
             agents = self.agents()
             self.log("agent cells: %s%s" % (" ".join(agents), " (serial)" if e.has("serial") else ""))
@@ -638,6 +716,29 @@ class Night:
         self.local.rebuild()
         cur["state"] = "done"
 
+    def run_ollama(self, e, cur):
+        """An entry on the configured Ollama (card 47): no hold, so no ladders, stamp, release or engine-host folders; the utility
+        tests, then the agent tasks, engine-direct. Results are filed under ollama/<tag>, as the control-node chains did."""
+        if not self.cfg.get("ollama_url"):
+            self.log("FAILED %s: an ollama entry needs ollama_url in the executor config" % e.label)
+            cur.update(state="failed", note="no ollama_url in the executor config")
+            return
+        self.store.d["current"]["ollama"] = True
+        self.store.save()
+        real = "ollama/" + e.real
+        if e.utility:
+            procs = self.local.start_utility(e.label, e.real, real, kind="ollama")
+            cur["results"] += [f for p in procs for f in getattr(p, "folders", [])]
+            self.run_local(procs, self.mins["utility"], "utility tests (ollama)")
+        if e.tasks:
+            procs = self.local.start_tasks(e.label, e.real, real, e.parallel, kind="ollama", tasks=e.task_list)
+            cur["results"] += [f for p in procs for f in getattr(p, "folders", [])]
+            self.run_local(procs, self.mins["tasks"], "agent tasks (ollama, parallel %d)" % e.parallel)
+            cur["results"] = sorted(set(cur["results"] + [f for p in procs for f in getattr(p, "folders", [])]))
+        self.step("rebuild")
+        self.local.rebuild()
+        cur["state"] = "done"
+
     def close_entry(self, cur):
         cur["ended"] = self.now().isoformat(timespec="seconds")
         self.store.d["current"] = None
@@ -649,8 +750,9 @@ class Night:
         self.log("STOP %s: %s" % (e.label, stop.note))
         self.local.stop_all()
         try:
-            self.release(e, guarded=False)
-            self.transfer(e, cur, guarded=False)
+            if not e.ollama:   # an ollama entry holds nothing on the engine host
+                self.release(e, guarded=False)
+                self.transfer(e, cur, guarded=False)
         except ApiError as x:
             self.log("wind down: %s (the switcheroo timer still ends the hold at the slot end)" % x)
         self.local.rebuild()
@@ -710,7 +812,7 @@ class Night:
         except Shutdown:
             final, note = "interrupted", "the executor stopped; it releases the hold and goes on when it starts again"
             cur = self.store.d.get("current")
-            if cur and not cur.get("production"):   # "production" only in a state file written before card 46 (no hold then)
+            if cur and not cur.get("production") and not cur.get("ollama"):   # production: a state file from before card 46 (no hold then)
                 try:
                     self.engine.call("POST", "/api/bench/release", {"label": cur["label"]})   # spool only, no wait
                 except ApiError:
@@ -746,7 +848,7 @@ class Night:
             done = self.store.done(cur["slot"])
             row = done.setdefault(cur["label"], {"label": cur["label"], "results": []})
             row.setdefault("results", [])
-            if not cur.get("production") and label:
+            if not cur.get("production") and not cur.get("ollama") and label:
                 try:
                     self.transfer(Entry("x", label, "x", ()), row, guarded=False)
                 except ApiError:

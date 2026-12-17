@@ -357,6 +357,14 @@ Models served by Ollama (the utility and embedding tiers on the GPU host) take t
 | `noagents` | no A2A agent cells |
 | `serial` | the agent cells one agent at a time (slow models time out when three agents share the engine) |
 | `big` | the earlier start cutoff (120B class: about an hour to load plus ladders) |
+| `utility` | the utility tests (graphify, compress, memorize, dream x 3 reps) after the agent tasks, while the hold is live |
+| `medium` | the agent tasks only in their medium tier (multistep, discovery, verify, ambiguity), what utility-lane models run |
+
+Recipe `ollama` (card 47) is an entry without a hold: REAL_MODEL is a tag on the configured Ollama (`ollama_url`), for example
+`ollama|LABEL|qwen3.5:4b-q8_0|utility,tasks,medium`. It runs the utility tests (`utility`), then the agent tasks (`tasks`, `tasksPn`,
+`medium`) engine-direct and files the results under `ollama/<tag>`, as the control-node Ollama nights did. It has no ladders, stamp,
+release, stack copy or agent cells (those go through the gateway to production), so `ladder1`, `big`, `serial` and `agentsonly`
+are refused on it. The other start cutoff (end minus 2 h) applies.
 
 Every entry is a hold, the production model included (card 46): a production pass names the site's production recipe (for example
 `model-production|LABEL|REAL_MODEL|FLAGS`) and runs as an ordinary hold of it, with the same image, flags and weights as
@@ -370,12 +378,13 @@ the agent cells and the stamp are skipped: they would measure production under t
 the running entry stops, the hold is released and what ran is copied; the switcheroo's own timer also ends the hold at the slot
 end. The executor reports state, step, per-entry results and the last log lines onto the slot. Result folders keep the names
 of the chain: `<time>-<label>-speed`, `<time>-<label>-ladder2`, `<time>-<label>-ladder`, `<time>-<label>-tasks-<profile>`,
-`<time>-agents-a2a-<agent>-<label>`.
+`<time>-agents-a2a-<agent>-<label>`, `<time>-<label>-utility`.
 
 Configuration is one JSON file (`--config`): `resource`, `scheduler {url, token_file}`, `switcheroo {url, token_file}`,
 `service_dir`, `results_dir`, `app_dir`, `engine_url`, `engine_key_file`, `gateway_url`, `gateway_key_file`, `served_alias` (the
 name every bench recipe serves, the gateway alias), `state_dir`, and optionally `agents`, `a2a_targets`, `settings_config`,
-`results_url`, `timezone`, `poll_seconds`, `minutes` (per-step time limits). It runs as an unprivileged user that owns the
+`results_url`, `timezone`, `poll_seconds`, `minutes` (per-step time limits), `ollama_url` (needed by `ollama` entries) and
+`prompt_cache` (the utility prompt cache, default `<service_dir>/cache/utility-prompts`). It runs as an unprivileged user that owns the
 results; `--once` polls once and exits, a check of the wiring.
 
 ## The standard stack
