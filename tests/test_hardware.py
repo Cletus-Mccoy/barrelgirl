@@ -38,6 +38,17 @@ class Probe(unittest.TestCase):
         self.assertEqual(hw.probe("vllm", runner=lambda cmd: "", cpuinfo="", meminfo="")["host"], "gamestation")
 
 
+    def test_arm_cpu_name_comes_from_lscpu(self):
+        model, _ = hw.cpu("processor\t: 0\nprocessor\t: 1\n", "Architecture: aarch64\nModel name:  Cortex-X925\nModel name:  Cortex-A725\n")
+        self.assertEqual(model, "Cortex-X925 + Cortex-A725")
+
+    def test_a_gpu_without_its_own_memory_is_unified(self):
+        h = hw.probe("vllm", host="nemo42", runner=lambda cmd: "NVIDIA GB10, [N/A], 580.196.07", cpuinfo="", meminfo="", lscpu="")
+        self.assertEqual((h["unified_memory"], h["vram_gib"], h["gpus"][0]["memory_mib"]), (True, None, None))
+        self.assertFalse(hw.probe("vllm", host="x", runner=lambda cmd: SMI, cpuinfo="", meminfo="")["unified_memory"])
+        self.assertFalse(hw.probe("vllm", host="x", runner=lambda cmd: "", cpuinfo="", meminfo="")["unified_memory"])
+
+
 class ForBase(unittest.TestCase):
     def test_loopback_and_own_addresses_are_local(self):
         self.assertTrue(hw.is_local("http://127.0.0.1:8000", local=set()))
@@ -78,6 +89,62 @@ class History(unittest.TestCase):
             runs = {r["dir"]: r for r in history.load_runs(root)}
         self.assertEqual(runs["20261218-230000-new"]["hardware_id"], "gamestation")
         self.assertEqual((runs["20261201-230000-old"]["hardware"], runs["20261201-230000-old"]["hardware_id"]), (None, ""))
+
+
+class Backfill(unittest.TestCase):
+    """step 3: runs from before card 49 read as the site default (nemo42), without touching their folders."""
+    DEFAULT = {"schema": 1, "host": "nemo42", "gpus": [{"name": "NVIDIA GB10", "memory_mib": None}], "gpu_count": 1, "unified_memory": True}
+
+    def make(self, root):
+        old = root / "20261101-033000-old"; old.mkdir()
+        (old / "vbench2-old.json").write_text(json.dumps({"suite": "vbench2", "engine_kind": "vllm", "results": []}))
+        (old / "manifest.json").write_text(json.dumps({"live": {"gpu": "NVIDIA GB10, 580.95.05", "vllm_version": "0.11.0"}}))
+        api = root / "20261120-010000-claude"; api.mkdir()
+        (api / "ladder-claude.json").write_text(json.dumps({"suite": "ladder", "rungs": []}))
+        (api / "stack.json").write_text(json.dumps({"engine": {"kind": "api"}}))
+        new = root / "20261218-230000-new"; new.mkdir()
+        (new / "vbench2-new.json").write_text(json.dumps({"suite": "vbench2", "results": [], "hardware": {"host": "gamestation"}}))
+        return [p / f for p in (old, api, new) for f in sorted(os.listdir(p))]
+
+    def test_old_runs_read_as_the_default_and_folders_stay_unchanged(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            files = self.make(root)
+            before = {str(f): f.read_bytes() for f in files}
+            (root / "HARDWARE-DEFAULT.json").write_text(json.dumps(self.DEFAULT))
+            runs = {r["dir"]: r for r in history.load_runs(root)}
+            self.assertEqual(before, {str(f): f.read_bytes() for f in files})   # nothing rewritten
+        old = runs["20261101-033000-old"]["hardware"]
+        self.assertEqual((runs["20261101-033000-old"]["hardware_id"], old["backfilled"], old["engine"], old["recorded_gpu"]),
+                         ("nemo42", True, {"kind": "vllm", "version": "0.11.0"}, "NVIDIA GB10, 580.95.05"))
+        self.assertEqual(runs["20261120-010000-claude"]["hardware_id"], "api")
+        self.assertTrue(runs["20261120-010000-claude"]["hardware"]["backfilled"])
+        self.assertEqual(runs["20261218-230000-new"]["hardware"], {"host": "gamestation"})   # a recorded block is never replaced
+
+    def test_without_the_file_old_runs_stay_unknown(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            self.make(root)
+            runs = {r["dir"]: r for r in history.load_runs(root)}
+        self.assertEqual((runs["20261101-033000-old"]["hardware"], runs["20261101-033000-old"]["hardware_id"]), (None, ""))
+
+    def test_a_broken_default_file_is_ignored(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            (root / "HARDWARE-DEFAULT.json").write_text("not json")
+            self.assertIsNone(history.hardware_default(root))
+            (root / "HARDWARE-DEFAULT.json").write_text(json.dumps({"gpus": []}))   # no host: not a machine
+            self.assertIsNone(history.hardware_default(root))
+
+    def test_each_run_gets_its_own_copy(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            self.make(root)
+            (root / "HARDWARE-DEFAULT.json").write_text(json.dumps(self.DEFAULT))
+            a = history.run_hardware(root / "20261101-033000-old", None, {"vbench": [{"engine_kind": "vllm"}]}, history.hardware_default(root))
+            b = history.run_hardware(root / "20261101-033000-old", None, {"vbench": [{"engine_kind": "ollama"}]}, history.hardware_default(root))
+        a["gpus"].append("x")
+        self.assertEqual((len(b["gpus"]), b["engine"]["kind"]), (1, "ollama"))
 
 
 class Stamp(unittest.TestCase):

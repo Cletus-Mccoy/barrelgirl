@@ -44,8 +44,29 @@ def run_epoch(dirname, meta):
         return int(naive.replace(tzinfo=project_tz()).timestamp())
 
 
-def run_hardware(d, stack, extras):
-    """The machine a run folder was measured on (card 49): stack.json, the manifest, then a result file; None before card 49."""
+HARDWARE_DEFAULT = "HARDWARE-DEFAULT.json"
+
+
+def hardware_default(root):
+    """The site's machine for runs from before card 49: results/HARDWARE-DEFAULT.json, a hardware block (hardware.py) that the
+    deploy writes from the site inventory. None without the file, so a site that never sets it keeps unknown hardware."""
+    try:
+        d = json.loads((root / HARDWARE_DEFAULT).read_text())
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) and d.get("host") else None
+
+
+def run_engine_kind(stack, files):
+    kind = ((stack or {}).get("engine") or {}).get("kind")
+    return kind or next((f.get("engine_kind") for f in files if isinstance(f, dict) and f.get("engine_kind")), None)
+
+
+def run_hardware(d, stack, extras, default=None):
+    """The machine a run folder was measured on (card 49): stack.json, the manifest, then a result file. A run from before card 49
+    has none: a hosted model (engine kind api) is api, every other run gets the site default (step 3, owner decision 2026-12-18:
+    the old results are nemo42). A filled-in block says backfilled and keeps what the run itself recorded (engine kind, the
+    manifest's GPU line); the result folders are never rewritten."""
     manifest = None
     mf = d / "manifest.json"
     if mf.exists():
@@ -53,12 +74,29 @@ def run_hardware(d, stack, extras):
             manifest = json.loads(mf.read_text())
         except (ValueError, OSError):
             manifest = None
+    stack = stack if isinstance(stack, dict) else None
+    manifest = manifest if isinstance(manifest, dict) else None
     files = [x for k in ("vbench", "ladder", "tasks", "utility", "discovery") for x in extras.get(k, [])]
-    return hardware.resolve(stack if isinstance(stack, dict) else None, manifest if isinstance(manifest, dict) else None, files)
+    found = hardware.resolve(stack, manifest, files)
+    if found:
+        return found
+    kind = run_engine_kind(stack, files)
+    if kind == "api":
+        return dict(hardware.api(), backfilled=True, probed=None)
+    if not default:
+        return None
+    hwb = dict(json.loads(json.dumps(default)), backfilled=True, probed=None, engine={"kind": kind, "version": None})   # a copy per run
+    live = (manifest or {}).get("live") or {}
+    if live.get("vllm_version"):
+        hwb["engine"]["version"] = live["vllm_version"]
+    if live.get("gpu"):
+        hwb["recorded_gpu"] = live["gpu"]   # name and driver as nvidia-smi gave them at the time (older manifests)
+    return hwb
 
 
 def load_runs(root):
     runs = []
+    default = hardware_default(root)
     for d in sorted(p for p in root.iterdir() if p.is_dir()):
         m = RUN_RE.match(d.name)
         if not m:
@@ -104,7 +142,7 @@ def load_runs(root):
             continue
         epoch = run_epoch(d.name, meta)
         stamp = datetime.fromtimestamp(epoch, project_tz()).strftime("%Y-%m-%d %H:%M")
-        hwb = run_hardware(d, stack, extras)
+        hwb = run_hardware(d, stack, extras, default)
         runs.append({"dir": d.name, "path": str(d), "when": stamp, "epoch": epoch, "label": m.group(3) or "", "meta": meta, "rows": rows,
                      "agents": agents, "stack": stack if isinstance(stack, dict) else None, "hardware": hwb,
                      "hardware_id": hardware.hardware_id(hwb), **extras})

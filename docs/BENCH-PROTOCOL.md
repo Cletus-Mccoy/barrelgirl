@@ -277,7 +277,7 @@ is the standard; a longer id that starts with it is labelled by the difference (
 Since card 49 each run records its machine, so the page can show one machine at a time (the hardware toggle). The block:
 
 ```
-{"schema": 1, "host": str, "gpus": [{"name": str, "memory_mib": int}], "gpu_count": int, "vram_gib": n, "driver": str,
+{"schema": 1, "host": str, "gpus": [{"name": str, "memory_mib": int}], "gpu_count": int, "vram_gib": n, "unified_memory": bool, "driver": str,
  "cpu": str, "cpu_threads": int, "ram_gib": n, "engine": {"kind": "vllm" | "ollama" | "api", "version": str}, "probed": str}
 ```
 
@@ -289,8 +289,19 @@ Writers (`hardware.py`):
 - A hosted model (`engine.kind` api) gets `host: null` and `engine.kind: api`.
 
 `host` is `BENCH_HOST_NAME` when set (the site's name for the machine), else the system host name. The page key is the host
-(`api` for hosted models). A reader takes `stack.json`, then `manifest.json`, then the first result file with a block. Runs from
-before card 49 have none; step 3 of the card backfills them.
+(`api` for hosted models). A reader takes `stack.json`, then `manifest.json`, then the first result file with a block.
+
+`unified_memory` is true for a GPU that has no memory of its own (nvidia-smi gives no memory total, for example a GB10): `vram_gib`
+is then null and `ram_gib` is the memory the model shares. On ARM, `cpu` lists the core clusters from lscpu (`Cortex-X925 + Cortex-A725`).
+
+**Older runs (step 3).** A run from before card 49 has no block. The reader (`history.load_runs`) fills one in at read time and
+never rewrites the result folder:
+- a hosted model (`engine.kind` api in `stack.json`, or `engine_kind` api in a result file) gets the api block;
+- every other run gets `results/HARDWARE-DEFAULT.json`, a hardware block the deploy writes from the site inventory
+  (service setting `hardware_default`). The run's own engine kind, the vLLM version and the GPU line an older manifest
+  recorded (`recorded_gpu`) are kept.
+
+A filled-in block has `"backfilled": true` and `"probed": null`. Without `HARDWARE-DEFAULT.json`, older runs stay unknown (`hardware_id` empty).
 
 ## Agent run records (optional fields)
 

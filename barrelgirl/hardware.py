@@ -56,9 +56,21 @@ def gpus(runner=None):
     return found, driver
 
 
-def cpu(cpuinfo=None):
+def cpu(cpuinfo=None, lscpu=None):
+    """(model, threads). An ARM /proc/cpuinfo has no model name: lscpu then lists one model per core cluster (big.LITTLE),
+    joined with a plus sign, for example Cortex-X925 + Cortex-A725 on a GB10."""
     text = _read("/proc/cpuinfo") if cpuinfo is None else cpuinfo
     model = next((l.split(":", 1)[1].strip() for l in text.splitlines() if l.lower().startswith(("model name", "hardware"))), "")
+    if not model:
+        # a given cpuinfo (tests) never runs lscpu by itself
+        out = lscpu if lscpu is not None else ("" if cpuinfo is not None else _run(["lscpu"]))
+        names = []
+        for l in out.splitlines():
+            if l.lower().startswith("model name:"):
+                n = l.split(":", 1)[1].strip()
+                if n and n not in names:
+                    names.append(n)
+        model = " + ".join(names)
     threads = sum(1 for l in text.splitlines() if l.startswith("processor")) or os.cpu_count() or None
     return model, threads
 
@@ -74,12 +86,15 @@ def ram_gib(meminfo=None):
     return None
 
 
-def probe(kind="vllm", version=None, host=None, runner=None, cpuinfo=None, meminfo=None):
+def probe(kind="vllm", version=None, host=None, runner=None, cpuinfo=None, meminfo=None, lscpu=None):
     g, driver = gpus(runner)
-    model, threads = cpu(cpuinfo)
+    model, threads = cpu(cpuinfo, lscpu)
     vram = sum(x["memory_mib"] or 0 for x in g)
     return {"schema": SCHEMA, "host": host or os.environ.get("BENCH_HOST_NAME") or socket.gethostname().split(".")[0], "gpus": g, "gpu_count": len(g),
-            "vram_gib": round(vram / 1024, 1) if vram else None, "driver": driver or None, "cpu": model or None,
+            "vram_gib": round(vram / 1024, 1) if vram else None,
+            # a GPU without its own memory total shares system memory (GB10): the RAM figure is then the model's memory too
+            "unified_memory": bool(g) and all(x["memory_mib"] is None for x in g),
+            "driver": driver or None, "cpu": model or None,
             "cpu_threads": threads, "ram_gib": ram_gib(meminfo), "engine": {"kind": kind, "version": version or None},
             "probed": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
 
