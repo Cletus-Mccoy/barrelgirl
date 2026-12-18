@@ -4,18 +4,23 @@
 Writes reliability.json next to the benchmark result folders so the bench UI can show a
 Production column and knows which model serves production (card 1115). Counts and timings only: no prompts, no responses, no keys.
 
-The gateway alias hides which engine served a call, so the site declares attribution windows
-(a model name for a time range) in the inventory; calls outside every window belong to
-default_model. Requests made by the master key (alias "-") are left out (benchmark sweeps,
-admin), and so are the exclude windows: the ones declared in CONFIG plus one per benchmark result
-folder next to OUT (folder stamp to its last written file plus two minutes), because agent benches
-go through the consumer keys and swap the engine to other models for hours.
+Each call is credited to a model in this order: a declared attribution window that covers it (a model
+name for a time range, kept for variants the gateway cannot tell apart, such as an effort setting), else
+the model the gateway recorded as served (LiteLLM_SpendLogs.model, provider prefix dropped), else the model
+served by the call before it (router failures record only the alias), else default_model. Requests made by
+the master key (alias "-") are left out (benchmark sweeps, admin), and so are the exclude windows: the ones
+declared in CONFIG plus one per benchmark result folder next to OUT, because agent benches go through the
+consumer keys and swap the engine to other models for hours. A bench folder's window runs from its name
+stamp to its last file written within max_run_hours (default 12) of that stamp, plus two minutes: files
+written later come from re-scoring and do not extend the run (card 50).
+
+The production model is the open attribution window if one covers now, else the model of the newest call.
 
 usage_export.py CONFIG.json OUT.json
 CONFIG: {"container": "litellm-db", "route": "chat", "default_model": "<slug>",
          "windows": [{"from": ISO, "to": ISO, "model": "<slug>", "note": str}],
          "exclude": [{"from": ISO, "to": ISO, "note": str}],
-         "runaway_tokens": 32000, "recent_days": 21}
+         "runaway_tokens": 32000, "recent_days": 21, "max_run_hours": 12}
 """
 import csv
 import io
@@ -31,7 +36,7 @@ SQL = """COPY (
   SELECT to_char("startTime" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), COALESCE(model_group, ''), status,
          COALESCE(prompt_tokens, 0), COALESCE(completion_tokens, 0), COALESCE(request_duration_ms, 0),
          COALESCE(metadata::jsonb ->> 'user_api_key_alias', '-'),
-         COALESCE(metadata::jsonb -> 'error_information' ->> 'error_code', '')
+         COALESCE(metadata::jsonb -> 'error_information' ->> 'error_code', ''), COALESCE(model, '')
   FROM "LiteLLM_SpendLogs" WHERE model_group = %s ORDER BY "startTime"
 ) TO STDOUT WITH CSV"""
 
@@ -59,11 +64,14 @@ def outage_slots(calls):
 
 STAMP = re.compile(r"^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})")
 SETTLE_SECONDS = 120
+MAX_RUN_HOURS = 12
 
 
-def auto_exclude(results_dir):
+def auto_exclude(results_dir, max_run_hours=MAX_RUN_HOURS):
     """One exclude window per benchmark run folder: its name stamp (local time of this host, like the folder
-    names history.py makes) to the newest file inside it plus SETTLE_SECONDS. Folders without files are skipped."""
+    names history.py makes) to the newest file inside it plus SETTLE_SECONDS. Only files written within
+    max_run_hours of the stamp count: a later re-scoring rewrites results and keeps the old ones as .orig, and
+    must not stretch the window over weeks of production traffic. Folders without such files are skipped."""
     out = []
     try:
         names = sorted(os.listdir(results_dir))
@@ -75,13 +83,16 @@ def auto_exclude(results_dir):
         if not m or not os.path.isdir(path):
             continue
         start = datetime(*(int(x) for x in m.groups())).astimezone()
+        limit = start.timestamp() + max_run_hours * 3600
         newest = 0.0
         for root, _dirs, files in os.walk(path):
             for f in files:
                 try:
-                    newest = max(newest, os.stat(os.path.join(root, f)).st_mtime)
+                    mtime = os.stat(os.path.join(root, f)).st_mtime
                 except OSError:
-                    pass
+                    continue
+                if mtime <= limit:
+                    newest = max(newest, mtime)
         if not newest:
             continue
         end = datetime.fromtimestamp(newest, timezone.utc) + timedelta(seconds=SETTLE_SECONDS)
@@ -96,11 +107,58 @@ def _inside(when, spans):
     return any(parse_time(s["from"]) <= when < parse_time(s["to"]) for s in spans)
 
 
-def attribute(when, cfg):
+def window_model(when, cfg):
     for window in cfg.get("windows", []):
         if parse_time(window["from"]) <= when < parse_time(window["to"]):
             return window["model"]
-    return cfg["default_model"]
+    return None
+
+
+def attribute(when, cfg):
+    return window_model(when, cfg) or cfg["default_model"]
+
+
+# LiteLLM prefixes the served model with its provider route ("hosted_vllm/Inferact/Qwen3.8-27B-NVFP4").
+PROVIDERS = {"hosted_vllm", "vllm", "openai", "lm_studio", "ollama", "ollama_chat", "litellm_proxy", "openrouter",
+             "anthropic", "deepseek", "gemini", "groq", "together_ai", "fireworks_ai", "huggingface"}
+
+
+def served_key(model, route=""):
+    """The bench page's key for the model the gateway recorded, or "" when the row names no real model (a router
+    failure records the route alias). Same slug as bench_ui.slug, so the keys match the page's entity ids."""
+    name = str(model or "").strip()
+    head, _, rest = name.partition("/")
+    if rest and head in PROVIDERS:
+        name = rest
+    if name.endswith(":latest"):
+        name = name[: -len(":latest")]
+    if not name or name == route:
+        return ""
+    return re.sub(r"[^a-z0-9.]+", "-", name.lower().replace("/", "_")).strip("-")
+
+
+def attributed(rows, cfg):
+    """(model key, call) for every row that counts as production, in time order. call: (when, status, is_5xx,
+    prompt, completion, seconds). rows may carry the served model as a ninth field (older callers pass eight)."""
+    route = str(cfg.get("route", "chat"))
+    last_served = ""
+    out = []
+    for r in sorted(rows, key=lambda r: r[0]):
+        iso, _group, status, prompt, completion, ms, alias, code = r[:8]
+        when = parse_time(iso)
+        served = served_key(r[8], route) if len(r) > 8 else ""
+        last_served = served or last_served
+        if alias == "-" or _inside(when, cfg.get("exclude", [])):
+            continue
+        model = window_model(when, cfg) or served or last_served or cfg["default_model"]
+        is_5xx = str(code).isdigit() and int(code) >= 500
+        out.append((model, (when, status, is_5xx, int(prompt), int(completion), int(ms) / 1000.0)))
+    return out
+
+
+def production(calls, cfg, now):
+    """The open window if one covers now, else the model of the newest production call, else default_model."""
+    return window_model(now, cfg) or (calls[-1][0] if calls else cfg["default_model"])
 
 
 def p95(values):
@@ -134,7 +192,12 @@ def _stats(rows, runaway_at):
 
 
 def aggregate(rows, cfg):
-    """rows: (iso time, model_group, status, prompt, completion, duration_ms, key alias, error code).
+    """rows: (iso time, model_group, status, prompt, completion, duration_ms, key alias, error code[, served model])."""
+    return aggregate_calls(attributed(rows, cfg), cfg)
+
+
+def aggregate_calls(calls, cfg):
+    """calls: (model key, call) pairs from attributed().
 
     Per model the headline figures cover the trailing recent_days of that model's own serving time (default 21),
     with the engine-down slots (see outage_slots) left out and reported under "outage"; all_time keeps the whole
@@ -142,12 +205,8 @@ def aggregate(rows, cfg):
     runaway_at = cfg.get("runaway_tokens", 32000)
     recent_days = int(cfg.get("recent_days", 21))
     per_model = {}
-    for iso, _group, status, prompt, completion, ms, alias, code in rows:
-        when = parse_time(iso)
-        if alias == "-" or _inside(when, cfg.get("exclude", [])):
-            continue
-        is_5xx = str(code).isdigit() and int(code) >= 500
-        per_model.setdefault(attribute(when, cfg), []).append((when, status, is_5xx, int(prompt), int(completion), int(ms) / 1000.0))
+    for model, call in calls:
+        per_model.setdefault(model, []).append(call)
     down = outage_slots([c for calls in per_model.values() for c in calls])
     out = {}
     for model, calls in sorted(per_model.items()):
@@ -182,14 +241,16 @@ def main(argv):
     if len(argv) != 3:
         raise SystemExit(__doc__)
     cfg = json.load(open(argv[1]))
-    auto = auto_exclude(cfg.get("results_dir") or os.path.dirname(os.path.abspath(argv[2])))
+    auto = auto_exclude(cfg.get("results_dir") or os.path.dirname(os.path.abspath(argv[2])),
+                        float(cfg.get("max_run_hours", MAX_RUN_HOURS)))
     cfg["exclude"] = list(cfg.get("exclude", [])) + auto
     now = datetime.now(timezone.utc)
+    calls = attributed(fetch(cfg), cfg)
     report = {"generated": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "excluded_bench_runs": len(auto),
-              # The model serving production right now: the open window if one covers now, else the default.
-              # The bench UI uses it as the base every other model is compared against.
-              "production": attribute(now, cfg),
-              "windows": cfg.get("windows", []), "models": aggregate(fetch(cfg), cfg)}
+              # The model serving production right now. The bench UI uses it as the base every other model is
+              # compared against.
+              "production": production(calls, cfg, now),
+              "windows": cfg.get("windows", []), "models": aggregate_calls(calls, cfg)}
     tmp = argv[2] + ".tmp"
     with open(tmp, "w") as handle:
         json.dump(report, handle, indent=1)

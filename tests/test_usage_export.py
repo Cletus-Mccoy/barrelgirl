@@ -83,6 +83,54 @@ class UsageExport(unittest.TestCase):
             self.assertEqual(stop.astimezone().strftime("%Y-%m-%d %H:%M:%S"), "2026-12-02 21:39:05")
             self.assertIn("bench run 20261202-210400", wins[0]["note"])
 
+    def test_late_rescoring_does_not_stretch_the_bench_window(self):
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d) / "20261027-020134-agents-a2a-openclaw-x"
+            run.mkdir()
+            for name, when in (("meta.json", (2026, 10, 27, 2, 1, 40)), ("ep1.json", (2026, 10, 27, 2, 11, 0)),
+                               ("x.agents.json.orig", (2026, 12, 5, 1, 29, 0)), ("x.agents.json", (2026, 12, 5, 1, 29, 0))):
+                (run / name).write_text("{}")
+                t = time.mktime(when + (0, 0, -1))
+                os.utime(run / name, (t, t))
+            stop = ux.parse_time(ux.auto_exclude(d)[0]["to"])
+            self.assertEqual(stop.astimezone().strftime("%Y-%m-%d %H:%M:%S"), "2026-10-27 02:13:00")
+            stop = ux.parse_time(ux.auto_exclude(d, max_run_hours=24 * 60)[0]["to"])
+            self.assertEqual(stop.astimezone().strftime("%Y-%m-%d"), "2026-12-05")
+
+    def test_calls_go_to_the_served_model_outside_windows(self):
+        rows = [row("2026-12-11T10:00:00Z") + ("hosted_vllm/primitive-ai/Qwen4-35B-A3B-NVFP4",),
+                row("2026-12-10T10:00:00Z") + ("hosted_vllm/Inferact/Qwen3.8-27B-NVFP4",),
+                row("2026-12-12T10:00:00Z") + ("ollama/qwen3:8b",)]
+        out = ux.aggregate(rows, CFG)
+        self.assertEqual(sorted(out), ["inferact-qwen3.8-27b-nvfp4", "primitive-ai-qwen4-35b-a3b-nvfp4", "qwen3-8b"])
+
+    def test_a_window_wins_over_the_served_model(self):
+        out = ux.aggregate([row("2026-12-01T20:30:00Z") + ("hosted_vllm/thinkingmachines/Inkling-2-Mini",)], CFG)
+        self.assertEqual(list(out), ["other-model"])
+
+    def test_router_failures_inherit_the_model_served_before_them(self):
+        rows = [row("2026-12-12T10:00:00Z") + ("hosted_vllm/primitive-ai/Qwen4-35B-A3B-NVFP4",),
+                row("2026-12-12T10:05:00Z", "failure", code="500") + ("chat",),
+                row("2026-12-12T10:06:00Z", "failure", code="500") + ("",)]
+        out = ux.aggregate(rows, dict(CFG, route="chat"))
+        self.assertEqual(out["primitive-ai-qwen4-35b-a3b-nvfp4"]["requests"], 3)
+        self.assertEqual(ux.aggregate([row("2026-12-12T10:05:00Z") + ("chat",)], dict(CFG, route="chat")).keys(), {"main-model"})
+
+    def test_production_is_the_open_window_else_the_newest_call(self):
+        from datetime import datetime, timezone
+        calls = ux.attributed([row("2026-12-10T10:00:00Z") + ("hosted_vllm/Inferact/Qwen3.8-27B-NVFP4",),
+                               row("2026-12-18T10:00:00Z") + ("hosted_vllm/primitive-ai/Qwen4-35B-A3B-NVFP4",)], CFG)
+        self.assertEqual(ux.production(calls, CFG, datetime(2026, 12, 18, 12, tzinfo=timezone.utc)), "primitive-ai-qwen4-35b-a3b-nvfp4")
+        self.assertEqual(ux.production(calls, CFG, datetime(2026, 12, 1, 20, 30, tzinfo=timezone.utc)), "other-model")
+        self.assertEqual(ux.production([], CFG, datetime(2026, 12, 18, tzinfo=timezone.utc)), "main-model")
+
+    def test_served_keys_match_the_page_slug(self):
+        sys.path.insert(0, str(FILES))
+        import bench_ui
+        for model in ("hosted_vllm/Inferact/Qwen3.8-27B-NVFP4", "lm_studio/qwen4-35b-a3b", "thinkingmachines/Inkling-2-Mini"):
+            bare = model.split("/", 1)[1] if model.split("/", 1)[0] in ux.PROVIDERS else model
+            self.assertEqual(ux.served_key(model), bench_ui.slug(bare))
+
     def test_engine_down_slots_are_reported_not_scored(self):
         down = [row("2026-12-02T07:0%d:00Z" % i, "failure", code="500") for i in range(6)]
         up = [row("2026-12-02T09:00:00Z"), row("2026-12-02T09:01:00Z"), row("2026-12-02T09:02:00Z", "failure", code="500")]
