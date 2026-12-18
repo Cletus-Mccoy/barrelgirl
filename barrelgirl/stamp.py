@@ -10,6 +10,10 @@ import argparse, hashlib, json, os, shutil, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bench_recipe as br  # noqa: E402
+try:   # the machine the result was measured on (card 49); an older host install without hardware.py still runs
+    import hardware as hw  # noqa: E402
+except ImportError:
+    hw = None
 
 STANDARD_SAMPLING = {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "max_tokens": 32768, "drop_params": ["reasoning_effort"]}
 STANDARD_GUARD = "loop_breaker"
@@ -100,6 +104,17 @@ def bench_versions():
         return {}
 
 
+def stack_hardware(manifest, kind):
+    """The machine of this run (card 49), recorded beside the stack, not in its hash: the page filters on it (hardware toggle).
+    The manifest's live block was probed when the engine started; stamp runs on the engine host, so it probes as a fallback."""
+    if hw is None:
+        return None
+    found = hw.resolve(manifest=manifest)
+    if found:
+        return found
+    return hw.api() if kind == "api" else hw.probe(kind, ((manifest.get("live") or {}).get("vllm_version") or (manifest.get("live") or {}).get("ollama_version")))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("src_label"); ap.add_argument("dest")
@@ -115,6 +130,9 @@ def main():
     name, args = engine_args(a.engine_kind, a.container, a.model)
     out = build(json.load(open(a.gw_json)), name, args, man, a.engine_kind)
     out["bench"] = bench_versions()
+    hwb = stack_hardware(man, a.engine_kind)
+    if hwb:
+        out["hardware"] = hwb
     json.dump(out, open(os.path.join(a.dest, "stack.json"), "w"), indent=1)
     print(a.dest, "stack_hash", out["stack_hash"], "standard", out["standard_hash"], "comparable" if out["stack_hash"] == out["standard_hash"] else "NOT comparable", out["engine"]["default_chat_template_kwargs"])
 

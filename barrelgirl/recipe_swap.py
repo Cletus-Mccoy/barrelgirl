@@ -24,6 +24,10 @@ import argparse, glob, json, os, shlex, subprocess, sys, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bench_recipe as br  # noqa: E402
+try:   # the machine the result was measured on (card 49); an older host install without hardware.py still runs
+    import hardware as hw  # noqa: E402
+except ImportError:
+    hw = None
 
 ap = argparse.ArgumentParser()
 ap.add_argument("recipe_id"); ap.add_argument("--label", required=True)
@@ -165,6 +169,8 @@ def ollama_trial():
             "served_names": [model], "trial_name": trial, "parameters": params,
             "details": {k: details.get(k) for k in ("family", "parameter_size", "quantization_level", "format")},
             "served_names_removed": REMOVED}
+    if hw:
+        live["hardware"] = hw.probe("ollama", live["ollama_version"])
     bench = {}
     if not a.no_bench:
         vb = os.path.join(out, "vbench2-%s.json" % a.label)
@@ -263,6 +269,8 @@ live = {"engine_idle": idle_before, "container": cname, "image_id": sh("docker i
         "served_names": LIVE_NAMES, "served_names_removed": REMOVED,
         "gpu": sh("nvidia-smi --query-gpu=name,driver_version --format=csv,noheader"), "kernel": sh("uname -r"),
         "mem_total_gb": sh("free -g | awk '/Mem:/{print $2}'"), "container_args": sh("docker inspect %s --format '{{json .Args}}'" % shlex.quote(cname))}
+if hw:
+    live["hardware"] = hw.probe("vllm", live["vllm_version"])
 bench = {}
 if not a.no_bench:
     vb = os.path.join(out, "vbench2-%s.json" % a.label)

@@ -13,6 +13,10 @@ import argparse, concurrent.futures as cf, glob, hashlib, json, os, random, sys,
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bench_recipe as br  # noqa: E402
+try:   # the machine the result was measured on (card 49); an older host install without hardware.py still runs
+    import hardware as hw  # noqa: E402
+except ImportError:
+    hw = None
 
 a = None   # parsed arguments (set by parse), kept global so the helpers stay small
 H = {}
@@ -276,7 +280,8 @@ def main(argv=None):
     served = sent if a.engine_kind in ("api", "ollama") else metric_sum("vllm:request_success_total") - s0
     contaminated = served > sent * 1.1 + 3
     json.dump(dict(label=a.label, model=a.real_model or a.model, request_alias=a.model, suite="ladder", ts=time.time(), served_context=a.max_ctx, thinking_requested="default", temperature=0.6, top_p=0.95, top_k=20,
-                   contaminated=contaminated, requests_sent=sent, requests_served_by_engine=served, engine_busy_after=busy(), rungs=rungs), open(a.out, "w"), indent=1)
+                   contaminated=contaminated, requests_sent=sent, requests_served_by_engine=served, engine_busy_after=busy(), rungs=rungs,
+                   **({"hardware": HW} if (HW := hw and hw.for_base(a.base, a.engine_kind)) else {})), open(a.out, "w"), indent=1)   # card 49
     print("DONE sent=%d served=%d %s" % (sent, served, "CONTAMINATED: another client used the engine" if contaminated else "clean"), flush=True)
 
 

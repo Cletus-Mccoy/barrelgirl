@@ -16,6 +16,10 @@ import argparse, concurrent.futures as cf, hashlib, json, os, random, re, sys, t
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bench_recipe as br  # noqa: E402
+try:   # the machine the result was measured on (card 49); an older host install without hardware.py still runs
+    import hardware as hw  # noqa: E402
+except ImportError:
+    hw = None
 
 a = None
 H = {}
@@ -411,6 +415,9 @@ def main(argv=None):
         sent = sum(s["turns"] for s in sessions)
         served = sent if nometrics else metric_sum("vllm:request_success_total") - s0
         out = result(sessions, sent, served, served > sent * 1.1 + 3)
+        hwb = hw and hw.for_base(a.base, a.engine_kind)   # the machine measured (card 49), only for an engine on this machine
+        if hwb:
+            out["hardware"] = hwb
     for s in sessions:
         print("session %d  success %s  phases %d/%d  turns %2d  max prompt %6d  completion %6d  wall %6.0fs  facts %s" % (
               s["rep"], "yes" if s["success"] else "no ", s["phases_done"], len(PHASES), s["turns"], s["max_prompt_tokens"], s["completion_tokens"], s["wall"],

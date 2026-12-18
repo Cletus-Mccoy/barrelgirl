@@ -15,6 +15,10 @@ import argparse, glob, json, os, random, sys, threading, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bench_recipe as br  # noqa: E402
+try:   # the machine the result was measured on (card 49); an older host install without hardware.py still runs
+    import hardware as hw  # noqa: E402
+except ImportError:
+    hw = None
 import agent_load  # noqa: E402
 
 ap = argparse.ArgumentParser()
@@ -171,5 +175,7 @@ for row in a.rows.split(","):
 end_busy = busy(); SERVED = served() - SERVED0
 contaminated = SERVED > SENT[0] * 1.1 + 3   # the engine served clearly more requests than this run sent: someone else used it
 json.dump(dict(label=a.label, model=a.model, thinking_requested=a.thinking, nonce=NONCE, ts=time.time(), engine_busy_after=end_busy, suite="vbench2", engine_kind=a.engine_kind,
-               requests_sent=SENT[0], requests_served_by_engine=SERVED, contaminated=contaminated, results=res), open(a.out, "w"), indent=1)
+               requests_sent=SENT[0], requests_served_by_engine=SERVED, contaminated=contaminated, results=res,
+               # the machine measured (card 49): only when the engine is on this machine, else the run folder's manifest says it
+               **({"hardware": HW} if (HW := hw and hw.for_base(a.base, a.engine_kind)) else {})), open(a.out, "w"), indent=1)
 print("DONE sent=%d served=%d %s" % (SENT[0], SERVED, "CONTAMINATED: another client used the engine, do not publish these numbers" if contaminated else "clean"), flush=True)

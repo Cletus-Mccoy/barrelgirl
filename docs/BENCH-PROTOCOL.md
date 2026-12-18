@@ -272,6 +272,26 @@ a run without `stack.json` shows "stack unknown".
 Recipe variants: runs of one model with different `engine.recipe_id` values are separate entries on the charts. The shortest recipe id
 is the standard; a longer id that starts with it is labelled by the difference (`...-low` shows as `low`).
 
+## hardware: the machine a run was measured on (card 49)
+
+Since card 49 each run records its machine, so the page can show one machine at a time (the hardware toggle). The block:
+
+```
+{"schema": 1, "host": str, "gpus": [{"name": str, "memory_mib": int}], "gpu_count": int, "vram_gib": n, "driver": str,
+ "cpu": str, "cpu_threads": int, "ram_gib": n, "engine": {"kind": "vllm" | "ollama" | "api", "version": str}, "probed": str}
+```
+
+Writers (`hardware.py`):
+- `recipe_swap.py` writes it into `manifest.json` under `live.hardware` when the engine is up, for vLLM and Ollama trials.
+- `stamp.py` copies it into `stack.json` as `hardware`. It sits beside the stack, not in `stack_hash`, so comparability is unchanged.
+- `vbench2.py`, `ladder.py` and `ladder2.py` add `hardware` to their result file only when the engine URL is on the machine they run
+  on. Against a remote engine the local box is not what was measured, and the run folder's manifest says it.
+- A hosted model (`engine.kind` api) gets `host: null` and `engine.kind: api`.
+
+`host` is `BENCH_HOST_NAME` when set (the site's name for the machine), else the system host name. The page key is the host
+(`api` for hosted models). A reader takes `stack.json`, then `manifest.json`, then the first result file with a block. Runs from
+before card 49 have none; step 3 of the card backfills them.
+
 ## Agent run records (optional fields)
 
 * `bad_args` (int, per run): tool calls with a missing or invalid argument. Shown as bad args per run, `n/a` when absent.

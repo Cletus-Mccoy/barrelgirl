@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bench_ui  # noqa: E402
+import hardware  # noqa: E402
 import recipes  # noqa: E402
 from summarize import rows_for  # noqa: E402
 
@@ -41,6 +42,19 @@ def run_epoch(dirname, meta):
     except (KeyError, ValueError, TypeError):
         naive = datetime.strptime(dirname[:15], "%Y%m%d-%H%M%S")
         return int(naive.replace(tzinfo=project_tz()).timestamp())
+
+
+def run_hardware(d, stack, extras):
+    """The machine a run folder was measured on (card 49): stack.json, the manifest, then a result file; None before card 49."""
+    manifest = None
+    mf = d / "manifest.json"
+    if mf.exists():
+        try:
+            manifest = json.loads(mf.read_text())
+        except (ValueError, OSError):
+            manifest = None
+    files = [x for k in ("vbench", "ladder", "tasks", "utility", "discovery") for x in extras.get(k, [])]
+    return hardware.resolve(stack if isinstance(stack, dict) else None, manifest if isinstance(manifest, dict) else None, files)
 
 
 def load_runs(root):
@@ -90,8 +104,10 @@ def load_runs(root):
             continue
         epoch = run_epoch(d.name, meta)
         stamp = datetime.fromtimestamp(epoch, project_tz()).strftime("%Y-%m-%d %H:%M")
+        hwb = run_hardware(d, stack, extras)
         runs.append({"dir": d.name, "path": str(d), "when": stamp, "epoch": epoch, "label": m.group(3) or "", "meta": meta, "rows": rows,
-                     "agents": agents, "stack": stack if isinstance(stack, dict) else None, **extras})
+                     "agents": agents, "stack": stack if isinstance(stack, dict) else None, "hardware": hwb,
+                     "hardware_id": hardware.hardware_id(hwb), **extras})
     return runs
 
 
