@@ -2,8 +2,9 @@
 """stamp.py SRC_LABEL DEST_DIR [--gw-json PATH] [--engine-kind vllm|ollama --container NAME --model M]  (run on the engine host, card 1114)
 
 Copies manifest.json and recipe.json of the recipe_swap run SRC_LABEL into DEST_DIR and writes stack.json: the gateway half
-(from stack_gateway.py) merged with the engine half (the live container arguments: default chat template kwargs, max model
-length). stack_hash covers what changes behaviour (gateway sampling, guard, engine default kwargs); standard_hash is the hash
+(from stack_gateway.py) merged with the engine half (the container arguments: default chat template kwargs, max model
+length). For vLLM the arguments come from the manifest, which recipe_swap recorded when the run's engine came up (card 48);
+only a manifest without that record falls back to the live container (--container, else the first one named like vllm). stack_hash covers what changes behaviour (gateway sampling, guard, engine default kwargs); standard_hash is the hash
 of the standard stack, so a run whose two hashes differ is not comparable (for example the low reasoning effort variant).
 Paths: --gw-json and --results, else BENCH_STACK_GW_JSON and BENCH_RESULTS_DIR, else ~/stack-gw.json and ~/bench-results. Never writes keys."""
 import argparse, hashlib, json, os, shutil, subprocess, sys
@@ -36,7 +37,22 @@ def _post_json(url, body):
         return json.loads(f.read())
 
 
-def engine_args(kind="vllm", container="", model=""):
+def recorded_args(manifest):
+    """(container, args) the run's engine had when recipe_swap brought it up (manifest live.container and live.container_args),
+    or (container or "", None) when the manifest has no usable record (card 48)."""
+    live = (manifest or {}).get("live") or {}
+    name, raw = live.get("container") or "", live.get("container_args")
+    if isinstance(raw, list):
+        return name, raw
+    if isinstance(raw, str) and raw.strip().startswith("["):
+        try:
+            return name, json.loads(raw)
+        except ValueError:
+            pass
+    return name, None
+
+
+def engine_args(kind="vllm", container="", model="", manifest=None):
     """The live engine half: for vllm the container's arguments; for ollama (card 14) the server version and the model's parameters
     as `ollama show --parameters` prints them (num_ctx and the sampling defaults), rendered as pseudo arguments."""
     if kind == "api":   # a hosted model through the gateway (card 16): nothing to inspect on an engine host
@@ -65,7 +81,15 @@ def engine_args(kind="vllm", container="", model=""):
                 if len(parts) == 2 and parts[0] in ("num_ctx", "temperature", "top_p", "top_k", "repeat_penalty", "num_batch"):
                     args.append("--%s=%s" % (parts[0], parts[1].strip()))
         return name, args
+    if not container:
+        # the run's own engine as the manifest recorded it at the swap (card 48): a recipe container that is not named like vllm
+        # gave an empty name here, and after the hold ended the search found the production container and stamped its arguments
+        rec_name, rec_args = recorded_args(manifest)
+        if rec_args is not None:
+            return rec_name or "recorded", rec_args
     name = container or subprocess.check_output("docker ps --format '{{.Names}}' | grep -i vllm | head -1", shell=True, text=True).strip()
+    if not name:
+        raise SystemExit("stamp: no engine container: pass --container, or stamp a run whose manifest records live.container_args")
     return name, json.loads(subprocess.check_output(["docker", "inspect", name, "--format", "{{json .Args}}"], text=True) or "[]")
 
 
@@ -119,7 +143,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("src_label"); ap.add_argument("dest")
     ap.add_argument("--gw-json", default=br.stack_gw_json()); ap.add_argument("--results", default=br.results_dir())
-    ap.add_argument("--engine-kind", default=br.engine_kind(), choices=["vllm", "ollama", "api"]); ap.add_argument("--container", default="", help="engine container name (default: the vllm one; ollama: the HTTP API at BENCH_OLLAMA_URL, else docker exec into ollama)")
+    ap.add_argument("--engine-kind", default=br.engine_kind(), choices=["vllm", "ollama", "api"]); ap.add_argument("--container", default="", help="engine container name (default: the run's recorded engine from the manifest, else the vllm one; ollama: the HTTP API at BENCH_OLLAMA_URL, else docker exec into ollama)")
     ap.add_argument("--model", default="", help="ollama: the model whose parameters go into the stack")
     a = ap.parse_args()
     os.makedirs(a.dest, exist_ok=True)
@@ -127,7 +151,7 @@ def main():
         if os.path.exists(os.path.join(a.results, a.src_label, f)):
             shutil.copy(os.path.join(a.results, a.src_label, f), a.dest)
     man = json.load(open(os.path.join(a.dest, "manifest.json"))) if os.path.exists(os.path.join(a.dest, "manifest.json")) else {}
-    name, args = engine_args(a.engine_kind, a.container, a.model)
+    name, args = engine_args(a.engine_kind, a.container, a.model, man)
     out = build(json.load(open(a.gw_json)), name, args, man, a.engine_kind)
     out["bench"] = bench_versions()
     hwb = stack_hardware(man, a.engine_kind)
