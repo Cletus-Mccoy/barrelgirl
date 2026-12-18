@@ -306,7 +306,7 @@ The ladder runs on the engine host against the engine directly, after a recipe s
 5. Copy the folder to the results root as `<YYYYMMDD>-<HHMMSS>-<label>-ladder` (`manifest.json`, `stack.json`, `ladder-<label>.json`).
 
 `waitrun.sh` exists because `vbench2.py` and `ladder.py` refuse a busy engine and real users keep it busy; it starts the command after two
-minutes of idle. A held swap (`--hold`) gives up after 3 hours and restores production by itself: start every measurement inside that time.
+minutes of idle. A held swap (`--hold`) restores production by itself after `--max-hold-minutes` (default 3 hours when run by hand). A bench hold started through the switcheroo gets the hold's own minutes, so it lasts until its revert timer at the slot end (card BGL-48).
 
 The ladder is one tool call after a schema lookup (the deferred-tools pattern of the gateway) on top of a padded multi-turn history; it does not
 measure long multi-step sessions. That is ladder v2:

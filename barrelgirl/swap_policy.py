@@ -58,7 +58,7 @@ DEFAULTS = {
                   "--ssl-certfile", "--allowed-local-media-path", "--uvicorn-log-level"],
     "hf_cache": "",                   # the HF cache on the host (the hub folder or its parent); "" = not checked
     "local_weights_roots": [],
-    "max_minutes": 180,               # the swap tool holds at most 3 h
+    "max_minutes": 180,               # a manual swap holds at most 3 h (bench holds run to their slot end)
     "min_minutes": 5,
     "kinds": ["vllm"],                # engine kinds a recipe may use here; add "ollama" (and launch ollama-model) for model trials
     "ollama_url": "http://127.0.0.1:11434",   # the production Ollama; an Ollama trial lives inside it
