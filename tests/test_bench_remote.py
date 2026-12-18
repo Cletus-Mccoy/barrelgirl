@@ -85,6 +85,7 @@ class Hold(unittest.TestCase):
                          sleep=self.sleep, now=lambda: self.t[0])
         self.assertEqual(rc, 0)
         self.assertEqual(seen[0][1:6], ["/x/recipe_swap.py", "r-gw", "--label", "lab", "--hold"])
+        self.assertEqual(seen[0][seen[0].index("--max-hold-minutes") + 1], "180")   # the default without the switcheroo's minutes
         st = bx.read_status(self.a.state_dir, "hold")
         self.assertEqual((st["state"], st["rc"]), ("released", 143))
         self.assertIn("ready", st)
@@ -94,6 +95,28 @@ class Hold(unittest.TestCase):
                          popen=lambda *a, **k: FakeChild(rc_after=2, rc=1), sleep=self.sleep, now=lambda: self.t[0])
         self.assertEqual(rc, 1)
         self.assertEqual(bx.read_status(self.a.state_dir, "hold")["state"], "failed")
+
+
+class HoldLimit(unittest.TestCase):
+    def test_hold_forwards_its_minutes_to_recipe_swap(self):
+        a = bx.parser().parse_args(["hold", "--recipe", "r-gw", "--label", "lab", "--max-hold-minutes", "420"])
+        self.assertEqual(a.max_hold_minutes, 420)
+        seen = []
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        a.state_dir, a.results, a.swap_tool, a.key_file = os.path.join(tmp.name, "s"), os.path.join(tmp.name, "r"), "/x/recipe_swap.py", "/dev/null"
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.SIG_DFL); self.addCleanup(signal.signal, signal.SIGHUP, signal.SIG_DFL)
+        t = [0.0]
+        bx.run_hold(a, probes={"busy": lambda: 0, "healthy": lambda: False, "serves": lambda m: False},
+                    popen=lambda cmd, **k: seen.append(cmd) or FakeChild(rc_after=1, rc=1),
+                    sleep=lambda s: t.__setitem__(0, t[0] + s), now=lambda: t[0])
+        self.assertEqual(seen[0][seen[0].index("--max-hold-minutes") + 1], "420")
+
+
+class RecipeSwapHoldArg(unittest.TestCase):
+    def test_recipe_swap_has_the_limit_and_no_fixed_loop(self):
+        src = Path(__file__).resolve().parent.parent.joinpath("barrelgirl", "recipe_swap.py").read_text()
+        self.assertIn("--max-hold-minutes", src)
+        self.assertNotIn("range(1080)", src)
 
 
 class Export(unittest.TestCase):
@@ -157,6 +180,9 @@ class ExecBench(unittest.TestCase):
         self.assertEqual(sr[0][2], bx.HOLD_UNIT)
         self.assertIn("hold", sr[0])
         self.assertIn("--on-active=420min", sr[1])
+        # card BGL-48: the hold's own limit is the hold's minutes, so the slot-end timer stops it, not a fixed 3 h
+        i = sr[0].index("--max-hold-minutes")
+        self.assertEqual(sr[0][i + 1], "420")
         self.assertEqual(sr[1][-3:], ["systemctl", "stop", bx.HOLD_UNIT + ".service"])
         self.assertEqual(bx.read_status(self.state, "hold")["state"], "starting")
 

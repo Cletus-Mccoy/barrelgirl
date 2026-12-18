@@ -8,7 +8,8 @@ Runs on the engine host as root. Nothing happens unless the engine is idle (no r
   2. stop production, start the recipe: engine.launch compose-serve rewrites the production serve.sh and recreates the production container,
      docker-run starts a separate container; wait for health
   3. record the live facts, run vbench2 with the primary served name, write manifest.json and recipe.json next to the result
-  4. with --hold, wait for /tmp/next-release (max 3 h) so agent benches can run from elsewhere, then restore
+  4. with --hold, wait for /tmp/next-release (at most --max-hold-minutes, default 3 h; 0 = until stopped) so agent benches can
+     run from elsewhere, then restore
 An Ollama recipe (engine.kind ollama, launch ollama-model, card 30) is a model trial inside the running production Ollama: the trial
 name (--trial-name, default bench-trial) is created from a model already on the host with the recipe's serve.parameters, warmed,
 benched with the ollama engine kind and deleted on restore. Production keeps running; nothing is pulled and no container changes.
@@ -32,7 +33,10 @@ ap.add_argument("--recipe-file", default=None, help="read the recipe from this f
 ap.add_argument("--recipe-version", type=int, default=None, help="store version of --recipe-file, stamped into the manifest")
 ap.add_argument("--service-dir", default=br.vllm_service_dir())
 ap.add_argument("--results", default=br.results_dir())
-ap.add_argument("--hold", action="store_true"); ap.add_argument("--no-bench", action="store_true"); ap.add_argument("--dry-run", action="store_true")
+ap.add_argument("--hold", action="store_true")
+ap.add_argument("--max-hold-minutes", type=int, default=180, help="how long --hold waits for /tmp/next-release before restoring by itself; "
+                "0 = until stopped (the caller's revert timer is the limit, card BGL-48)")
+ap.add_argument("--no-bench", action="store_true"); ap.add_argument("--dry-run", action="store_true")
 ap.add_argument("--rows", default="1k,16k,80k,120k,c8-1k,c8-16k,agents4-64k")
 ap.add_argument("--startup-timeout", type=int, default=1800)
 ap.add_argument("--ollama-url", default=br.engine_url("ollama"), help="the production Ollama an Ollama recipe runs in")
@@ -99,8 +103,10 @@ out = os.path.join(a.results, a.label)
 
 
 def hold():
-    print("holding for /tmp/next-release (max 3h)", flush=True)
-    for _ in range(1080):
+    limit = a.max_hold_minutes * 60
+    print("holding for /tmp/next-release (%s)" % ("max %d min" % a.max_hold_minutes if limit > 0 else "until stopped"), flush=True)
+    t0 = time.time()
+    while limit <= 0 or time.time() - t0 < limit:
         if os.path.exists("/tmp/next-release"):
             break
         time.sleep(10)

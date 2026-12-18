@@ -119,9 +119,15 @@ class FakeLocal:
         self.clock, self.task_min, self.agent_min = clock, task_min, agent_min
         self.calls, self.procs = [], []
 
-    def start_tasks(self, label, served, real, par):
-        self.calls.append(("tasks", label, served, real, par))
+    def start_tasks(self, label, served, real, par, kind="vllm", tasks=None):
+        self.calls.append(("tasks", label, served, real, par) + ((kind, tasks) if kind != "vllm" or tasks else ()))
         p = FakeProc(self.clock, self.task_min, "t-%s-tasks-small" % label)
+        self.procs.append(p)
+        return [p]
+
+    def start_utility(self, label, served, real, kind="vllm"):
+        self.calls.append(("utility", label, served, real, kind))
+        p = FakeProc(self.clock, 20, "u-%s-utility" % label)
         self.procs.append(p)
         return [p]
 
@@ -151,7 +157,7 @@ class FakeLocal:
 
 
 CFG = {"resource": "gpu", "served_alias": "Alias/Prod", "agents": ["hermes", "agent_zero", "openclaw"], "poll_seconds": 60,
-       "results_url": "https://bench.example"}
+       "results_url": "https://bench.example", "ollama_url": "http://ollama.example:11434"}
 
 
 class Base(unittest.TestCase):
@@ -170,13 +176,13 @@ class Base(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def night(self, entries, eng=None, local=None, settings=None, control="run"):
+    def night(self, entries, eng=None, local=None, settings=None, control="run", cfg=None):
         self.job = {"slot": self.slot["id"], "entries": entries, "settings": settings or {}, "control": control,
                     "start": self.slot["start"], "end": self.slot["end"]}
         self.sched = FakeSched(self.slot, self.job)
         self.eng = eng or engine(self.clock)
         self.local = local or FakeLocal(self.clock)
-        n = bn.Night(CFG, self.sched, self.eng, self.local, self.store, clock=self.clock, sleep=self.clock.sleep)
+        n = bn.Night(cfg or CFG, self.sched, self.eng, self.local, self.store, clock=self.clock, sleep=self.clock.sleep)
         return n
 
     def row(self, label):
@@ -253,6 +259,71 @@ class Entries(Base):
         n = self.night(["r-gw|lab-1|org/M|noladder"], settings={"agents": ["hermes"]})
         n.run(self.slot, self.job)
         self.assertEqual([c[2] for c in self.local.calls if c[0] == "a2a"], [("hermes",)])
+
+
+class OllamaEntries(Base):
+    """Card 47: entries on the configured Ollama (no hold) and the utility tests."""
+
+    def test_parsing(self):
+        es, errs = bn.parse_entries(["ollama|o-1|qwen3.5:4b-q8_0|utility,tasks,medium",
+                                     "ollama|o-2|hf.co/openbmb/MiniCPM5-15B-A2.5B-GGUF:Q8_0|tasksP2", "r-gw|lab-1|org/M|utility"])
+        self.assertEqual(errs, [])
+        self.assertEqual([(e.ollama, e.utility, e.task_list, e.parallel) for e in es],
+                         [(True, True, bn.MEDIUM_TASKS, 1), (True, False, None, 2), (False, True, None, 1)])
+        for flag in bn.HOLD_ONLY:
+            es, errs = bn.parse_entries(["ollama|o-1|qwen3.5:4b-q8_0|tasks,%s" % flag])
+            self.assertEqual(es, [])
+            self.assertIn("no hold", errs[0])
+
+    def test_medium_is_the_medium_tier_of_the_agent_tasks(self):
+        import agent_tasks
+        self.assertEqual(sorted(bn.MEDIUM_TASKS), sorted(k for k, v in agent_tasks.TASKS.items() if v["tier"] == "medium"))
+
+    def test_ollama_entry_runs_without_a_hold(self):
+        n = self.night(["ollama|o-1|qwen3.5:4b-q8_0|utility,tasks,medium"])
+        self.assertEqual(n.run(self.slot, self.job), "done")
+        self.assertEqual(self.eng.names(), ["finish"])                        # nothing held, released or exported
+        self.assertEqual(self.local.names(), ["utility", "tasks", "rebuild"])  # utility first, no agent cells, no stack copy
+        self.assertEqual(self.local.calls[0][2:], ("qwen3.5:4b-q8_0", "ollama/qwen3.5:4b-q8_0", "ollama"))
+        self.assertEqual(self.local.calls[1][2:], ("qwen3.5:4b-q8_0", "ollama/qwen3.5:4b-q8_0", 1, "ollama", bn.MEDIUM_TASKS))
+        r = self.row("o-1")
+        self.assertEqual(r["state"], "done")
+        self.assertIn("u-o-1-utility", r["results"])
+        self.assertIsNone(self.store.d["current"])
+
+    def test_ollama_entry_needs_the_ollama_url(self):
+        cfg = {k: v for k, v in CFG.items() if k != "ollama_url"}
+        n = self.night(["ollama|o-1|qwen3.5:4b-q8_0|tasks", "r-gw|lab-1|org/M|noladder,noagents"], cfg=cfg)
+        n.run(self.slot, self.job)
+        self.assertEqual(self.row("o-1")["state"], "failed")
+        self.assertEqual(self.row("lab-1")["state"], "done")                  # the next entry still runs
+
+    def test_utility_on_a_hold_runs_after_the_tasks(self):
+        n = self.night(["r-gw|lab-1|org/M|noladder,tasks,utility,noagents"])
+        self.assertEqual(n.run(self.slot, self.job), "done")
+        self.assertEqual(self.local.names(), ["tasks", "utility", "import", "stack", "rebuild"])
+        self.assertEqual(self.local.calls[1][2:], ("Alias/Prod", "org/M", "vllm"))
+        self.assertIn("u-lab-1-utility", self.row("lab-1")["results"])
+
+    def test_abort_of_an_ollama_entry_releases_nothing(self):
+        n = self.night(["ollama|o-1|qwen3.5:4b-q8_0|tasks"], local=FakeLocal(self.clock, task_min=120))
+        orig = n.guard
+        def guard():
+            if self.clock() - self.s0.timestamp() > 30 * 60:
+                self.job["control"] = "abort"
+            return orig()
+        n.guard = guard
+        self.assertEqual(n.run(self.slot, self.job), "aborted")
+        self.assertNotIn("release", self.eng.names())
+        self.assertIn("stop_all", self.local.names())
+
+    def test_recover_after_an_ollama_entry_copies_nothing(self):
+        self.store.d["current"] = {"slot": self.slot["id"], "label": "o-1", "hold": False, "ollama": True}
+        self.store.save()
+        n = self.night([])
+        n.recover()
+        self.assertEqual(self.eng.names(), [])
+        self.assertEqual(self.row("o-1")["state"], "interrupted")
 
 
 class Cutoffs(Base):

@@ -184,7 +184,9 @@ class Exec:
             rc, out = self.run(["systemd-run", "--unit", bx.HOLD_UNIT, "--collect", "--quiet", "-p", "KillMode=mixed",
                                 "-p", "TimeoutStopSec=900", "-p", "SuccessExitStatus=143",
                                 sys.executable, me, "hold", "--recipe", req["recipe"], "--label", req["label"], "--real", req["real"],
-                                "--swap-tool", self.swap_tool] + common)
+                                "--swap-tool", self.swap_tool,
+                                # the hold lasts as long as its revert timer (the slot end), not a fixed 3 h (card BGL-48)
+                                "--max-hold-minutes", str(req["minutes"])] + common)
             if rc:
                 bx.write_status(self.state, "hold", {"label": req["label"], "state": "failed", "note": "systemd-run failed"})
                 return res({"state": "failed", "errors": ["systemd-run: " + out.strip()[-400:]]})
@@ -275,7 +277,8 @@ class Exec:
                # the revert timer stops the unit with SIGTERM; recipe_swap restores and exits 143, which is the normal end (card 32)
                "-p", "SuccessExitStatus=143",
                sys.executable, self.swap_tool, recipe["id"], "--label", label,
-               "--recipe-file", rfile, "--recipe-version", str(req["version"]), "--hold"]
+               "--recipe-file", rfile, "--recipe-version", str(req["version"]), "--hold",
+               "--max-hold-minutes", str(req["minutes"])]
         if not req.get("bench"):
             cmd.append("--no-bench")
         if ollama:

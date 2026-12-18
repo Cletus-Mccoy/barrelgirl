@@ -10,7 +10,7 @@ transient unit. Nothing here listens on the network:
 
   hold   unit switcheroo-bench-hold: waits for an idle engine (3 quiet samples 5 s apart, at most --idle-max seconds), then runs
          recipe_swap.py RECIPE --label LABEL --hold (the swap, the speed rows, the manifest, then a hold until stopped or its own
-         3 h limit). It marks the hold ready once the engine is healthy, serves REAL and the manifest is written. Stopping the unit
+         limit, --max-hold-minutes, which switcheroo_exec sets to the hold's minutes so the slot end comes first, card BGL-48). It marks the hold ready once the engine is healthy, serves REAL and the manifest is written. Stopping the unit
          (release, the revert timer at the slot end, or the hold limit) makes recipe_swap restore production.
   step   unit switcheroo-bench-NAME: ladder2 (ladder v2, 5 reps, through the served alias), ladder1 (ladder v1 to 130k, 5 reps,
          direct to the real model), stamp (stack.json for the label while the engine is live), export (the label's result folders
@@ -194,7 +194,8 @@ def _hold(a, p, st, log, popen, sleep, now):
         return 3
     st["state"] = "swapping"
     write_status(a.state_dir, "hold", st)
-    cmd = [sys.executable, a.swap_tool, a.recipe, "--label", a.label, "--hold", "--startup-timeout", str(a.startup_timeout)]
+    cmd = [sys.executable, a.swap_tool, a.recipe, "--label", a.label, "--hold", "--startup-timeout", str(a.startup_timeout),
+           "--max-hold-minutes", str(getattr(a, "max_hold_minutes", 180))]
     if a.results:
         cmd += ["--results", a.results]
     stop["child"] = child = popen(cmd, stdout=log, stderr=subprocess.STDOUT)
@@ -326,6 +327,8 @@ def parser():
             p.add_argument("--swap-tool", default="/usr/local/sbin/recipe_swap.py")
             p.add_argument("--startup-timeout", type=int, default=2400)
             p.add_argument("--idle-max", type=int, default=3600, help="seconds to wait for an idle engine before giving up")
+            p.add_argument("--max-hold-minutes", type=int, default=180, help="passed to recipe_swap: the hold's own limit; switcheroo_exec "
+                           "sets the hold's minutes, so the revert timer at the slot end stops it first (card BGL-48)")
         else:
             p.add_argument("--served", default="")
     return ap
