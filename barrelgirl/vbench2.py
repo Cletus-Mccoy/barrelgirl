@@ -8,6 +8,7 @@ What is fixed, so runs of different models are comparable:
     sessions of growing 44k to 76k contexts, agent_load.py), the same output length (min 250, max 300 tokens), temperature 0;
   - cold rows use prompts that no earlier run could have cached (the seed includes a per-run nonce); warm rows re-send the cold prompt;
   - the first token is the first streamed content OR reasoning delta (models that think first still get a time to first token);
+  - a request that fails or answers nothing is recorded with its error and counts in no speed number; the row says how many failed;
   - the thinking mode is recorded (requested mode, and the reasoning tokens the engine actually reported);
   - nothing else may use the engine during a run (the caller checks /metrics before and after).
 Reads the API key from --key-file, else BENCH_VLLM_KEY_FILE, else the engine's secrets file (bench_recipe.py); never prints it."""
@@ -78,6 +79,14 @@ def build(target_tokens, seed):
 
 
 def one(prompt, out, i):
+    """One request -> out[i]: its numbers, or {"error": why}. A failed or empty answer has no speed: it never counts as a fast one."""
+    try:
+        out[i] = request(prompt)
+    except Exception as e:  # noqa: BLE001 - one failed request must not lose the rows already measured
+        out[i] = {"error": ("%s: %s" % (type(e).__name__, e))[:200]}
+
+
+def request(prompt):
     body = {"model": a.model, "messages": [{"role": "user", "content": prompt}], "max_tokens": 300, "min_tokens": 250, "temperature": 0,
             "stream": True, "stream_options": {"include_usage": True}}
     if a.thinking == "off" and not API: body["chat_template_kwargs"] = {"enable_thinking": False}
@@ -91,9 +100,10 @@ def one(prompt, out, i):
             dl = d["choices"][0]["delta"]
             if tf is None and (dl.get("content") or dl.get("reasoning") or dl.get("reasoning_content")): tf = time.time()
         if d.get("usage"): usage = d["usage"]
-    te = time.time(); ct = usage["completion_tokens"]
-    out[i] = dict(prompt_tokens=usage["prompt_tokens"], completion_tokens=ct, reasoning_tokens=(usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
-                  ttft=(tf or te) - t0, decode_tps=(ct - 1) / max(1e-6, te - (tf or t0)), total=te - t0, t_first=tf or te, t_end=te)
+    te = time.time(); ct = (usage or {}).get("completion_tokens") or 0
+    if tf is None or not ct: raise ValueError("empty response (%s)" % ("no usage" if usage is None else "%d completion tokens, no text" % ct))
+    return dict(prompt_tokens=usage["prompt_tokens"], completion_tokens=ct, reasoning_tokens=(usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
+                ttft=tf - t0, decode_tps=(ct - 1) / max(1e-6, te - tf), total=te - t0, t_first=tf, t_end=te)
 
 
 def metrics():
@@ -132,16 +142,22 @@ def run(name, prompts):
     for i, p in enumerate(prompts):
         th = threading.Thread(target=one, args=(p, out, i)); th.start(); ts.append(th)
     for th in ts: th.join()
-    m1 = metrics(); tf = min(o["t_first"] for o in out); te = max(o["t_end"] for o in out)
-    r = dict(name=name, n=len(prompts), wall=time.time() - t0, reqs=out, agg_decode_tps=sum(o["completion_tokens"] for o in out) / max(1e-6, te - tf),
-             mean_ttft=sum(o["ttft"] for o in out) / len(out), mean_decode_tps=sum(o["decode_tps"] for o in out) / len(out),
-             reasoning_tokens=sum((o["reasoning_tokens"] or 0) for o in out), completion_tokens=sum(o["completion_tokens"] for o in out),
+    m1 = metrics(); ok = [o for o in out if "error" not in o]
+    mean = lambda k: sum(o[k] for o in ok) / len(ok) if ok else None
+    span = max(o["t_end"] for o in ok) - min(o["t_first"] for o in ok) if ok else None
+    r = dict(name=name, n=len(prompts), failed=len(out) - len(ok), wall=time.time() - t0, reqs=out,
+             agg_decode_tps=sum(o["completion_tokens"] for o in ok) / max(1e-6, span) if ok else None,
+             mean_ttft=mean("ttft"), mean_decode_tps=mean("decode_tps"),
+             reasoning_tokens=sum((o["reasoning_tokens"] or 0) for o in ok), completion_tokens=sum(o["completion_tokens"] for o in ok),
              spec={k: m1[k] - m0.get(k, 0) for k in m1 if "spec_decode" in k},
              prefix_hits=m1.get("vllm:prefix_cache_hits_total", 0) - m0.get("vllm:prefix_cache_hits_total", 0),
              prefix_queries=m1.get("vllm:prefix_cache_queries_total", 0) - m0.get("vllm:prefix_cache_queries_total", 0))
     res.append(r)
-    print("%-24s n=%d ttft=%6.1fs decode/req=%5.1f agg=%6.1f tok/s prompt~%d reasoning=%d/%d tok" % (name, len(prompts), r["mean_ttft"], r["mean_decode_tps"], r["agg_decode_tps"],
-          out[0]["prompt_tokens"], r["reasoning_tokens"], r["completion_tokens"]), flush=True)
+    if ok:
+        print("%-24s n=%d ttft=%6.1fs decode/req=%5.1f agg=%6.1f tok/s prompt~%d reasoning=%d/%d tok" % (name, len(prompts), r["mean_ttft"], r["mean_decode_tps"], r["agg_decode_tps"],
+              ok[0]["prompt_tokens"], r["reasoning_tokens"], r["completion_tokens"]), flush=True)
+    if r["failed"]:
+        print("%-24s FAILED %d of %d requests: %s" % (name, r["failed"], len(prompts), next(o["error"] for o in out if "error" in o)), flush=True)
 
 
 if busy() != 0: sys.exit("engine busy before the run; refusing to benchmark")
@@ -172,10 +188,12 @@ for row in a.rows.split(","):
         p = build(n, NONCE + n)
         run("single-%s-cold" % row, [p])
         for k in range(1 if n >= 80000 else 2): run("single-%s-warm-%d" % (row, k), [p])
+FAILED = sum(r.get("failed", 0) for r in res)
+if res and all(r.get("mean_decode_tps") is None for r in res): sys.exit("every request failed, no result written")
 end_busy = busy(); SERVED = served() - SERVED0
 contaminated = SERVED > SENT[0] * 1.1 + 3   # the engine served clearly more requests than this run sent: someone else used it
 json.dump(dict(label=a.label, model=a.model, thinking_requested=a.thinking, nonce=NONCE, ts=time.time(), engine_busy_after=end_busy, suite="vbench2", engine_kind=a.engine_kind,
-               requests_sent=SENT[0], requests_served_by_engine=SERVED, contaminated=contaminated, results=res,
+               requests_sent=SENT[0], requests_failed=FAILED, requests_served_by_engine=SERVED, contaminated=contaminated, results=res,
                # the machine measured (card 49): only when the engine is on this machine, else the run folder's manifest says it
                **({"hardware": HW} if (HW := hw and hw.for_base(a.base, a.engine_kind)) else {})), open(a.out, "w"), indent=1)
-print("DONE sent=%d served=%d %s" % (SENT[0], SERVED, "CONTAMINATED: another client used the engine, do not publish these numbers" if contaminated else "clean"), flush=True)
+print("DONE sent=%d served=%d failed=%d %s" % (SENT[0], SERVED, FAILED, "CONTAMINATED: another client used the engine, do not publish these numbers" if contaminated else "clean"), flush=True)
