@@ -104,5 +104,58 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(json.loads(Path(d, "manifest.json").read_text())["recipe_git"]["version"], 3)
 
 
+class OllamaDrafts(unittest.TestCase):
+    """from-ollama drafts recipes from what the saved runs recorded (card 14)."""
+    ARGS = ["ollama", "--version=0.40.19"]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.db = recipes.open_db(str(self.root / "r.sqlite"))
+        self.add("20261201-010000-a", "small:8b", ["--num_ctx=32768"])
+        self.add("20261202-010000-a", "small:8b", ["--num_ctx=65536", "--temperature=0.6", "--num_batch=512"])
+        self.add("20261202-020000-b", "hf.co/org/Tiny-3B-GGUF:Q8_0", [])
+        self.add("20261202-030000-v", "Org/Big", [], kind="vllm")
+        self.add("20261203-010000-u", "bare:4b", None)
+
+    def tearDown(self):
+        self.db.close(); self.tmp.cleanup()
+
+    def add(self, d, model, params, kind="ollama"):
+        p = self.root / d; p.mkdir()
+        (p / "vbench2-x.json").write_text(json.dumps({"model": model, "engine_kind": kind, "results": []}))
+        if params is not None:
+            (p / "stack.json").write_text(json.dumps({"stack_hash": "x", "hardware": {"schema": 1, "host": "gpu-host", "gpus": []},
+                "engine": {"kind": kind, "args": self.ARGS + ["--model=" + model] + params}}))
+
+    def run_it(self, *more):
+        import contextlib, io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            recipes.main(["--db", str(self.root / "r.sqlite"), "from-ollama", str(self.root), *more])
+        return out.getvalue()
+
+    def stored(self):
+        return {r["id"]: r["state"] for r in self.db.execute("SELECT id, state FROM recipes")}
+
+    def test_drafts_carry_the_newest_recorded_parameters(self):
+        self.run_it()
+        self.assertEqual(self.stored(), {"small-8b-ollama-64k": "draft", "tiny-3b-gguf-q8_0-ollama": "draft"})   # no vLLM model
+        r = recipes.get(self.db, "small-8b-ollama-64k")["recipe"]
+        self.assertEqual((r["host"], r["model"]["name"], r["serve"]["parameters"]), ("gpu-host", "small:8b", {"num_ctx": 65536, "temperature": 0.6}))
+        self.assertEqual(recipes.get(self.db, "tiny-3b-gguf-q8_0-ollama")["recipe"]["serve"]["parameters"], {})   # no num_ctx recorded, none invented
+
+    def test_a_model_without_recorded_parameters_is_named_not_guessed(self):
+        self.assertIn("skip  bare:4b", self.run_it())
+
+    def test_dry_run_stores_nothing_and_a_known_model_is_left_alone(self):
+        self.assertIn("would draft small-8b-ollama-64k", self.run_it("--dry-run"))
+        self.assertEqual(self.stored(), {})
+        self.run_it()
+        recipes.set_state(self.db, "small-8b-ollama-64k", "retired")
+        self.assertIn("kept  small:8b", self.run_it())
+        self.assertEqual(self.stored()["small-8b-ollama-64k"], "retired")
+
+
 if __name__ == "__main__":
     unittest.main()

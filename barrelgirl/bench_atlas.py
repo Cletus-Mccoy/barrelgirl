@@ -534,12 +534,14 @@ def stack_record(e, std):
     sub = lad.sub_model(e["model"], e["variant"], e["tags"])
     runs += [v["run"] for v in sub.vbench] + [p["run"] for p in sub.points]
     runs = [r for r in runs if lad.stack_of(r)]
-    declared = getattr(e["model"], "engine", "")   # the engine a router declared for the model's served id (bench_ui.resolve)
+    # without a stack: the engine a router declared for the model's served id (bench_ui.resolve), else what the newest result
+    # recorded itself (card 14); vLLM only when no result says anything
+    fallback = e["model"].engine or e["model"].last_recorded or "vllm"
     if not runs:
-        return {"known": False, "comparable": True, "hash": None, "summary": "", "kind": declared or "vllm"}
+        return {"known": False, "comparable": True, "hash": None, "summary": "", "kind": fallback}
     newest = max(runs, key=lambda r: r["epoch"])
     hs = lad.stack_hash(newest)
-    kind = ((lad.stack_of(newest) or {}).get("engine") or {}).get("kind") or declared or "vllm"
+    kind = ((lad.stack_of(newest) or {}).get("engine") or {}).get("kind") or fallback
     return {"known": True, "comparable": ok_stack(hs, std), "hash": hs, "summary": lad.stack_summary(lad.stack_of(newest)), "dir": newest["dir"],
             "kind": kind}
 

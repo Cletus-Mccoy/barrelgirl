@@ -98,6 +98,21 @@ def resolve(run, runs, alias, engine_model=""):
     return real, inferred, str(d.get("engine") or "").lower()
 
 
+def recorded_engine(run, alias, data=None):
+    """The engine kind one result recorded itself, '' when it says nothing (card 14). In this order: the run's stack.json, the
+    result file's engine_kind, the ollama/ prefix of its model id, and the mark in the run's own alias map ('hermes3:8b (ollama)')."""
+    data = data or {}
+    kind = ((run.get("stack") or {}).get("engine") or {}).get("kind") or data.get("engine_kind")
+    if kind:
+        return str(kind).lower()
+    if str(data.get("model") or alias).startswith("ollama/"):
+        return "ollama"
+    names = run["meta"].get("model_names") or {}
+    entry = names.get(alias) or next((v for v in names.values() if concrete(v) and concrete(v) == concrete(alias)), "")
+    mark = re.search(r"\(([\w.-]+)\)\s*$", str(entry))
+    return mark.group(1).lower() if mark else ""
+
+
 def resolve_model(run, runs, alias, engine_model=""):
     """(real model name, inferred) for one model id of one run (resolve without the engine)."""
     real, inferred, _ = resolve(run, runs, alias, engine_model)
@@ -151,6 +166,13 @@ class Model:
         self.runs = OrderedDict()
         self.engines = {}  # engine kind a router declared for this model -> how many results named it (resolve)
 
+        self.recorded = []  # (epoch, engine kind) of every result that recorded its engine itself (recorded_engine)
+
+    @property
+    def last_recorded(self):
+        """The engine kind the newest result recorded, '' when none did."""
+        return max(self.recorded)[1] if self.recorded else ""
+
     def note_engine(self, engine):
         if engine:
             self.engines[engine] = self.engines.get(engine, 0) + 1
@@ -182,11 +204,14 @@ class Model:
 def build_models(runs, h):
     models = {}
 
-    def get(real, engine=""):
+    def get(real, engine, run, alias, data=None):
         real = clean_name(real)   # one key per model whatever path named it (an engine-reported ollama/<model> included)
         m = models.setdefault(slug(real), Model(slug(real)))
         m.note_name(real)
         m.note_engine(engine)
+        own = recorded_engine(run, alias, data)
+        if own:
+            m.recorded.append((run["epoch"], own))
         return m
 
     for run in runs:
@@ -198,7 +223,7 @@ def build_models(runs, h):
             rows = sorted(rows, key=lambda r: h.num(r["streams"]) or 0)
             low = rows[0]
             peak = max(rows, key=lambda r: h.num(r["total_out_tok_s"]) or 0)
-            m = get(real, engine)
+            m = get(real, engine, run, alias)
             m.points.append({
                 "run": run, "dir": run["dir"], "when": run["when"], "epoch": run["epoch"], "label": run["label"],
                 "target": target, "alias": alias, "inferred": inferred, "rows": rows,
@@ -219,7 +244,7 @@ def build_models(runs, h):
             # an A2A run names the agent (agent-zero, hermes, openclaw), not the model: the model is whatever the engine served
             engine_model, engine_inferred = engine_served(run, runs)
         real, inferred, engine = resolve(run, runs, st["rep"].get("model", ""), engine_model)
-        m = get(real, engine)
+        m = get(real, engine, run, engine_model or st["rep"].get("model", ""))
         st["target"] = st["rep"].get("target", "")
         st["agent"] = agent_name(st["rep"]) if is_a2a(st["rep"]) else "chat"
         st["inferred"] = inferred or engine_inferred
@@ -236,7 +261,7 @@ def build_models(runs, h):
             if not name:
                 continue
             real, _, engine = resolve(run, runs, name, name)
-            m = get(real, engine)
+            m = get(real, engine, run, name, vb)
             m.vbench.append({"run": run, "dir": run["dir"], "when": run["when"], "epoch": run["epoch"], "label": run["label"],
                              "rows": {r["name"]: r for r in vb.get("results", []) if "name" in r}, "thinking": vb.get("thinking_requested", ""),
                              "sidecar": side})
@@ -247,7 +272,7 @@ def build_models(runs, h):
             if not name:
                 continue
             real, _, engine = resolve(run, runs, name, name)
-            m = get(real, engine)
+            m = get(real, engine, run, name, ld)
             m.ladders.append({"run": run, "dir": run["dir"], "when": run["when"], "epoch": run["epoch"], "label": run["label"], "data": ld})
             m.runs[run["dir"]] = run
         for td in run.get("tasks", []):
@@ -257,7 +282,7 @@ def build_models(runs, h):
             if not name:
                 continue
             real, _, engine = resolve(run, runs, name, name)
-            m = get(real, engine)
+            m = get(real, engine, run, name, td)
             m.tasks.append({"run": run, "dir": run["dir"], "when": run["when"], "epoch": run["epoch"], "label": run["label"], "data": td})
             m.runs[run["dir"]] = run
         for ud in run.get("utility", []):
@@ -267,7 +292,7 @@ def build_models(runs, h):
             if not name:
                 continue
             real, _, engine = resolve(run, runs, name, name)
-            m = get(real, engine)
+            m = get(real, engine, run, name, ud)
             m.utility.append({"run": run, "dir": run["dir"], "when": run["when"], "epoch": run["epoch"], "label": run["label"], "data": ud})
             m.runs[run["dir"]] = run
     for m in models.values():

@@ -42,6 +42,11 @@ provenance: { state: reconstructed }
 Ollama's create API, loads it, benches it with the `ollama` engine kind, holds it, and deletes the trial name on restore.
 The trial shares GPU memory with whatever else is loaded. On a host that caps loaded models (`OLLAMA_MAX_LOADED_MODELS`) Ollama unloads production models to make room; a production request then loads its model back, which can unload the trial. Restore loads back every model that was loaded before the trial, pinned again when it was pinned (card 32).
 
+`recipes.py from-ollama RESULTS` drafts a recipe for every Ollama model whose saved runs have a `stack.json`: the host, the model name and
+the parameters the server reported (card 14). `--dry-run` only lists them. A draft is not offered for a trial until `recipes.py adopt ID`.
+A model that already has a recipe on that host is left alone. A missing `num_ctx` means the run recorded none, so the server's default applies. `keep_alive` was never recorded and is
+not in a recipe.
+
 ## Variants (card 1114)
 
 A variant is a separate recipe file whose id extends the base id; the bench page shows it as its own line, labelled by the difference.

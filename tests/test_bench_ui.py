@@ -639,6 +639,36 @@ class ShortNameTests(unittest.TestCase):
         self.assertFalse(atlas.ok_stack(other, std))       # another sampling on Ollama stays not comparable
         self.assertFalse(atlas.ok_stack("0123456789ab", std))
 
+    def kinds(self, *runs):
+        """{model title: engine kind} on the page."""
+        return {r["title"]: r["kind"] for r in bench_atlas.build(list(runs), history)["modes"]["all"]["ents"]}
+
+    def util(self, dirname, epoch, model, kind, stack=None):
+        r = run(dirname, epoch)
+        r.update(utility=[dict(utility_run()["data"], model=model, engine_kind=kind)], stack=stack)
+        return r
+
+    def test_engine_comes_from_the_runs_own_record(self):
+        # card 14: a model with only a utility run has no stack.json; the result file says ollama, the page said vLLM
+        tiny = self.util("20261221-010000-u", 10, "ollama/hf.co/org/Tiny-15B-GGUF:Q8_0", "ollama")
+        self.assertEqual(self.kinds(tiny), {"Tiny-15B-GGUF:Q8_0": "ollama"})
+        # a result without engine_kind, but with Ollama's prefix on its model id
+        lad = lrun("20261221-020000-ladder", 20, ladder_data("ollama/small:8b"), None)
+        self.assertEqual(self.kinds(lad), {"small:8b": "ollama"})
+        # speed rows: the run's own alias map names the engine, for the alias and for the model asked directly
+        names = {"model_names": {"utility": "old:8b (ollama)", "chat": "Org/Big (vllm)"}}
+        rows = [row("gateway", "utility", 1, 50), row("gateway", "chat", 1, 50), row("ollama", "old:8b", 1, 50)]
+        self.assertEqual(self.kinds(run("20261015-010000-a", 30, meta=names, rows=rows)), {"old:8b": "ollama", "Big": "vllm"})
+
+    def test_engine_order_stack_then_newest_record(self):
+        std = {"stack_hash": "X", "engine": {"kind": "ollama"}}
+        self.assertEqual(self.kinds(self.util("20261221-010000-u", 10, "Org/M", None, std)), {"M": "ollama"})
+        self.assertEqual(self.kinds(self.util("20261221-010000-u", 10, "Org/M", "vllm"), self.util("20261222-010000-u", 20, "Org/M", "ollama")), {"M": "ollama"})
+        self.assertEqual(self.kinds(self.util("20261221-010000-u", 10, "Org/M", None)), {"M": "vllm"})   # nothing recorded
+        declared = self.util("20261221-010000-u", 10, "short", "vllm")   # a router declared another engine: the file only knows vllm
+        declared["meta"] = {"settings": {"engine": {"model_map": {"short": {"model": "Org/M", "engine": "tensorfold"}}}}}
+        self.assertEqual(self.kinds(declared), {"M": "tensorfold"})
+
     def test_page_has_engine_pills(self):
         import bench_atlas_page as page
         src = page.JS if hasattr(page, "JS") else open(page.__file__).read()

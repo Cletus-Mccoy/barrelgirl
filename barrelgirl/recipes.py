@@ -14,12 +14,13 @@ usage:
   recipes.py [--db PATH] versions ID                every stored version with hash, note and source
   recipes.py [--db PATH] export ID OUT               write the current version to OUT (.yml needs PyYAML, else JSON)
   recipes.py [--db PATH] adopt ID | retire ID        change the state (draft -> adopted, any -> retired)
+  recipes.py [--db PATH] from-ollama RESULTS [--dry-run]   draft a recipe for every Ollama model the saved runs describe (card 14)
   recipes.py [--db PATH] docker-run ID              the docker run command the current version stands for
 
 --db defaults to $BENCH_RECIPES_DB, else <results dir>/bench.sqlite (results dir from $BENCH_RESULTS_DIR, else ~/bench-results).
 A recipe is validated with bench_recipe.validate before it is stored; the hash is bench_recipe.recipe_hash (canonical JSON).
 Every write is a new row in recipe_versions; recipes.current_version points at the latest. Nothing is ever deleted."""
-import argparse, json, os, sqlite3, sys, time
+import argparse, json, os, re, sqlite3, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bench_recipe as br  # noqa: E402
@@ -134,6 +135,58 @@ def cmd_import(db, paths, state):
     return 1 if failed else 0
 
 
+def ollama_recipes(runs):
+    """({model: recipe}, [models without recorded parameters]) from saved Ollama runs (card 14). stamp.py wrote the server version
+    and the model's own parameters into stack.json; the newest such run of a model describes it. Nothing is guessed: a model that
+    no stamped run covers gets no recipe, and a missing num_ctx stays missing (the server's default)."""
+    import swap_policy
+    out, seen = {}, set()
+    for run in sorted(runs, key=lambda r: r["epoch"]):
+        for f in run.get("vbench", []) + run.get("ladder", []) + run.get("tasks", []) + run.get("utility", []):
+            if f.get("engine_kind") == "ollama" and f.get("model"):
+                seen.add(f["model"].removeprefix("ollama/"))
+        engine = (run.get("stack") or {}).get("engine") or {}
+        host = (run.get("hardware") or {}).get("host")
+        rec = dict(a[2:].split("=", 1) for a in engine.get("args") or [] if a.startswith("--") and "=" in a)
+        name = rec.get("model")
+        if engine.get("kind") != "ollama" or not name or not host:
+            continue
+        params = {}
+        for k in swap_policy.DEFAULTS["ollama_params"]:   # what a trial may set; the model keeps its other parameters
+            if k in rec:
+                try:
+                    params[k] = json.loads(rec[k])
+                except ValueError:
+                    params[k] = rec[k]
+        ctx = params.get("num_ctx")
+        size = "%dk" % (ctx // 1024) if isinstance(ctx, int) else ""
+        rid = re.sub(r"[^a-z0-9._]+", "-", name.removesuffix(":latest").split("/")[-1].lower()) + "-ollama" + ("-" + size if size else "")
+        out[name] = {"schema": 1, "id": rid, "title": "%s in Ollama, %s context" % (name, size or "default"), "host": host,
+                     "model": {"name": name, "source": "ollama"}, "engine": {"kind": "ollama", "launch": "ollama-model"},
+                     "serve": {"served_names": [name], "args": [], "parameters": params}, "thinking": {},
+                     "provenance": {"state": "reconstructed"}, "extra": {"from_run": run["dir"], "ollama_version": rec.get("version")}}
+    return out, sorted(seen - set(out))
+
+
+def cmd_from_ollama(db, results, dry_run):
+    """Store the drafts. A model that already has a recipe on the same host is left alone, whatever its state."""
+    from pathlib import Path
+    import history   # imported here: history imports this module
+    have = {(r["host"], r["model"]) for r in db.execute("SELECT host, model FROM recipes")}
+    drafts, bare = ollama_recipes(history.load_runs(Path(results)))
+    for name, r in sorted(drafts.items()):
+        if (r["host"], name) in have:
+            print("kept  %s: it already has a recipe" % name)
+            continue
+        if not dry_run:
+            store(db, r, state="draft", note="from the saved run %s" % r["extra"]["from_run"], source={"run": r["extra"]["from_run"]})
+        print("%s %s: %s" % ("would draft" if dry_run else "draft", r["id"], json.dumps(r["serve"]["parameters"], sort_keys=True)))
+    for name in bare:
+        if not any(m == name for _, m in have):
+            print("skip  %s: no run recorded its parameters" % name)
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--db", default=None)
@@ -147,10 +200,13 @@ def main(argv=None):
     s = sub.add_parser("adopt"); s.add_argument("id")
     s = sub.add_parser("retire"); s.add_argument("id")
     s = sub.add_parser("docker-run"); s.add_argument("id")
+    s = sub.add_parser("from-ollama"); s.add_argument("results"); s.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     db = open_db(a.db or default_db())
     if a.cmd == "import":
         return cmd_import(db, a.paths, "draft" if a.draft else "adopted")
+    if a.cmd == "from-ollama":
+        return cmd_from_ollama(db, a.results, a.dry_run)
     if a.cmd == "add":
         recipe = br.load(a.file)
         v, changed = store(db, recipe, state="draft" if a.draft else "adopted", note=a.note,
