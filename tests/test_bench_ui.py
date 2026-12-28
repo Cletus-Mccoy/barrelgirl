@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 FILES = Path(__file__).resolve().parents[1] / "barrelgirl"
 sys.path.insert(0, str(FILES))
@@ -142,6 +143,20 @@ class Page(unittest.TestCase):
         self.assertEqual(page.count("</script><script>alert(1)"), 0)
         self.assertNotIn("innerHTML", page)
         self.assertEqual(len(atlas_data(page)["runs"]), 1)
+
+    def test_menu_links_to_the_switcheroo_only_when_its_page_is_there(self):
+        # card 23: nothing on the bench page led to the page with the Start trial button
+        self.assertNotIn('href="switcheroo.html"', history.render(RUNS))
+        with tempfile.TemporaryDirectory() as t, mock.patch.dict("os.environ", {"BENCH_WEIGHTS_OFFLINE": "1"}):
+            with mock.patch.object(sys, "argv", ["history.py", t]), mock.patch("builtins.print"):
+                history.main()   # the first build of an empty folder already has the link
+                page = (Path(t) / "index.html").read_text()
+                self.assertTrue((Path(t) / "switcheroo.html").exists())
+                self.assertIn('<a href="switcheroo.html">Start a trial</a>', page.split("</nav>")[0])
+                (Path(t) / "switcheroo.html").unlink()
+                with mock.patch.object(history, "write_switcheroo_page"):   # a deployment without the switcheroo page
+                    history.main()
+                self.assertNotIn("switcheroo.html", (Path(t) / "index.html").read_text())
 
     def test_empty(self):
         self.assertEqual(atlas_data(history.render([]))["modes"]["std"]["ents"], [])

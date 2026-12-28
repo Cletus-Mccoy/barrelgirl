@@ -628,7 +628,7 @@ SHELL = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name
 <link rel="icon" type="image/svg+xml" href="favicon.svg"><link rel="apple-touch-icon" href="mark.png">
 <title>barrelgirl</title><style>__CSS__</style></head><body>
 <div class="app"><nav class="rail" aria-label="Sections"><div class="brand"><img class="mark" src="mark.png" alt="" width="40" height="40"><div><b>barrelgirl</b><small>fastest clean run wins</small></div></div>
-<a href="#verdict">Verdict</a><a href="#compare">Compare</a><h6>Models</h6><div id="modelnav"></div><h6>Evidence</h6><a href="#log">Run log</a><a href="#method">How to read this</a>
+<a href="#verdict">Verdict</a><a href="#compare">Compare</a><h6>Models</h6><div id="modelnav"></div><h6>Evidence</h6><a href="#log">Run log</a><a href="#method">How to read this</a>__SWITCHEROO__
 <div class="foot">Every number opens its evidence on the right.<br><span class="sub">__SUB__</span></div></nav>
 <main><section class="view" id="v-verdict"></section><section class="view" id="v-compare"></section><section class="view" id="v-model"></section><section class="view" id="v-log"></section><section class="view" id="v-method"></section></main></div>
 <aside class="drawer" id="drawer" aria-label="Evidence"><button class="x" id="dx" aria-label="Close">×</button><div id="dbody"></div></aside>
@@ -636,6 +636,10 @@ SHELL = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name
 <script>__JS__</script></body></html>"""
 
 
-def page(data_json, sub):
+SWITCHEROO_LINK = '<h6>Try a model</h6><a href="switcheroo.html">Start a trial</a>'
+
+
+def page(data_json, sub, switcheroo=False):
+    """switcheroo: switcheroo.html is served next to this page, so the menu links to it (card 23)."""
     js = JS.replace("__PURE__", JS_PURE)
-    return SHELL.replace("__CSS__", CSS).replace("__SUB__", html.escape(sub)).replace("__DATA__", data_json).replace("__JS__", js)
+    return SHELL.replace("__CSS__", CSS).replace("__SWITCHEROO__", SWITCHEROO_LINK if switcheroo else "").replace("__SUB__", html.escape(sub)).replace("__DATA__", data_json).replace("__JS__", js)

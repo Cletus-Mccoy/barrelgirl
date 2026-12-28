@@ -361,8 +361,8 @@ def agent_setups(runs, names):
     return sorted(out, key=lambda x: x["epoch"], reverse=True)
 
 
-def render(runs):
-    return bench_ui.render(runs, sys.modules[__name__])
+def render(runs, switcheroo=False):
+    return bench_ui.render(runs, sys.modules[__name__], switcheroo)
 
 
 # row key -> (metric name, help). Values are the latest run per target/model/streams.
@@ -559,13 +559,13 @@ def main():
     fill_weights(root, runs)
     write_sqlite(root, runs)
     (root / "metrics.txt").write_text(prometheus_text(runs))
-    (root / "index.html").write_text(render(runs))
+    write_switcheroo_page(root)   # before the bench page, which links to it only when it is there
+    (root / "index.html").write_text(render(runs, switcheroo=(root / "switcheroo.html").exists()))
     for asset in sorted((Path(__file__).resolve().parent / "static").glob("*")):  # favicon and brand mark the page links to
         (root / asset.name).write_bytes(asset.read_bytes())
     (root / "history.json").write_text(json.dumps(
         [{"run": r["dir"], "when": r["when"], "label": r["label"], "meta": r["meta"], "rows": r["rows"]}
          for r in runs], indent=1))
-    write_switcheroo_page(root)
     print(f"history: {len(runs)} runs -> {root / 'index.html'}")
 
 
