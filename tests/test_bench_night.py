@@ -2,7 +2,7 @@
 """Tests for the bench executor (card 35, Homelab 1393): the port of the chain runner with fakes for the window scheduler, the
 switcheroo bench calls and the bench host steps. Cutoffs, hold retry, hold gone mid-run, slot end and abort restore production,
 serial agents, production passes as ordinary holds (card 46), stop control, preflight, restart recovery, and the safe import of engine-host folders."""
-import io, json, os, sys, tarfile, tempfile, unittest
+import io, json, os, sys, tarfile, tempfile, time, unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -113,11 +113,14 @@ class FakeProc:
     def stop(self):
         self.stopped = True
 
+    def outcome(self):
+        return (0, []) if self.stopped and self.clock() < self.end else (1, [])
+
 
 class FakeLocal:
     def __init__(self, clock, task_min=30, agent_min=40):
         self.clock, self.task_min, self.agent_min = clock, task_min, agent_min
-        self.calls, self.procs = [], []
+        self.calls, self.procs, self.speed = [], [], True
 
     def start_tasks(self, label, served, real, par, kind="vllm", tasks=None):
         self.calls.append(("tasks", label, served, real, par) + ((kind, tasks) if kind != "vllm" or tasks else ()))
@@ -141,6 +144,9 @@ class FakeLocal:
         self.calls.append(("stop_all",))
         for p in self.procs:
             p.stop()
+
+    def has_speed(self, folder):
+        return self.speed
 
     def stack_copy(self, label):
         self.calls.append(("stack", label))
@@ -308,10 +314,10 @@ class OllamaEntries(Base):
     def test_abort_of_an_ollama_entry_releases_nothing(self):
         n = self.night(["ollama|o-1|qwen3.5:4b-q8_0|tasks"], local=FakeLocal(self.clock, task_min=120))
         orig = n.guard
-        def guard():
+        def guard(*a):
             if self.clock() - self.s0.timestamp() > 30 * 60:
                 self.job["control"] = "abort"
-            return orig()
+            return orig(*a)
         n.guard = guard
         self.assertEqual(n.run(self.slot, self.job), "aborted")
         self.assertNotIn("release", self.eng.names())
@@ -416,7 +422,18 @@ class SlotEnd(Base):
         self.assertEqual(self.eng.names()[-4:], ["release", "export", "fetch", "finish"])
         self.assertFalse(self.eng.h["live"])
         self.assertEqual(self.row("lab-1")["state"], "stopped at the slot end")
-        self.assertTrue(self.clock() >= self.s1.timestamp())
+        left = self.s1.timestamp() - self.clock()   # the agent cells stop just before the slot end, never after it
+        self.assertTrue(0 <= left <= bn.LOCAL_LEAD, left)
+
+    def test_the_job_does_not_start_again_in_the_last_minute(self):
+        # the slot is still the current one then, and a last_start at the slot end would let the next entry begin
+        n = self.night(["ollama|o-1|q:4b|tasks", "ollama|o-2|q:4b|tasks"], local=FakeLocal(self.clock, task_min=300), settings={"last_start": "08:00"})
+        for _ in range(2):
+            bn.serve(CFG, self.sched, self.eng, self.local, self.store, n, once=True)
+        self.assertLess(self.clock(), self.s1.timestamp())
+        self.assertEqual(self.local.names().count("tasks"), 1)
+        self.assertNotIn("o-2", self.store.done(self.slot["id"]))
+        self.assertEqual(self.sched.reports[-1]["state"], "ended")
 
 
 class Controls(Base):
@@ -495,6 +512,181 @@ class Restart(Base):
         self.assertEqual(self.row("lab-1")["state"], "interrupted")
         self.assertIn(("call", "/api/bench/release"), self.eng.calls)   # release spooled without waiting
         self.assertNotIn("finish", self.eng.names())
+
+
+class Verdicts(Base):
+    """Card 47: an entry whose tests crashed or timed out is never done."""
+
+    def bad(self, start, ran, why):
+        """Make the next START of the fake report RAN tests and the reason WHY."""
+        orig = getattr(self.local, start)
+
+        def f(*a, **kw):
+            ps = orig(*a, **kw)
+            ps[0].outcome = lambda: (ran, [why])
+            return ps
+        setattr(self.local, start, f)
+
+    def test_timeout_is_partial_and_stops_the_test_before_the_next_one(self):
+        n = self.night(["ollama|o-1|q:4b|utility,tasks", "ollama|o-2|q:9b|utility"], cfg=dict(CFG, minutes={"utility": 10}))
+        orig, seen = self.local.start_tasks, []
+        self.local.start_tasks = lambda *a, **kw: (seen.append(self.local.procs[0].running()), orig(*a, **kw))[1]
+        t0 = self.clock()
+        self.assertEqual(n.run(self.slot, self.job), "done")
+        self.assertEqual(seen, [False])                          # the utility test was gone when the agent tasks started
+        r = self.row("o-1")
+        self.assertEqual(r["state"], "partial")                  # the agent tasks ran
+        self.assertIn("limit of 10 min", r["note"])
+        self.assertEqual(self.row("o-2")["state"], "failed")     # its only test timed out
+        self.assertEqual(self.clock() - t0, (10 + 30 + 10) * 60)
+        self.assertIn("2 of 2 entries are not done", self.sched.reports[-1]["note"])
+
+    def test_crashed_test_gives_its_reason(self):
+        n = self.night(["ollama|o-1|q:4b|tasks"])
+        self.bad("start_tasks", 0, "tasks-small failed (exit 1): URLError")
+        n.run(self.slot, self.job)
+        self.assertEqual((self.row("o-1")["state"], self.row("o-1")["note"]), ("failed", "tasks-small failed (exit 1): URLError"))
+
+    def test_missing_dream_is_partial(self):
+        n = self.night(["ollama|o-1|q:4b|utility"])
+        self.bad("start_utility", 1, "dream not run, its prompt could not be fetched")
+        n.run(self.slot, self.job)
+        self.assertEqual(self.row("o-1")["state"], "partial")
+        self.assertIn("dream not run", self.row("o-1")["note"])
+
+    def test_reasons_do_not_leak_into_the_next_entry(self):
+        n = self.night(["ollama|o-1|q:4b|utility", "ollama|o-2|q:4b|tasks"])
+        self.bad("start_utility", 0, "boom")
+        n.run(self.slot, self.job)
+        self.assertEqual((self.row("o-2")["state"], self.row("o-2")["note"]), ("done", ""))
+
+    def test_crashed_speed_suite_and_ladder_are_partial(self):
+        n = self.night(["r-gw|lab-1|org/M|tasks,noagents"])
+        self.local.speed = False
+        orig = self.eng.step
+        self.eng.step = lambda name, *a: {"state": "refused", "errors": ["no"]} if name == "ladder2" else orig(name, *a)
+        n.run(self.slot, self.job)
+        r = self.row("lab-1")
+        self.assertEqual(r["state"], "partial")
+        self.assertIn("ladder v2 did not finish", r["note"])
+        self.assertIn("speed suite left no result", r["note"])
+
+
+class RealChildren(unittest.TestCase):
+    """The bench host tests as real processes: a stop reaches the whole process group and waits for it (card 47)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        for d in ("app", "results", "cache"):
+            os.makedirs(os.path.join(self.dir, d))
+        self.local = bn.Local({"results_dir": os.path.join(self.dir, "results"), "app_dir": os.path.join(self.dir, "app"),
+                               "service_dir": self.dir, "engine_url": "http://127.0.0.1:9", "engine_key_file": "/dev/null",
+                               "ollama_url": "http://127.0.0.1:9", "prompt_cache": os.path.join(self.dir, "cache")})
+        self.grace, bn.STOP_GRACE = bn.STOP_GRACE, 0.5
+
+    def tearDown(self):
+        self.local.stop_all()
+        bn.STOP_GRACE = self.grace
+        self.tmp.cleanup()
+
+    def script(self, name, body):
+        Path(self.dir, "app", name).write_text(body)
+
+    # a test that starts a child and hangs; both write their pid
+    HANG = """import os, signal, subprocess, sys, time
+%s
+c = subprocess.Popen([sys.executable, "-c", %r])
+time.sleep(300)
+"""
+
+    def hang(self, name, ignore):
+        ign = "signal.signal(signal.SIGTERM, signal.SIG_IGN)" if ignore else ""
+        self.pidfile = os.path.join(self.dir, "child.pid")
+        child = "import os, signal, time\n%s\nopen(%r, 'w').write(str(os.getpid()))\ntime.sleep(300)" % (ign, self.pidfile)
+        self.script(name, self.HANG % (ign, child))
+
+    def child_pid(self):
+        for _ in range(200):
+            try:
+                return int(Path(self.pidfile).read_text())
+            except (OSError, ValueError):
+                time.sleep(0.05)
+        self.fail("the child never started")
+
+    def night(self, minutes):
+        """A night on the real clock whose utility limit is MINUTES and which polls twice a second."""
+        now = datetime.now().astimezone()
+        slot = {"id": "w1", "kind": "bench", "start": now.isoformat(), "end": (now + timedelta(hours=4)).isoformat()}
+        job = {"slot": "w1", "entries": ["ollama|o-1|q:4b|utility"], "settings": {}, "control": "run", "start": slot["start"], "end": slot["end"]}
+        store = bn.Store(os.path.join(self.dir, "night.json"))
+        n = bn.Night(dict(CFG, poll_seconds=0.5, minutes={"utility": minutes}), FakeSched(slot, job), FakeEngine(time.time), self.local, store)
+        return n, slot, job, store
+
+    def run_to_the_limit(self, ignore):
+        self.script("utility_prompts.py", "")
+        self.hang("utility.py", ignore)
+        self.local.rebuild = lambda: self.assertEqual(bn.group_running(self.group()), [])   # gone before the next step
+        n, slot, job, store = self.night(3 / 60)
+        self.assertEqual(n.run(slot, job), "done")
+        child = self.child_pid()
+        self.assertNotIn(child, bn.group_running(self.group()))
+        self.assertEqual(bn.group_running(self.group()), [])
+        r = store.done("w1")["o-1"]
+        self.assertEqual(r["state"], "failed")
+        self.assertIn("stopped at the limit", r["note"])
+
+    def group(self):
+        return self.local.procs[0].cur.p.pid
+
+    def test_the_child_of_a_test_is_gone_after_the_timeout(self):
+        self.run_to_the_limit(ignore=False)
+
+    def test_a_test_that_ignores_sigterm_is_killed(self):
+        self.run_to_the_limit(ignore=True)
+
+    def test_a_child_left_behind_by_a_finished_test_is_stopped(self):
+        pidfile = os.path.join(self.dir, "left.pid")
+        self.script("t.py", "import subprocess, sys\nc = subprocess.Popen(['sleep', '300'])\nopen(%r, 'w').write(str(c.pid))\n" % pidfile)
+        p = bn.Proc("t", [sys.executable, os.path.join(self.dir, "app", "t.py")], os.path.join(self.dir, "log"))
+        p.p.wait()
+        child = int(Path(pidfile).read_text())
+        self.assertIn(child, bn.group_running(p.p.pid))
+        self.assertTrue(p.stop())
+        self.assertEqual(bn.group_running(p.p.pid), [])
+
+    def test_stop_keeps_the_next_profile_from_starting(self):
+        self.pidfile = os.path.join(self.dir, "child.pid")
+        self.hang("agent_tasks.py", False)
+        t = self.local.start_tasks("lab", "q", "ollama/q", 1, kind="ollama")[0]
+        self.child_pid()
+        self.assertEqual(self.local.stop_all(), [])
+        self.assertFalse(t.running())
+        self.assertEqual(len(t.folders), 1)
+        self.assertEqual(self.local.procs, [])
+
+    def test_failed_prompt_fetch_names_dream_and_runs_the_rest(self):
+        self.script("utility_prompts.py", "raise OSError(30, 'Read-only file system')\n")
+        self.script("utility.py", "import sys\nopen(sys.argv[2], 'w').write(sys.argv[sys.argv.index('--tasks') + 1])\n")
+        u = self.local.start_utility("lab", "q", "ollama/q", kind="ollama")[0]
+        u.t.join(20)
+        ran, why = u.outcome()
+        self.assertEqual(ran, 1)
+        self.assertEqual(len(why), 1)
+        self.assertIn("dream not run", why[0])
+        self.assertIn("Read-only file system", why[0])
+        out = Path(self.dir, "results", u.folders[0], "utility-lab.json").read_text()
+        self.assertEqual(out, "graphify,compress,memorize")
+
+    def test_crashed_profile_and_missing_result_are_problems(self):
+        self.script("agent_tasks.py", "import sys\np = sys.argv[sys.argv.index('--profile') + 1]\n"
+                    "if p == 'small': open(sys.argv[2], 'w').write('{}')\nif p == 'eager': raise ConnectionError('refused')\n")
+        t = self.local.start_tasks("lab", "q", "ollama/q", 1, kind="ollama")[0]
+        t.t.join(20)
+        ran, why = t.outcome()
+        self.assertEqual(ran, 1)
+        self.assertIn("tasks-realistic failed (no result file)", why[0])
+        self.assertIn("ConnectionError: refused", why[1])
 
 
 class Waiting(Base):

@@ -26,6 +26,9 @@ refused, it used to mean a pass against the live engine without a hold.
                       the agent tasks (tasks, tasksPn, medium), engine-direct, filed under ollama/<tag>; no ladders, stamp, release
                       or agent cells (those go through the gateway to production), so ladder1, big, serial and agentsonly are refused
 Controls on the job: stop = no new entry after the running one; abort = stop the running entry now and restore production.
+A bench host test that passes its limit is stopped with all its children before the next step starts, and none outlives the slot: they
+are stopped LOCAL_LEAD seconds before its end. An entry is done only when every test it asked for ran; else it is partial (some ran)
+or failed (none did), with the reason in its note.
 At the slot end the running entry is stopped the same way and production restored; the switcheroo also stops the hold at the
 slot end by its own timer, so production comes back even when this service is gone.
 Restart (decided for card 1393): a restarted executor never resumes a half-run entry. If its state file names an entry in
@@ -49,7 +52,12 @@ FLAG_PAR = re.compile(r"tasksP([1-9][0-9]?)\Z")
 HM = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]\Z")
 PROFILES = ("small", "realistic", "eager")
 MINUTES = {"hold_ready": 75, "retry_wait": 10, "ladder2": 150, "ladder1": 240, "tasks": 300, "a2a": 150, "release": 15, "stamp": 30,
-           "export": 15, "preflight": 30, "utility": 60}
+           "export": 15, "preflight": 30, "utility": 180}
+# utility 180 (card 47): on the 2026-12-20 night qwen3-8b-64k, alone on the Ollama, took 30 min without dream; ornith-1.5 35B needed
+# 25 min for its first of three graphify reps, and Nanbeige 3B wrote 236k tokens (2 to 3 h at 20 to 31 tok/s). A run that ends early
+# frees the rest. Every limit is configurable: minutes in the executor config.
+STOP_GRACE = 10    # seconds between SIGTERM and SIGKILL for a bench host test
+LOCAL_LEAD = 60    # bench host tests stop this many seconds before the slot end: room for the grace and a slow scheduler answer
 BIG_BEFORE_END, OTHER_BEFORE_END = timedelta(hours=3, minutes=30), timedelta(hours=2)
 
 
@@ -242,32 +250,154 @@ class Engine(Http):
 
 
 # ---------------------------------------------------------------- bench host steps
+def group_running(pgid):
+    """The pids still running in process group PGID. Zombies do not count: they only wait for their parent to read the exit code."""
+    out = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            with open("/proc/%s/stat" % d) as f:
+                st = f.read().rsplit(")", 1)[1].split()   # after the command name, which may hold spaces: state, ppid, pgrp, ...
+        except (OSError, IndexError):
+            continue   # it ended meanwhile
+        if int(st[2]) == pgid and st[0] not in "ZX":
+            out.append(int(d))
+    return out
+
+
+def last_line(path, n=160):
+    """The last non-empty line of a log: the reason a crashed test gives."""
+    try:
+        with open(path, errors="replace") as f:
+            lines = [x.strip() for x in f.read()[-4000:].splitlines() if x.strip()]
+    except OSError:
+        return ""
+    return lines[-1][:n] if lines else ""
+
+
+def stop_procs(procs):
+    """Stop PROCS and all their children, and wait for it -> the names of those that would not stop. All get SIGTERM first, so they
+    share one grace period."""
+    for p in procs:
+        getattr(p, "terminate", lambda: None)()
+    return [getattr(p, "name", "?") for p in procs if p.stop() is False]
+
+
 class Proc:
+    """One child process in its own process group."""
     def __init__(self, name, cmd, log, env=None, cwd=None, popen=subprocess.Popen):
-        self.name = name
+        self.name, self.logfile, self.term_at, self.gone = name, log, None, False
         with open(log, "a") as f:
             self.p = popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=cwd, start_new_session=True)
 
     def running(self):
         return self.p.poll() is None
 
+    def signal(self, sig):
+        try:
+            os.killpg(self.p.pid, sig)
+        except OSError:
+            pass
+
+    def empty(self):
+        """True once nothing of the group runs; remembered, because the group id may be used again after that."""
+        if not self.gone:
+            self.gone = self.p.poll() is not None and not group_running(self.p.pid)
+        return self.gone
+
+    def terminate(self):
+        if self.term_at is None and not self.empty():
+            self.term_at = time.monotonic()
+            self.signal(signal.SIGTERM)
+
+    def stop(self, grace=None):
+        """End the process and every child of its group: SIGTERM, SIGKILL after GRACE seconds -> True when nothing is left. Also
+        called after a normal end, for children the test left behind."""
+        self.terminate()
+        if self.empty() or self.wait_empty(self.term_at + (STOP_GRACE if grace is None else grace)):
+            return True
+        self.signal(signal.SIGKILL)
+        return self.wait_empty(time.monotonic() + 5)
+
+    def wait_empty(self, until):
+        while not self.empty():
+            if time.monotonic() >= until:
+                return False
+            time.sleep(0.05)
+        return True
+
+    def outcome(self):
+        """(tests that ran, reasons of those that did not); a stopped one gives no reason here, whoever stopped it does."""
+        rc = self.p.poll()
+        if rc == 0:
+            return 1, []
+        return 0, [] if self.term_at is not None else ["%s failed (exit %s): %s" % (self.name, rc, last_line(self.logfile))]
+
+
+class ChildRun:
+    """Bench host tests that run one after the other in a thread (body, in the subclass)."""
+    def __init__(self, local, label, served, real, kind="vllm"):
+        self.local, self.label, self.served, self.real, self.kind = local, label, served, real, kind
+        self.folders, self.cur, self.stopped, self.ok, self.problems = [], None, False, 0, []
+        self.lock = threading.Lock()
+
+    def start(self):
+        self.t = threading.Thread(target=self.run, daemon=True)
+        self.t.start()
+
+    def run(self):
+        try:
+            self.body()
+        except Exception as e:  # noqa: BLE001 - a crash of the thread is a failed test with a reason, never a silent end
+            self.problems.append("%s crashed: %s: %s" % (type(self).__name__, type(e).__name__, e))
+
+    def child(self, name, cmd, log):
+        """Run one child to its end -> its exit code, or None when the run was stopped."""
+        with self.lock:   # stop() either sees this child or keeps it from starting
+            if self.stopped:
+                return None
+            p = self.cur = Proc(name, cmd, log, env=self.local.env())
+        rc = p.p.wait()
+        p.stop()
+        return None if self.stopped else rc
+
+    def test(self, name, cmd, log, result):
+        """One test: it ran when it exits 0 and wrote its RESULT file."""
+        rc = self.child(name, cmd, log)
+        if rc is None:
+            return
+        if rc == 0 and os.path.exists(result):
+            self.ok += 1
+        else:
+            self.problems.append("%s failed (%s): %s" % (name, "exit %s" % rc if rc else "no result file", last_line(log)))
+
+    def running(self):
+        return self.t.is_alive()
+
+    def terminate(self):
+        with self.lock:
+            self.stopped, cur = True, self.cur
+        if cur:
+            cur.terminate()
+
     def stop(self):
-        if self.running():
-            try:
-                os.killpg(self.p.pid, signal.SIGTERM)
-            except OSError:
-                pass
+        self.terminate()
+        gone = self.cur.stop() if self.cur else True
+        self.t.join(5)
+        return gone
+
+    def outcome(self):
+        return self.ok, list(self.problems)
 
 
-class TasksRun:
-    """The three task profiles one after the other (h-tasks-start), in a thread; on vLLM each profile waits for an idle engine first.
+class TasksRun(ChildRun):
+    """The three task profiles one after the other (h-tasks-start); on vLLM each profile waits for an idle engine first.
     KIND ollama runs against the configured Ollama without a key (card 47); TASKS limits the task list (flag medium)."""
     def __init__(self, local, label, served, real, par, kind="vllm", tasks=None):
-        self.local, self.label, self.served, self.real, self.par = local, label, served, real, par
-        self.kind, self.tasks = kind, tasks
-        self.folders, self.cur, self.stopped = [], None, False
-        self.t = threading.Thread(target=self.body, daemon=True)
-        self.t.start()
+        super().__init__(local, label, served, real, kind)
+        self.par, self.tasks = par, tasks
+        self.start()
 
     def body(self):
         L = self.local
@@ -277,38 +407,23 @@ class TasksRun:
             out = os.path.join(L.results, "%s-%s-tasks-%s" % (L.stamp(), self.label, prof))
             os.makedirs(out, exist_ok=True)
             self.folders.append(os.path.basename(out))
-            log = os.path.join(out, "run.log")
-            if self.kind == "vllm":
-                self.cur = Proc("waitrun", ["bash", os.path.join(L.app, "waitrun.sh"), "25", "true"], log, env=L.env())
-                self.cur.p.wait()
-                if self.stopped:
-                    return
-            self.cur = Proc("tasks-" + prof, [sys.executable, os.path.join(L.app, "agent_tasks.py"), self.label,
-                                               os.path.join(out, "tasks-%s.json" % self.label), "--profile", prof, "--model", self.served,
-                                               "--real-model", self.real, "--reps", "3", "--parallel", str(self.par)] + L.engine_args(self.kind)
-                            + (["--tasks", ",".join(self.tasks)] if self.tasks else []), log, env=L.env())
-            self.cur.p.wait()
-
-    def running(self):
-        return self.t.is_alive()
-
-    def stop(self):
-        self.stopped = True
-        if self.cur:
-            self.cur.stop()
+            log, res = os.path.join(out, "run.log"), os.path.join(out, "tasks-%s.json" % self.label)
+            if self.kind == "vllm":   # its exit code does not count: agent_tasks.py refuses a busy engine itself
+                self.child("waitrun", ["bash", os.path.join(L.app, "waitrun.sh"), "25", "true"], log)
+            self.test("tasks-" + prof, [sys.executable, os.path.join(L.app, "agent_tasks.py"), self.label, res, "--profile", prof,
+                                        "--model", self.served, "--real-model", self.real, "--reps", "3", "--parallel", str(self.par)]
+                      + L.engine_args(self.kind) + (["--tasks", ",".join(self.tasks)] if self.tasks else []), log, res)
 
 
-class UtilityRun:
-    """The utility tests (h-utility-start, standard v4, card 40): graphify, compress, memorize and dream x 3 reps on the public fixture,
-    in a thread. Dream needs Honcho's prompt in the prompt cache (utility_prompts.py fetch, sha256-checked); without it the run goes
-    on without dream and the page shows dream as not run."""
+class UtilityRun(ChildRun):
+    """The utility tests (h-utility-start, standard v4, card 40): graphify, compress, memorize and dream x 3 reps on the public fixture.
+    Dream needs Honcho's prompt in the prompt cache (utility_prompts.py fetch, sha256-checked). Without it the other three still run,
+    and the missing dream test is reported as a problem of the entry (card 47)."""
     TASKS = ("graphify", "compress", "memorize", "dream")
 
     def __init__(self, local, label, served, real, kind="vllm"):
-        self.local, self.label, self.served, self.real, self.kind = local, label, served, real, kind
-        self.folders, self.cur, self.stopped = [], None, False
-        self.t = threading.Thread(target=self.body, daemon=True)
-        self.t.start()
+        super().__init__(local, label, served, real, kind)
+        self.start()
 
     def body(self):
         L = self.local
@@ -316,25 +431,14 @@ class UtilityRun:
         os.makedirs(out, exist_ok=True)
         self.folders.append(os.path.basename(out))
         log, cache = os.path.join(out, "run.log"), L.prompt_cache()
-        tasks = list(self.TASKS)
-        self.cur = Proc("utility-prompts", [sys.executable, os.path.join(L.app, "utility_prompts.py"), "fetch", "--cache", cache], log,
-                        env=L.env())
-        if self.cur.p.wait() != 0:
+        res, tasks = os.path.join(out, "utility-%s.json" % self.label), list(self.TASKS)
+        rc = self.child("utility-prompts", [sys.executable, os.path.join(L.app, "utility_prompts.py"), "fetch", "--cache", cache], log)
+        if rc:
             tasks.remove("dream")
-        if self.stopped:
-            return
-        self.cur = Proc("utility", [sys.executable, os.path.join(L.app, "utility.py"), self.label, os.path.join(out, "utility-%s.json" % self.label),
-                                    "--model", self.served, "--real-model", self.real, "--tasks", ",".join(tasks), "--reps", "3",
-                                    "--prompt-cache", cache] + L.engine_args(self.kind), log, env=L.env())
-        self.cur.p.wait()
-
-    def running(self):
-        return self.t.is_alive()
-
-    def stop(self):
-        self.stopped = True
-        if self.cur:
-            self.cur.stop()
+            self.problems.append("dream not run, its prompt could not be fetched into %s: %s" % (cache, last_line(log)))
+        self.test("utility", [sys.executable, os.path.join(L.app, "utility.py"), self.label, res, "--model", self.served,
+                              "--real-model", self.real, "--tasks", ",".join(tasks), "--reps", "3", "--prompt-cache", cache]
+                  + L.engine_args(self.kind), log, res)
 
 
 class Local:
@@ -401,9 +505,17 @@ class Local:
         return out
 
     def stop_all(self):
-        for p in self.procs:
-            p.stop()
+        """Stop every test this executor started, children included -> the names of those that would not stop."""
+        left = stop_procs(self.procs)
         self.procs = [p for p in self.procs if p.running()]
+        return left
+
+    def has_speed(self, folder):
+        """True when a copied speed folder holds the speed suite's result (it has only a log when the suite crashed)."""
+        try:
+            return any(f.startswith("vbench2-") and f.endswith(".json") for f in os.listdir(os.path.join(self.results, folder)))
+        except OSError:
+            return False
 
     def stack_copy(self, label):
         """h-stack-copy: the agent and task folders of LABEL get the stack.json of its ladder v2 (or speed) folder."""
@@ -502,6 +614,7 @@ class Night:
         self.logfile = log
         self.slot = self.job = None
         self.status = {}
+        self.ran, self.bad = 0, []   # the running entry: tests that ran, and why others did not
 
     # helpers
     def now(self):
@@ -528,9 +641,9 @@ class Night:
         except ApiError as e:
             self.lines.append("report failed: %s" % e)
 
-    def guard(self):
-        """Between polls: the slot end and the job's controls. Raises Stop when the running entry must end now."""
-        if self.now() >= self.end:
+    def guard(self, lead=0):
+        """Between polls: the slot end (LEAD seconds before it) and the job's controls. Raises Stop when the running entry must end now."""
+        if self.now() >= self.end - timedelta(seconds=lead):
             raise Stop("ended", "the slot ended")
         try:
             job = self.sched.job(self.slot["id"])
@@ -541,8 +654,9 @@ class Night:
         self.job = job
         self.report()
 
-    def wait(self, check, maxmin, what, guarded=True):
-        """Poll CHECK every poll_seconds until it says done (True) or failed (False); None after MAXMIN minutes."""
+    def wait(self, check, maxmin, what, guarded=True, lead=0):
+        """Poll CHECK every poll_seconds until it says done (True) or failed (False); None after MAXMIN minutes. A guarded wait ends LEAD
+        seconds before the slot end (guard)."""
         t0 = self.clock()
         while True:
             try:
@@ -556,12 +670,15 @@ class Night:
             if r is False:
                 self.log("%s: FAILED" % what)
                 return False
-            if self.clock() - t0 > maxmin * 60:
+            left = t0 + maxmin * 60 - self.clock()
+            if left <= 0:
                 self.log("%s: TIMEOUT after %d min" % (what, maxmin))
                 return None
-            self.sleep(self.poll)
+            if guarded:   # never sleep past the limit or the slot end
+                left = min(left, self.end.timestamp() - lead - self.clock())
+            self.sleep(max(0, min(self.poll, left)))
             if guarded:
-                self.guard()
+                self.guard(lead)
 
     def pause(self, minutes):
         t0 = self.clock()
@@ -653,11 +770,42 @@ class Night:
     def agents(self):
         return ((self.job or {}).get("settings") or {}).get("agents") or self.cfg.get("agents") or []
 
-    def run_local(self, procs, maxmin, what):
+    def problem(self, text):
+        self.log("PROBLEM: %s" % text)
+        self.bad.append(text)
+
+    def run_local(self, procs, maxmin, what, cur):
+        """Wait for the bench host tests PROCS. At the limit they are stopped, children included, before anything else starts."""
         self.step(what)
-        return self.wait(lambda: None if any(p.running() for p in procs) else True, maxmin, what)
+        done = self.wait(lambda: None if any(p.running() for p in procs) else True, maxmin, what, lead=LOCAL_LEAD)
+        left = stop_procs(procs)   # after a normal end too: a test may leave a child behind
+        cur["results"] = sorted(set(cur["results"] + [f for p in procs for f in getattr(p, "folders", None) or [getattr(p, "folder", None)] if f]))
+        for p in procs:
+            ran, bad = p.outcome()
+            self.ran += ran
+            for x in bad:
+                self.problem(x)
+        if not done:
+            self.problem("%s: stopped at the limit of %d min" % (what, maxmin))
+        if left:
+            self.problem("%s: still running after SIGKILL: %s" % (what, ", ".join(left)))
+
+    def verdict(self, cur):
+        """The entry's state from what ran: done, partial (some tests did not run) or failed (none did), the reasons in the note."""
+        cur["state"] = "done" if not self.bad else "partial" if self.ran else "failed"
+        if self.bad:
+            cur["note"] = "; ".join(([cur["note"]] if cur.get("note") else []) + self.bad)[:300]
+            self.log("%s %s: %s" % (cur["state"].upper(), cur["label"], cur["note"]))
+
+    def ladder(self, name, what, e, **kw):
+        self.step(what)
+        if self.remote_step(name, e, self.mins[name], real=e.real, **kw):
+            self.ran += 1
+        else:
+            self.problem("%s did not finish" % what)
 
     def run_entry(self, e, cur):
+        self.ran, self.bad = 0, []
         big, other = cutoffs(self.end, (self.job or {}).get("settings"))
         cut = big if e.has("big") else other
         if self.now() >= cut:
@@ -671,11 +819,9 @@ class Night:
             cur["state"] = "failed"
             return
         if not e.has("noladder") and not e.has("agentsonly"):
-            self.step("ladder v2")
-            self.remote_step("ladder2", e, self.mins["ladder2"], real=e.real, served=self.cfg["served_alias"])
+            self.ladder("ladder2", "ladder v2", e, served=self.cfg["served_alias"])
         if e.has("ladder1"):
-            self.step("ladder v1")
-            self.remote_step("ladder1", e, self.mins["ladder1"], real=e.real)
+            self.ladder("ladder1", "ladder v1", e)
         if not self.hold_alive(e.label):
             self.log("HOLD GONE before the agent cells: skipping agents and stamp (they would measure production under %s)" % e.label)
             self.transfer(e, cur)
@@ -684,17 +830,15 @@ class Night:
             return
         if e.tasks:
             procs = self.local.start_tasks(e.label, self.cfg["served_alias"], e.real, e.parallel)
-            cur["results"] += [f for p in procs for f in getattr(p, "folders", [])]
-            self.run_local(procs, self.mins["tasks"], "agent tasks (parallel %d)" % e.parallel)
-            cur["results"] = sorted(set(cur["results"] + [f for p in procs for f in getattr(p, "folders", [])]))
+            self.run_local(procs, self.mins["tasks"], "agent tasks (parallel %d)" % e.parallel, cur)
             if not self.hold_alive(e.label):
                 self.log("HOLD GONE during the agent tasks: results after the hold end measured production; check the task log times")
-                cur["note"] = "the hold ended during the agent tasks"
+                self.bad.append("the hold ended during the agent tasks")
         if e.utility and self.hold_alive(e.label):
             procs = self.local.start_utility(e.label, self.cfg["served_alias"], e.real)
-            cur["results"] += [f for p in procs for f in getattr(p, "folders", [])]
-            self.run_local(procs, self.mins["utility"], "utility tests")
-            cur["results"] = sorted(set(cur["results"] + [f for p in procs for f in getattr(p, "folders", [])]))
+            self.run_local(procs, self.mins["utility"], "utility tests", cur)
+        elif e.utility:
+            self.problem("utility tests not run: the hold was gone")
         if not e.has("noagents"):
             agents = self.agents()
             self.log("agent cells: %s%s" % (" ".join(agents), " (serial)" if e.has("serial") else ""))
@@ -703,18 +847,24 @@ class Night:
                 if not g:
                     continue
                 procs = self.local.start_a2a(e.label, g)
-                cur["results"] += [p.folder for p in procs if getattr(p, "folder", None)]
-                self.run_local(procs, self.mins["a2a"], "agent cells %s" % " ".join(g))
+                self.run_local(procs, self.mins["a2a"], "agent cells %s" % " ".join(g), cur)
         self.step("stamp")
-        self.remote_step("stamp", e, self.mins["stamp"])
+        if not self.remote_step("stamp", e, self.mins["stamp"]):
+            self.problem("the stamp did not finish: the results have no stack record")
         self.release(e)
         self.store.d["current"]["hold"] = False
         self.store.save()
+        before = set(cur["results"])
         self.transfer(e, cur)
+        speed = [f for f in cur["results"] if f not in before and f.endswith("-%s-speed" % e.label)]
+        if any(self.local.has_speed(f) for f in speed):
+            self.ran += 1
+        else:
+            self.problem("the speed suite left no result" if speed else "no speed folder came from the engine host")
         self.step("stack copy and rebuild")
         self.local.stack_copy(e.label)
         self.local.rebuild()
-        cur["state"] = "done"
+        self.verdict(cur)
 
     def run_ollama(self, e, cur):
         """An entry on the configured Ollama (card 47): no hold, so no ladders, stamp, release or engine-host folders; the utility
@@ -728,16 +878,13 @@ class Night:
         real = "ollama/" + e.real
         if e.utility:
             procs = self.local.start_utility(e.label, e.real, real, kind="ollama")
-            cur["results"] += [f for p in procs for f in getattr(p, "folders", [])]
-            self.run_local(procs, self.mins["utility"], "utility tests (ollama)")
+            self.run_local(procs, self.mins["utility"], "utility tests (ollama)", cur)
         if e.tasks:
             procs = self.local.start_tasks(e.label, e.real, real, e.parallel, kind="ollama", tasks=e.task_list)
-            cur["results"] += [f for p in procs for f in getattr(p, "folders", [])]
-            self.run_local(procs, self.mins["tasks"], "agent tasks (ollama, parallel %d)" % e.parallel)
-            cur["results"] = sorted(set(cur["results"] + [f for p in procs for f in getattr(p, "folders", [])]))
+            self.run_local(procs, self.mins["tasks"], "agent tasks (ollama, parallel %d)" % e.parallel, cur)
         self.step("rebuild")
         self.local.rebuild()
-        cur["state"] = "done"
+        self.verdict(cur)
 
     def close_entry(self, cur):
         cur["ended"] = self.now().isoformat(timespec="seconds")
@@ -748,7 +895,9 @@ class Night:
     def wind_down(self, e, cur, stop):
         """Stop the running entry and restore production (abort or slot end). Never guarded: it must finish."""
         self.log("STOP %s: %s" % (e.label, stop.note))
-        self.local.stop_all()
+        left = self.local.stop_all()
+        if left:
+            self.log("PROBLEM: still running after SIGKILL: %s" % ", ".join(left))
         try:
             if not e.ollama:   # an ollama entry holds nothing on the engine host
                 self.release(e, guarded=False)
@@ -756,7 +905,8 @@ class Night:
         except ApiError as x:
             self.log("wind down: %s (the switcheroo timer still ends the hold at the slot end)" % x)
         self.local.rebuild()
-        cur.update(state={"aborted": "aborted", "ended": "stopped at the slot end"}.get(stop.state, "failed"), note=stop.note)
+        cur.update(state={"aborted": "aborted", "ended": "stopped at the slot end"}.get(stop.state, "failed"),
+                   note="; ".join([stop.note] + self.bad)[:300])
 
     def run(self, slot, job):
         """Run JOB in SLOT until its entries are done, the job is stopped or aborted, or the slot ends -> final state."""
@@ -786,6 +936,10 @@ class Night:
                 done = self.store.done(slot["id"])
                 e = next((x for x in entries if x.label not in done), None)
                 if e is None:
+                    short = [x.label for x in entries if (done.get(x.label) or {}).get("state") != "done"]
+                    if short:   # the job reached its end, but the page must not read as a clean night
+                        note = "%d of %d entries are not done: %s" % (len(short), len(entries), ", ".join(short))
+                        note = note[:300]
                     break
                 cur = {"label": e.label, "state": "running", "started": self.now().isoformat(timespec="seconds"), "note": "", "results": []}
                 done[e.label] = cur
@@ -873,6 +1027,8 @@ def serve(cfg, sched, engine, local, store, night, once=False, sleep=time.sleep)
             for slot in sched.current(cfg["resource"]):
                 if slot.get("kind") != "bench":
                     continue
+                if night.now() >= when(slot["end"]) - timedelta(seconds=LOCAL_LEAD):
+                    continue   # its tests have just been stopped for the slot end: nothing starts any more
                 job = sched.job(slot["id"])
                 if job and job.get("control", "run") == "run" and pending(store, slot["id"], job):
                     night.run(slot, job)
