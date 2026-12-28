@@ -111,6 +111,21 @@ class HoldLimit(unittest.TestCase):
                     sleep=lambda s: t.__setitem__(0, t[0] + s), now=lambda: t[0])
         self.assertEqual(seen[0][seen[0].index("--max-hold-minutes") + 1], "420")
 
+    def test_hold_hands_its_booking_to_recipe_swap(self):
+        """Card 35: the booking id reaches recipe_swap as env, and a run without a booking inherits none."""
+        os.environ["BENCH_SLOT"] = "wffffffff"; self.addCleanup(os.environ.pop, "BENCH_SLOT", None)
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.SIG_DFL); self.addCleanup(signal.signal, signal.SIGHUP, signal.SIG_DFL)
+        for args, want in ((["--slot", "w1234abcd"], "w1234abcd"), ([], None)):
+            a = bx.parser().parse_args(["hold", "--recipe", "r-gw", "--label", "lab"] + args)
+            tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+            a.state_dir, a.results, a.key_file = os.path.join(tmp.name, "s"), os.path.join(tmp.name, "r"), "/dev/null"
+            envs, t = [], [0.0]
+            bx.run_hold(a, probes={"busy": lambda: 0, "healthy": lambda: False, "serves": lambda m: False},
+                        popen=lambda cmd, **k: envs.append(k["env"]) or FakeChild(rc_after=1, rc=1),
+                        sleep=lambda s: t.__setitem__(0, t[0] + s), now=lambda: t[0])
+            self.assertEqual(envs[0].get("BENCH_SLOT"), want)
+            self.assertIn("PATH", envs[0])
+
 
 class RecipeSwapHoldArg(unittest.TestCase):
     def test_recipe_swap_has_the_limit_and_no_fixed_loop(self):
@@ -183,6 +198,7 @@ class ExecBench(unittest.TestCase):
         # card BGL-48: the hold's own limit is the hold's minutes, so the slot-end timer stops it, not a fixed 3 h
         i = sr[0].index("--max-hold-minutes")
         self.assertEqual(sr[0][i + 1], "420")
+        self.assertEqual(sr[0][sr[0].index("--slot") + 1], HOLD["slot"])   # card 35: the booking id goes into the run manifest
         self.assertEqual(sr[1][-3:], ["systemctl", "stop", bx.HOLD_UNIT + ".service"])
         self.assertEqual(bx.read_status(self.state, "hold")["state"], "starting")
 

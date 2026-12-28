@@ -325,7 +325,8 @@ def git_commit(path):
 
 def stamp(recipe_path, out_dir, live=None, bench=None, source=None):
     """source: where the recipe came from when it was not read from a git checkout or a deployed copy, for example
-    {"store": "recipes.sqlite", "version": 3} from recipes.py; it replaces the recipe_git lookup in the manifest."""
+    {"store": "recipes.sqlite", "version": 3} from recipes.py; it replaces the recipe_git lookup in the manifest.
+    BENCH_SLOT: the window scheduler booking the run belongs to (card 35, set by bench_remote.py), kept as manifest slot."""
     r = load(recipe_path)
     errs = validate(r)
     if errs:
@@ -347,6 +348,9 @@ def stamp(recipe_path, out_dir, live=None, bench=None, source=None):
                 "recipe_sha256": recipe_hash(r), "recipe_git": source if source else git_commit(recipe_path),
                 "recipe_state": r["provenance"]["state"],
                 "live": live, "bench": bench or {}, "drift": drift, "clean": not drift}
+    slot = os.environ.get("BENCH_SLOT", "")
+    if slot:
+        manifest["slot"] = slot
     with open(os.path.join(out_dir, "manifest.json"), "w") as f:
         json.dump(manifest, f, indent=1)
     with open(os.path.join(out_dir, "recipe.json"), "w") as f:

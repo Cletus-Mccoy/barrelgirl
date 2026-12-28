@@ -198,7 +198,10 @@ def _hold(a, p, st, log, popen, sleep, now):
            "--max-hold-minutes", str(getattr(a, "max_hold_minutes", 180))]
     if a.results:
         cmd += ["--results", a.results]
-    stop["child"] = child = popen(cmd, stdout=log, stderr=subprocess.STDOUT)
+    env = {k: v for k, v in os.environ.items() if k != "BENCH_SLOT"}
+    if getattr(a, "slot", ""):
+        env["BENCH_SLOT"] = a.slot   # into the run manifest (card 35); as env, so a recipe_swap from before it still starts
+    stop["child"] = child = popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env)
     manifest = os.path.join(a.results or br.results_dir(), a.label, "manifest.json")
     ready = False
     while child.poll() is None:
@@ -325,6 +328,7 @@ def parser():
         if name == "hold":
             p.add_argument("--recipe", required=True)
             p.add_argument("--swap-tool", default="/usr/local/sbin/recipe_swap.py")
+            p.add_argument("--slot", default="", help="the booked slot the hold runs in, recorded in the run manifest (card 35)")
             p.add_argument("--startup-timeout", type=int, default=2400)
             p.add_argument("--idle-max", type=int, default=3600, help="seconds to wait for an idle engine before giving up")
             p.add_argument("--max-hold-minutes", type=int, default=180, help="passed to recipe_swap: the hold's own limit; switcheroo_exec "
@@ -338,7 +342,7 @@ def main(argv=None):
     a = parser().parse_args(argv)
     if os.geteuid() != 0:
         sys.exit("bench_remote.py runs as root, started by switcheroo_exec.py")
-    req = {"action": "bench-hold", "recipe": a.recipe, "label": a.label, "real": a.real, "slot": "w00000000", "minutes": 60} \
+    req = {"action": "bench-hold", "recipe": a.recipe, "label": a.label, "real": a.real, "slot": a.slot or "w00000000", "minutes": 60} \
         if a.cmd == "hold" else {"action": "bench-step", "step": a.step, "label": a.label, **({"real": a.real} if a.real else {}),
                                  **({"served": a.served} if getattr(a, "served", "") else {})}
     errs = check_request(req)

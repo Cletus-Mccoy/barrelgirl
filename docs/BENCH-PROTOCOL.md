@@ -77,7 +77,7 @@ version stamps which parts a run was measured with (`stamp.py` records it beside
 | `vbench2-*.json` | `vbench2.py` | speed suite by prompt size |
 | `*.agents.json` + `transcripts/<target>__<agent>/<protocol>-<episode>-<n>.json` | `a2a_episodes.py`, `agent_episodes.py` | agent episodes |
 | `discovery-*.json` | `a2a_discovery.py` | discovery tasks |
-| `manifest.json` | `recipe_swap.py` | recipe, image, version, drift |
+| `manifest.json` | `recipe_swap.py` | recipe, image, version, drift, and `slot`: the booking of a scheduled run |
 | `ladder-<label>.json` | `ladder.py` | context ladder |
 | `ladder-<label>.json` with `"suite": "ladder2"` (folder `<ts>-<label>-ladder2`) | `ladder2.py` | context ladder v2, multi-step sessions |
 | `tasks-<label>.json` with `"suite": "tasks"` (folder `<ts>-<label>-tasks-<profile>`) | `agent_tasks.py` | agent tasks on a standard tool profile |

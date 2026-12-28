@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for llm-bench recipes: the example recipe validates, hashing is stable, the manifest records drift."""
-import copy, json, sys, tempfile, unittest
+import copy, json, os, sys, tempfile, unittest
 from pathlib import Path
 
 ROLE = Path(__file__).resolve().parents[1]
@@ -44,6 +44,14 @@ class RecipeTests(unittest.TestCase):
             self.assertFalse(m["clean"]); self.assertEqual(len(m["drift"]), 2)
             self.assertEqual(json.loads(Path(d, "manifest.json").read_text())["recipe_sha256"], br.recipe_hash(br.load(str(RECIPES[0]))))
             self.assertTrue(Path(d, "recipe.json").exists())
+            self.assertNotIn("slot", m)
+            os.environ["BENCH_SLOT"] = "w1234abcd"   # card 35: the booking of a scheduled run
+            try:
+                br.stamp(str(RECIPES[0]), d)
+            finally:
+                del os.environ["BENCH_SLOT"]
+            with open(os.path.join(d, "manifest.json")) as f:
+                self.assertEqual(json.load(f)["slot"], "w1234abcd")
             ok = br.stamp(str(RECIPES[0]), d, live={"vllm_version": "0.34.1rc1.dev337", "engine_idle": True})
             self.assertTrue(ok["clean"])
 

@@ -186,7 +186,7 @@ class Exec:
                                 sys.executable, me, "hold", "--recipe", req["recipe"], "--label", req["label"], "--real", req["real"],
                                 "--swap-tool", self.swap_tool,
                                 # the hold lasts as long as its revert timer (the slot end), not a fixed 3 h (card BGL-48)
-                                "--max-hold-minutes", str(req["minutes"])] + common)
+                                "--max-hold-minutes", str(req["minutes"]), "--slot", req["slot"]] + common)
             if rc:
                 bx.write_status(self.state, "hold", {"label": req["label"], "state": "failed", "note": "systemd-run failed"})
                 return res({"state": "failed", "errors": ["systemd-run: " + out.strip()[-400:]]})
