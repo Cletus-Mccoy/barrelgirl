@@ -229,6 +229,8 @@ class LaneAtlas(unittest.TestCase):
         big = next(r for r in self.build()["modes"]["std"]["ents"] if r["lane"] == "chat")
         self.assertEqual(big["ready"]["score"], round(big["agents"]["best"] * big["ladder"]["min"] / 100, 1))
         self.assertTrue(big["ready"]["provisional"])   # ladder to 60k is provisional on the chat bar, as before
+        self.assertEqual(big["ready"]["cells_short"], "3 of 9 agent cells")
+        self.assertIn("provisional: context only to 60k, only 3 of 9 agent cells", big["read"]["text"])
         self.assertEqual([p["name"] for p in big["evidence"]["parts"]], ["agents", "context ladder", "ladder v2", "agent tasks", "agent load", "utility"])
         self.assertEqual(big["evidence"]["parts"][1]["max"], float(sum(bench_atlas.LADDER_WEIGHTS.values())))
         self.assertEqual(big["gaps"], ["agent cells (3 of 9)", "ladder v2 (multi-step)", "agent tasks", "agent load speed", "utility tests", "production"])

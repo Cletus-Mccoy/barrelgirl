@@ -310,6 +310,43 @@ def unreached_reason(texts):
     return "context_too_small" if any(CONTEXT_RE.search(t or "") for t in texts) else "never_reached_model"
 
 
+# Cells saved before the token counter was read per episode carry no reached_model. A2A runs never recorded steps or prompt tokens
+# either, so zeros prove nothing. What such a cell does hold is the agent's own words and the duration: a broken agent ends every
+# episode within seconds, with its own notice about the context window or as a failed task without any text.
+BROKEN_SECONDS = 15   # the broken cells took 3 to 11 seconds; a task that ran into a limit takes 100 and more
+AGENT_NOTICE = re.compile(r"context compression (is|was) (temporarily )?paused|maximum context length", re.I)
+
+
+def _broken_agent(r, text):
+    """True when one saved episode shows a broken agent. text: the transcript's final text, None when there is no transcript."""
+    if r.get("passed") or r.get("reached_model") or r.get("steps") or r.get("prompt_tokens") or r.get("completion_tokens"):
+        return False
+    if r.get("reached_model") is False:
+        return True
+    if text is None or (r.get("seconds") or 0) > BROKEN_SECONDS:
+        return False
+    return bool(AGENT_NOTICE.search(text)) or (r.get("outcome") == "agent_failed" and not text.strip())
+
+
+def mark_unreached(rep, final_text):
+    """Mark a saved A2A report whose agent never reached the model as not runnable, in memory, the way a live run is written:
+    invalid with the reason, and reached_model False on every episode. final_text(run) gives an episode's final text or None.
+    All or nothing: at least 3 episodes, and every one of them has to show a broken agent. One solved episode proves that the
+    model was reached, and so does any other answer. API errors are never scored and do not count. True when it marked."""
+    if rep.get("invalid"):
+        return False
+    runs = [r for r in rep.get("runs", []) if r.get("protocol") == "a2a" and not r.get("api_error")]
+    if len(runs) < 3 or any(r.get("passed") for r in runs):
+        return False
+    texts = [final_text(r) for r in runs]
+    if not all(_broken_agent(r, t) for r, t in zip(runs, texts)):
+        return False
+    for r in runs:
+        r["reached_model"] = False
+    rep["invalid"] = {"reason": unreached_reason(texts), "evidence": next((t for t in texts if t), "")[:300], "inferred": True}
+    return True
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "rescore":
         rp = argparse.ArgumentParser(prog="a2a_episodes.py rescore", description="re-score saved agent cells from their transcripts with the current rules")

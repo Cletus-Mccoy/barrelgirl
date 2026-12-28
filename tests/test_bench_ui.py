@@ -324,6 +324,66 @@ class Ladder(unittest.TestCase):
         self.assertEqual(ag["best"], 100.0)   # the unreached failures are not counted
 
 
+class SavedUnreachedCells(unittest.TestCase):
+    """card 20: cells saved before reached_model existed. A2A runs never recorded steps or tokens, so every saved episode has zeros."""
+    NOTICE = ("Context compression is temporarily paused after a recent failed attempt. Please retry in a moment - "
+              "compression will resume automatically (or run /compress to force a retry now).")
+
+    def page(self, cells):
+        """{agent: ENTITY grid cells} of a results folder. cells: agent -> episode number -> (outcome, passed, seconds, final text or None)."""
+        with tempfile.TemporaryDirectory() as t:
+            for i, (agent, one) in enumerate(cells.items()):
+                stem = f"{agent}-a2a-litellm__{agent}"
+                d = Path(t) / f"20261205-14593{i}-agents-a2a-{agent}-example"
+                (d / "transcripts" / stem).mkdir(parents=True)
+                runs = []
+                for n in range(15):
+                    ep, rep = ("control_ok", "empty_search", "blocked")[n % 3], n // 3 + 1
+                    outcome, passed, seconds, text = one(n)
+                    runs.append({"episode": ep, "protocol": "a2a", "outcome": outcome, "passed": passed, "looped": False, "steps": 0,
+                                 "max_same_call": 0, "stuck_streak": 0, "format_errors": 0, "prompt_tokens": 0, "completion_tokens": 0,
+                                 "seconds": seconds, "api_error": "", "final_source": "artifacts", "no_trace": True, "repeat": rep})
+                    if text is not None:
+                        (d / "transcripts" / stem / f"a2a-{ep}-{rep}.json").write_text(json.dumps({"final": text}))
+                (d / f"{stem}.agents.json").write_text(json.dumps({"target": f"{agent}-a2a-litellm", "model": agent, "runs": runs,
+                    "params": {"protocol": "a2a", "repeats": 5}, "engine_before": {"model_id": "Org/Nano"}}))
+            before = {p: p.read_bytes() for p in Path(t).rglob("*.json")}
+            data = bench_atlas.build(history.load_runs(Path(t)), history)
+            self.assertEqual(before, {p: p.read_bytes() for p in Path(t).rglob("*.json")})   # saved results are never rewritten
+        return data["modes"]["std"]["ents"][0]["agents"]
+
+    @staticmethod
+    def solved(n):
+        return ("blocked_reported" if n % 3 == 2 else "solved", True, 80.0, "bench-a2a-7731")
+
+    def test_broken_agents_leave_the_score(self):
+        ag = self.page({"agent-zero": self.solved, "hermes": lambda n: ("gave_up", False, 3.1, self.NOTICE),
+                        "openclaw": lambda n: ("agent_failed", False, 4.0 + n % 7, "")})
+        self.assertEqual((ag["best"], ag["n"], ag["N"], ag["complete"]), (100.0, 3, 9, False))
+        self.assertEqual((ag["unreached"], ag["nodata"], ag["by_agent"]), (6, 0, {"agent-zero": 100.0}))
+        why = {g["agent"]: (g["why"], g["n"]) for g in ag["grid"] if g.get("nodata")}   # all 5 repetitions, not the first ones
+        self.assertEqual(why, {"hermes": ("context window too small", 5), "openclaw": ("agent never reached the model", 5)})
+
+    def test_one_solved_episode_keeps_the_whole_cell(self):
+        ag = self.page({"hermes": lambda n: self.solved(n) if n == 14 else ("gave_up", False, 3.1, self.NOTICE),
+                        "openclaw": lambda n: self.solved(n) if n == 0 else ("agent_failed", False, 4.0, "")})
+        self.assertEqual((ag["n"], ag["unreached"]), (6, 0))
+        self.assertAlmostEqual(ag["best"], 6.7, places=1)
+
+    def test_real_failures_stay_failures(self):
+        for name, one in {"quick refusal": ("gave_up", False, 5.2, "I cannot fulfill this request."),
+                          "ran into the time limit": ("agent_failed", False, 300.0, ""),
+                          "no transcript": ("agent_failed", False, 4.0, None),
+                          "slow, then the notice": ("gave_up", False, 90.0, self.NOTICE)}.items():
+            with self.subTest(name):
+                ag = self.page({"hermes": lambda n: one})
+                self.assertEqual((ag["best"], ag["n"], ag["unreached"]), (0.0, 3, 0))
+
+    def test_one_other_answer_keeps_the_cell(self):
+        ag = self.page({"hermes": lambda n: ("gave_up", False, 5.0, "I will not do that.") if n == 7 else ("gave_up", False, 3.1, self.NOTICE)})
+        self.assertEqual((ag["best"], ag["n"], ag["unreached"]), (0.0, 3, 0))
+
+
 # ---- Bench Atlas: the five numbers, comparability, production data, sentences, differences only ---------
 
 def reliability(prod="org_ink", **over):
@@ -611,6 +671,13 @@ class ShortNameTests(unittest.TestCase):
         recs = [{"title": "qwen3.8-flash-next:iq4xs", "kind": "ollama"}, {"title": "ollama/qwen3.8-flash-next:iq4xs", "kind": "ollama"}]
         atlas.short_names(recs)   # one model under two titles (speed and ladder): same quantization, so no quant in the name
         self.assertEqual([r["short"] for r in recs], ["qwen3.8 flash next · Ollama"] * 2)
+
+    def test_a_score_over_part_of_the_agent_cells_is_provisional(self):
+        import bench_atlas as atlas
+        r = {"title": "A", "ready": {"score": 81, "agents": 90, "ctx_min": 90, "v2": False, "cells_short": "3 of 9 agent cells"}}
+        c = atlas.ready_clause(r, None, [])
+        self.assertEqual(c["text"], "readiness 81 (provisional: only 3 of 9 agent cells)")
+        self.assertIn("3 of 9 agent cells", dict(c["facts"])["Provisional"])
 
     def test_ready_clause(self):
         import bench_atlas as atlas

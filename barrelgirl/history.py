@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bench_ui  # noqa: E402
+from a2a_episodes import mark_unreached  # noqa: E402
 import hardware  # noqa: E402
 import recipes  # noqa: E402
 from summarize import rows_for  # noqa: E402
@@ -94,6 +95,15 @@ def run_hardware(d, stack, extras, default=None):
     return hwb
 
 
+def final_text(folder, r):
+    """The final text of one saved A2A episode, or None without a readable transcript."""
+    try:
+        text = json.loads((folder / f"a2a-{r.get('episode')}-{r.get('repeat', 1)}.json").read_text()).get("final")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return text if isinstance(text, str) else None
+
+
 def load_runs(root):
     runs = []
     default = hardware_default(root)
@@ -122,7 +132,9 @@ def load_runs(root):
                 continue
             if f.name.endswith(".agents.json"):
                 try:
-                    agents.append(json.loads(f.read_text()))
+                    rep = json.loads(f.read_text())
+                    mark_unreached(rep, lambda r, t=d / "transcripts" / f.name[: -len(".agents.json")]: final_text(t, r))
+                    agents.append(rep)
                 except (ValueError, OSError):
                     pass
                 continue

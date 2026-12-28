@@ -113,6 +113,15 @@ def outcome_text(outcomes):
     return ", ".join(f"{k} {v}" for k, v in sorted(outcomes.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
+UNREACHED = {"context_too_small": "context window too small", "never_reached_model": "agent never reached the model"}
+
+
+def unreached_text(outcomes):
+    """Why a cell is not runnable (card 20) in plain words, '' for any other cell."""
+    why = next((k.partition(":")[2] for k in outcomes if k.startswith("not_runnable:")), "")
+    return UNREACHED.get(why, why)
+
+
 def transcript_links(entry, agent, ep, cap=5):
     run, stem = entry["run"], entry.get("stem") or ""
     root = Path(run["path"]) / "transcripts" if run.get("path") else None
@@ -139,7 +148,7 @@ def agent_record(fe, a2a_cells):
         us = lad.usable(es)
         if not us:   # only runs without any reply text: shown as no data, not scored (card 1215)
             l = lad.pick_latest(es)
-            grid.append({"agent": c[1], "ep": c[2], "nodata": True, "passed": None, "n": l["n"], "loop": None, "mode": outcome_text(l["outcomes"]),
+            grid.append({"agent": c[1], "ep": c[2], "nodata": True, "why": unreached_text(l["outcomes"]), "passed": None, "n": l["n"], "loop": None, "mode": outcome_text(l["outcomes"]),
                          "when": l["when"][:10], "dir": l["run"]["dir"], "hash": l["hash"], "partial": False, "empty": l["empty"], "no_trace": l["no_trace"],
                          "latest": None, "links": transcript_links(l, c[1], c[2])})
             continue
@@ -151,7 +160,7 @@ def agent_record(fe, a2a_cells):
                      "links": transcript_links(b, c[1], c[2])})
     return {"best": num(sc["best"]), "latest": num(sc["latest"]), "n": sc["n"], "N": sc["N"], "complete": sc["complete"],
             "partial": any(g["partial"] for g in grid), "empty": sum(g["empty"] for g in grid if not g.get("nodata")),
-            "nodata": sum(1 for g in grid if g.get("nodata")),
+            "nodata": sum(1 for g in grid if g.get("nodata") and not g["why"]), "unreached": sum(1 for g in grid if g.get("nodata") and g["why"]),
             "by_agent": {a: num(100 * sum(v) / len(v)) for a, v in per_agent.items()},
             "grid": grid}
 
@@ -610,6 +619,8 @@ def agent_clause(r, base, flags):
         notes.append(f"{a['n']} of {a['N']} cells")
     if a.get("nodata"):
         notes.append(f"{a['nodata']} cell{'s' if a['nodata'] > 1 else ''} without reply text, not scored")
+    if a.get("unreached"):
+        notes.append(f"{a['unreached']} cell{'s' if a['unreached'] > 1 else ''} not runnable, not scored")
     if base is None or not base["agents"]:
         text = f"agents {a['best']:.0f}%"
     else:
@@ -629,7 +640,10 @@ def ready_clause(r, base, flags):
         return None
     facts = [[f"{r['title']} agent readiness", f"{g['score']:.0f} = agents {g['agents']:.0f}% x weakest context rung {g['ctx_min']:.0f}%" + (" (ladder v2)" if g["v2"] else "")]]
     b = (base or {}).get("ready")
-    prov = f" (provisional: context only to {round((g.get('depth') or 0) / 1000)}k)" if g.get("provisional") else ""
+    why = ([f"context only to {round((g.get('depth') or 0) / 1000)}k"] if g.get("provisional") else []) + ([f"only {g['cells_short']}"] if g.get("cells_short") else [])
+    prov = f" (provisional: {', '.join(why)})" if why else ""
+    if g.get("cells_short"):
+        facts.append(["Provisional", f"the agent score rests on {g['cells_short']}; the others have no usable result yet"])
     if g.get("provisional"):
         facts.append(["Provisional", "the context ladder of this model stops at %sk; the weakest rung past it is not known yet" % round((g.get("depth") or 0) / 1000)])
     if not b:
@@ -801,6 +815,8 @@ def entity_record(e, idx, std, include_nc, cells, rel):
                  "partial": not ag["complete"] or not lg["complete"],
                  # the weakest rung only counts over the depth that was run: a ladder that stops short (v2 sessions end at 40k) is provisional
                  "provisional": bool(lg.get("v2")) or (lg.get("max_tokens") or 0) < 100000, "depth": lg.get("max_tokens"),
+                 # a score over part of the agent cells is provisional too (card 20): every model runs the full suite, so it ranks below the models that did
+                 "cells_short": f"{ag['n']} of {ag['N']} agent cells" if ag["n"] < ag["N"] else "",
                  "latest": round(ag["latest"] * lg["min"] / 100, 1) if ag.get("latest") is not None else None}
     return {"id": e["key"], "model": m.key, "ready": ready, "uready": utility_ready(uy, lg, l2), "lane": lane, "lane_why": ln["why"],
             "kind": st.get("kind", "vllm"), "title": e["title"], "org": m.org, "variant": e["variant"], "color": idx % 8, "params": params, "weights": WEIGHTS.get(m.key),
@@ -890,7 +906,7 @@ def build_mode(ents, std, include_nc, rel):
     cells = lad.universe(fents)
     recs = [entity_record(e, i, std, include_nc, cells, rel) for i, e in enumerate(ents)]
     # models with the most of the five numbers first (rail, pickers, tables), colours handed out in that order
-    recs = sorted((r for r in recs if not r["empty"]), key=lambda r: (-sum(1 for k in ("speed", "agents", "ladder", "ladder2", "prod") if r[k]), -((r["ready"] or {}).get("score") or 0), r["title"].lower()))
+    recs = sorted((r for r in recs if not r["empty"]), key=lambda r: (-sum(1 for k in ("speed", "agents", "ladder", "ladder2", "prod") if r[k]), bool((r["ready"] or {}).get("cells_short")), -((r["ready"] or {}).get("score") or 0), r["title"].lower()))
     short_names(recs)
     prod_key, how = production_model(rel, recs)
     reads(recs, prod_key)

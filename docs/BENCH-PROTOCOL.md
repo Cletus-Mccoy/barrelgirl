@@ -319,7 +319,10 @@ A filled-in block has `"backfilled": true` and `"probed": null`. Without `HARDWA
   engine a prompt (context window too small for its prompt, compression paused, a format failure); null means unknown (no engine url, no
   `/metrics`, Ollama). Such runs are never scored. When the first 3 episodes of a cell all have `reached_model: false`, `a2a_episodes.py`
   writes the report with `"invalid": {"reason": "context_too_small" | "never_reached_model", "evidence": "<first agent text>"}` and stops
-  (non-zero exit). The page shows the cell as no data, "not_runnable:<reason>", and leaves it out of the agent score.
+  (non-zero exit). The page shows the cell as not runnable with the reason and leaves it out of the agent score.
+  Cells without `reached_model` (saved before it existed, or run without `/metrics`) are judged when the page loads them, and the files stay
+  as they are: a cell of at least 3 episodes is not runnable when every episode ended within 15 seconds with the agent's own context window
+  notice, or failed without any text. One solved episode, or any other answer, proves that the model was reached and keeps the whole cell.
 
 ## Running the context ladder and stamping a run (card 1114)
 
