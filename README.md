@@ -33,6 +33,7 @@ results/
   weights.json                  # optional, from weights.py: model size in GB for the chart (optional params, lane override)
   bench.sqlite                  # result tables (rebuilt on every render) and the recipe store (kept)
   index.html                    # rendered by history.py
+  bench-latest.md               # the same results as one Markdown note with a changelog (state in bench-latest.json)
 ```
 
 ```

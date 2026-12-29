@@ -373,8 +373,8 @@ def agent_setups(runs, names):
     return sorted(out, key=lambda x: x["epoch"], reverse=True)
 
 
-def render(runs, switcheroo=False):
-    return bench_ui.render(runs, sys.modules[__name__], switcheroo)
+def render(runs, switcheroo=False, data=None):
+    return bench_ui.render(runs, sys.modules[__name__], switcheroo, data)
 
 
 # row key -> (metric name, help). Values are the latest run per target/model/streams.
@@ -572,13 +572,25 @@ def main():
     write_sqlite(root, runs)
     (root / "metrics.txt").write_text(prometheus_text(runs))
     write_switcheroo_page(root)   # before the bench page, which links to it only when it is there
-    (root / "index.html").write_text(render(runs, switcheroo=(root / "switcheroo.html").exists()))
+    import bench_atlas   # imported here, like bench_ui.render does
+    data = bench_atlas.build(runs, sys.modules[__name__])
+    (root / "index.html").write_text(render(runs, switcheroo=(root / "switcheroo.html").exists(), data=data))
+    write_latest_note(root, data)
     for asset in sorted((Path(__file__).resolve().parent / "static").glob("*")):  # favicon and brand mark the page links to
         (root / asset.name).write_bytes(asset.read_bytes())
     (root / "history.json").write_text(json.dumps(
         [{"run": r["dir"], "when": r["when"], "label": r["label"], "meta": r["meta"], "rows": r["rows"]}
          for r in runs], indent=1))
     print(f"history: {len(runs)} runs -> {root / 'index.html'}")
+
+
+def write_latest_note(root, data):
+    """bench-latest.md next to the page (card 57). A nicety for other tools: a problem with it never stops the page build."""
+    try:
+        import bench_latest
+        bench_latest.write(root, data, datetime.now(project_tz()).strftime("%Y-%m-%d %H:%M"))
+    except Exception as e:  # noqa: BLE001
+        print(f"bench-latest.md: not written ({type(e).__name__}: {e})")
 
 
 def write_switcheroo_page(root):

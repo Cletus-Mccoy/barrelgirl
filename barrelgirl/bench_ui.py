@@ -325,9 +325,10 @@ def vbench_ttft(vb, size):
 
 # ---- page ---------------------------------------------------------------------------------------
 
-def render(runs, h, switcheroo=False):
+def render(runs, h, switcheroo=False, data=None):
+    """The page. data: bench_atlas.build(runs, h) when the caller already has it."""
     import bench_atlas as atlas   # imported here: bench_atlas imports this module
     import bench_atlas_page as shell
-    data = atlas.build(runs, h)
+    data = data or atlas.build(runs, h)
     sub = f"{len(data['modes']['all']['ents'])} models · {len(runs)} runs" + (f" · latest {data['latest'][:10]}" if data["latest"] else "")
     return shell.page(atlas.to_json(data), sub, switcheroo)

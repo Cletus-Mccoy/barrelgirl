@@ -4,6 +4,11 @@ The history page (`history.py` with `bench_ui.py`, `bench_atlas.py`, `bench_atla
 directory named `<YYYYMMDD>-<HHMMSS>-<label>`. This file is the contract between the bench scripts that write results and the page.
 Old runs stay readable: a file that is missing is shown as unknown, never as an error.
 
+**The note** (card 57): every render also writes `bench-latest.md` next to `index.html`, from the same data: one table per lane (speed, A2A
+per agent, ladders, agent tasks, readiness, evidence), the newest runs, what each model still misses of the standard, and a changelog of
+the last 30 changes (new runs per model, readiness moves, models added or gone). `bench-latest.json` holds what the previous render showed;
+without it the changelog starts again. Copy the note, not the page: its headings stay the same, the page's markup does not.
+
 ## The bench standard (card 29)
 
 **Every model is held to the same standard. Nothing is optional.** The suite is defined once, in `barrelgirl/standard.py`; the evidence
