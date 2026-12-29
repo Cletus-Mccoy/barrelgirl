@@ -21,7 +21,7 @@ the page compares only equal prompt hashes.
 
 usage: utility_prompts.py fetch [--cache DIR]      download and render the Honcho dream prompt (needs network once)
        utility_prompts.py show [--cache DIR]       print the prompt records (sources and hashes) as JSON"""
-import argparse, ast, hashlib, json, os, sys, urllib.request
+import argparse, ast, hashlib, http.client, json, os, sys, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPT_DIR = os.path.join(HERE, "fixtures", "utility", "prompts")
@@ -233,23 +233,39 @@ def render_dream(texts, observed, peer_card=None):
     return system, user, tools
 
 
+def _download(path, digest, local):
+    """One pinned Honcho file into the cache. Checked before it is stored and moved in place whole, so a stopped download leaves nothing."""
+    url = HONCHO["raw"].format(commit=HONCHO["commit"], path=path)
+    try:
+        with urllib.request.urlopen(url, timeout=60) as r:
+            data = r.read()
+    except (OSError, http.client.HTTPException) as e:   # URLError and timeouts are OSError; a cut off answer is an HTTPException
+        raise SystemExit("cannot download the Honcho dream prompt (%s at %s): %s" % (path, HONCHO["commit"][:8], e))
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise SystemExit("sha256 mismatch for %s: refusing the download" % path)
+    os.makedirs(os.path.dirname(local), exist_ok=True)
+    with open(local + ".part", "wb") as f:
+        f.write(data)
+    os.replace(local + ".part", local)
+
+
 def honcho_texts(cache=DEFAULT_CACHE, download=False):
+    """The pinned Honcho source files from the cache. download=True fetches a missing file and replaces a damaged one."""
     texts = []
     for path, digest in HONCHO["files"].items():
         local = os.path.join(cache, "honcho-" + HONCHO["version"], path)
-        if not os.path.exists(local):
-            if not download:
-                raise FileNotFoundError(local)
-            os.makedirs(os.path.dirname(local), exist_ok=True)
-            data = urllib.request.urlopen(HONCHO["raw"].format(commit=HONCHO["commit"], path=path), timeout=60).read()
-            if hashlib.sha256(data).hexdigest() != digest:
-                raise SystemExit("sha256 mismatch for %s: refusing the download" % path)
-            with open(local, "wb") as f:
-                f.write(data)
-        with open(local, "rb") as f:
-            data = f.read()
-        if hashlib.sha256(data).hexdigest() != digest:
-            raise SystemExit("sha256 mismatch for cached %s" % local)
+        for last in (not download, True):
+            data = None
+            if os.path.exists(local):
+                with open(local, "rb") as f:
+                    data = f.read()
+            if data is not None and hashlib.sha256(data).hexdigest() == digest:
+                break
+            if last:
+                if data is None:
+                    raise FileNotFoundError(local)
+                raise SystemExit("sha256 mismatch for cached %s: run utility_prompts.py fetch to replace it" % local)
+            _download(path, digest, local)
         texts.append(data.decode("utf-8"))
     return texts
 

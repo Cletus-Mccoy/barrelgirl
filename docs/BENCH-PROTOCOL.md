@@ -242,7 +242,7 @@ Honcho version. The page counts a utility result only on today's fixture hash an
 compress 2, memorize 2, dream 3, by repetitions out of 3. The overall utility score uses the same weights (see Lanes above). Run, with the engine kinds of the other suites:
 
 ```
-python3 utility_prompts.py fetch                      # once per host: the Honcho prompt into ~/.cache/barrelgirl/prompts
+python3 utility_prompts.py fetch                      # once per host: the Honcho prompt into ~/.cache/barrelgirl/prompts; again to replace a damaged copy
 utility.py <label> /root/bench-results/<label>-utility/utility-<label>.json --engine-kind ollama --base http://127.0.0.1:<port> \
     --model <ollama name> --real-model <name> --reps 3
 utility.py <label> .../utility-<label>.json --engine-kind api --model <gateway alias> --real-model <name>   # a gateway route

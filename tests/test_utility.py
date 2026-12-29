@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Tests for the utility tests (barrelgirl card 40): fixture, prompt provenance, renderers, scorers, the Honcho renderer and the
 canned players. No network and no engine: the Honcho prompt is rendered from a small stand-in source here."""
-import hashlib, json, os, sys, tempfile, unittest
+import hashlib, io, json, os, sys, tempfile, unittest, urllib.error
+from unittest import mock
 
 FILES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "barrelgirl")
 sys.path.insert(0, FILES)
@@ -92,6 +93,47 @@ class Prompts(unittest.TestCase):
 
     def test_a0_placeholder_is_str_of_the_value(self):
         self.assertEqual(up.render_a0("x {{content}}", content=["a", "b"]), "x ['a', 'b']")
+
+    def pinned(self, answer):
+        """A pin on one small made-up file, and the network replaced by answer (bytes, or an exception)."""
+        pin = dict(up.HONCHO, files={"src/a.py": hashlib.sha256(b"the prompt").hexdigest()})
+        get = mock.Mock(side_effect=answer if isinstance(answer, Exception) else lambda *a, **k: io.BytesIO(answer))
+        for p in (mock.patch.object(up, "HONCHO", pin), mock.patch("urllib.request.urlopen", get)):
+            p.start(); self.addCleanup(p.stop)
+        return get
+
+    def test_dream_prompt_is_pinned_to_a_commit_and_checksums(self):
+        self.assertRegex(up.HONCHO["commit"], "^[0-9a-f]{40}$")
+        self.assertIn("{commit}", up.HONCHO["raw"])
+        self.assertTrue(all(len(d) == 64 for d in up.HONCHO["files"].values()))
+
+    def test_fetch_downloads_once_and_replaces_a_damaged_copy(self):
+        get = self.pinned(b"the prompt")
+        with tempfile.TemporaryDirectory() as t:
+            for _ in range(2):
+                self.assertEqual(up.honcho_texts(t, download=True), ["the prompt"])
+            self.assertEqual(get.call_count, 1)
+            self.assertIn(up.HONCHO["commit"], get.call_args[0][0])
+            local = os.path.join(t, "honcho-" + up.HONCHO["version"], "src", "a.py")
+            with open(local, "w") as f:
+                f.write("the pro")   # cut off
+            with self.assertRaisesRegex(SystemExit, "utility_prompts.py fetch"):
+                up.honcho_texts(t)
+            self.assertEqual(up.honcho_texts(t, download=True), ["the prompt"])
+            self.assertEqual(os.listdir(os.path.dirname(local)), ["a.py"])
+
+    def test_a_wrong_or_failed_download_stops_with_the_reason_and_stores_nothing(self):
+        for answer, why in ((b"another text", "sha256 mismatch"), (urllib.error.URLError("no route"), "cannot download the Honcho dream prompt.*no route")):
+            self.pinned(answer)
+            with tempfile.TemporaryDirectory() as t:
+                with self.assertRaisesRegex(SystemExit, why):
+                    up.honcho_texts(t, download=True)
+                self.assertEqual([f for _, _, fs in os.walk(t) for f in fs], [])
+
+    def test_a_real_run_without_the_prompt_stops_and_never_uses_the_stand_in(self):
+        with tempfile.TemporaryDirectory() as t:
+            with self.assertRaisesRegex(SystemExit, "dream prompt is not in .*fetch first"):
+                ut.prompts_for(fx(), ["dream"], t)
 
     def test_honcho_renderer_builds_strings_without_running_code(self):
         src = '''
