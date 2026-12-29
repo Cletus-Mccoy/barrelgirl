@@ -29,7 +29,7 @@ The bench standard (standard.py, card 29) runs every task on every profile with 
 Each session records turns, loops, bad arguments, stray writes, tokens and wall time. The result file carries the profile record
 (name, mode, tool count, catalogue hash): compare only results with the same profile hash.
 Reads the API key from --key-file, else BENCH_VLLM_KEY_FILE, else the engine's secrets file (bench_recipe.py); never prints it."""
-import argparse, concurrent.futures as cf, hashlib, json, os, random, re, sys, time, urllib.request
+import argparse, concurrent.futures as cf, hashlib, json, os, random, re, sys, threading, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bench_recipe as br  # noqa: E402
@@ -404,6 +404,7 @@ def parse(argv=None):
     ap.add_argument("--max-turns", type=int, default=30, help="turn cap of a session; a task with its own cap (longsession 50) keeps it"); ap.add_argument("--turn-max-tokens", type=int, default=8192)
     ap.add_argument("--fixture-only", action="store_true", help="no engine: canned players (CI, scorer tests)")
     ap.add_argument("--player", default="good", choices=["good", "lost"])
+    ap.add_argument("--resume", default="", help="the .partial file of a cut run: its finished sessions are kept, only the rest runs")
     ap.add_argument("--key-file", default="")
     ap.add_argument("--engine-kind", default=br.engine_kind(), choices=["vllm", "ollama", "api"])
     a = ap.parse_args(argv)
@@ -515,6 +516,45 @@ def result(sessions, profile, sent=0, served=0, contaminated=False):
                 pass_rate=(sum(s["success"] for s in sessions) / n) if n else None, summary=summary(sessions), sessions=sessions)
 
 
+def contaminated(sent, served):
+    return served > sent * 1.1 + 3
+
+
+def resumed(path, profile, jobs):
+    """The finished sessions of a cut run by (task, rep), and its request counts. Refuses a run that is not the same test."""
+    with open(path) as f: d = json.load(f)
+    now = result([], profile)
+    for k in ("suite", "version", "model", "max_turns", "temperature", "top_p", "top_k"):
+        if d.get(k) != now[k]: sys.exit("cannot resume %s: %s is %r there and %r now" % (path, k, d.get(k), now[k]))
+    if (d.get("profile") or {}).get("hash") != now["profile"]["hash"]: sys.exit("cannot resume %s: another tool profile" % path)
+    if d.get("contaminated"): sys.exit("cannot resume %s: other traffic reached the engine during that run" % path)
+    return {(s["task"], s["rep"]): s for s in d["sessions"] if (s["task"], s["rep"]) in jobs}, d["requests_sent"], d["requests_served_by_engine"]
+
+
+class Tally:
+    """Counts the requests of a run and saves the finished sessions after each one, so a cut run keeps them."""
+    def __init__(self, profile, jobs, done, sent, served, count):
+        self.profile, self.jobs, self.done, self.sent, self.served, self.count = profile, jobs, dict(done), sent, served, count
+        self.lock, self.start = threading.Lock(), count() if count else 0
+
+    def reply(self, msgs, tools):
+        with self.lock: self.sent += 1
+        return engine_reply(msgs, tools)
+
+    def total(self):
+        return self.served + self.count() - self.start if self.count else self.sent
+
+    def finished(self, job, s):
+        with self.lock:
+            self.done[job] = s
+            keep = [self.done[j] for j in self.jobs if j in self.done and self.done[j]["ended"] != "error"]
+            try: served = self.total()
+            except Exception: return   # the engine is gone: the last save stands
+            with open(a.out + ".partial.tmp", "w") as f:
+                json.dump(dict(result(keep, self.profile, self.sent, served, contaminated(self.sent, served)), partial=True), f)
+            os.replace(a.out + ".partial.tmp", a.out + ".partial")
+
+
 def main(argv=None):
     parse(argv)
     profile = tp.Profile(a.profile)
@@ -524,18 +564,20 @@ def main(argv=None):
         out = result(sessions, profile)
     else:
         if busy() != 0: sys.exit("engine busy before the run; refusing to run the agent tasks")
-        nometrics = a.engine_kind in ("ollama", "api")
-        s0 = 0 if nometrics else metric_sum("vllm:request_success_total")
-        with cf.ThreadPoolExecutor(max(1, a.parallel)) as ex: sessions = list(ex.map(lambda j: session(j[0], j[1], profile, engine_reply), jobs))
-        sent = sum(s["turns"] for s in sessions)
-        served = sent if nometrics else metric_sum("vllm:request_success_total") - s0
-        out = result(sessions, profile, sent, served, served > sent * 1.1 + 3)
+        done, sent, served = resumed(a.resume, profile, jobs) if a.resume else ({}, 0, 0)
+        tally = Tally(profile, jobs, done, sent, served, None if a.engine_kind in ("ollama", "api") else lambda: metric_sum("vllm:request_success_total"))
+        def one(j): tally.finished(j, session(j[0], j[1], profile, tally.reply))
+        with cf.ThreadPoolExecutor(max(1, a.parallel)) as ex: list(ex.map(one, [j for j in jobs if j not in done]))
+        sessions, served = [tally.done[j] for j in jobs], tally.total()
+        out = result(sessions, profile, tally.sent, served, contaminated(tally.sent, served))
+        if done: out["resumed_sessions"] = len(done)
     for s in sessions:
         print("%-9s rep %d  %s  ended %-9s tool turns %2d  loops %d  bad args %d  writes %d  wall %5.0fs" % (
               s["task"], s["rep"], "pass" if s["success"] else "FAIL", s["ended"], s["tool_turns"], s["loop_turns"], s["bad_args"], len(s["writes"]), s["wall"]), flush=True)
     for t, v in out["summary"].items():
         print("task %-9s (%s) %d/%d" % (t, v["tier"], v["passed"], v["n"]), flush=True)
     with open(a.out, "w") as f: json.dump(out, f, indent=1)
+    if os.path.exists(a.out + ".partial"): os.remove(a.out + ".partial")
     p = out["profile"]
     print("DONE profile %s (%s, %d tools, %s)  pass %.0f%%  %s" % (p["name"], p["mode"], p["tools"], p["hash"], 100 * (out["pass_rate"] or 0),
           "CONTAMINATED" if out["contaminated"] else "clean"), flush=True)

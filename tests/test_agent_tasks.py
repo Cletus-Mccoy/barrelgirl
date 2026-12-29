@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 FILES = Path(__file__).resolve().parents[1] / "barrelgirl"
 sys.path.insert(0, str(FILES))
@@ -231,6 +232,69 @@ class Scorers(unittest.TestCase):
         other = next(n for n, c in w.cards.items() if n != at.FACTS["move_card"] and c["column"] != "Done")
         w.call("board_card_update", {"number": other, "column": "Done"})
         self.assertFalse(at.score_discovery(w, "")[0])
+
+
+class CutRun(unittest.TestCase):
+    """A run that loses its engine keeps the finished sessions, and a later run does only the rest (card 48)."""
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory(); self.addCleanup(self.dir.cleanup)
+        self.out = Path(self.dir.name) / "tasks-x.json"; self.partial = Path(str(self.out) + ".partial")
+        self.served, self.dies_after, self.extra = 0, None, 0
+        for name, fn in (("busy", lambda: 0), ("metric_sum", self.metric), ("engine_reply", self.reply)):
+            p = mock.patch.object(at, name, fn); p.start(); self.addCleanup(p.stop)
+        p = mock.patch.object(at.br, "read_key", lambda path: "k"); p.start(); self.addCleanup(p.stop)
+
+    def metric(self, prefix):
+        if self.dies_after is not None and self.served >= self.dies_after: raise OSError("connection refused")
+        return self.served + self.extra
+
+    def reply(self, msgs, tools):
+        self.metric("")
+        self.served += 1
+        return {"role": "assistant", "content": "done", "tool_calls": []}, 10, 5
+
+    def go(self, *more, profile="small", tasks="stop,verify"):
+        return at.main(["x", str(self.out), "--profile", profile, "--tasks", tasks, "--reps", "3", "--engine-kind", "vllm", "--model", "m", *more])
+
+    def cut(self, after):
+        self.dies_after = after
+        with self.assertRaises(OSError): self.go()
+        self.dies_after = None
+        self.assertFalse(self.out.exists())
+        return json.loads(self.partial.read_text())
+
+    def test_a_cut_run_keeps_the_finished_sessions(self):
+        d = self.cut(4)
+        self.assertTrue(d["partial"])
+        self.assertEqual([(s["task"], s["rep"]) for s in d["sessions"]], [("stop", 0), ("stop", 1), ("stop", 2)])
+        self.assertNotIn("error", {s["ended"] for s in d["sessions"]})
+
+    def test_resume_runs_only_the_rest(self):
+        self.cut(4)
+        kept = Path(self.dir.name) / "earlier.partial"; self.partial.rename(kept)
+        before = self.served
+        d = self.go("--resume", str(kept))
+        self.assertEqual(self.served - before, 3)
+        self.assertEqual((len(d["sessions"]), d["resumed_sessions"], d["requests_sent"], d["requests_served_by_engine"]), (6, 3, 6, 6))
+        self.assertFalse(d["contaminated"])
+
+    def test_a_complete_run_leaves_no_partial_file(self):
+        d = self.go()
+        self.assertEqual((len(d["sessions"]), d["requests_sent"], d["requests_served_by_engine"]), (6, 6, 6))
+        self.assertNotIn("resumed_sessions", d)
+        self.assertEqual([p.name for p in Path(self.dir.name).iterdir()], ["tasks-x.json"])
+
+    def test_resume_refuses_another_test(self):
+        self.cut(4)
+        with self.assertRaises(SystemExit): self.go("--resume", str(self.partial), profile="eager")
+        with self.assertRaises(SystemExit): self.go("--resume", str(self.partial), "--real-model", "other")
+        d = json.loads(self.partial.read_text()); d["contaminated"] = True; self.partial.write_text(json.dumps(d))
+        with self.assertRaises(SystemExit): self.go("--resume", str(self.partial))
+
+    def test_other_traffic_is_still_seen(self):
+        real = self.reply
+        def noisy(msgs, tools): self.extra += 5; return real(msgs, tools)
+        with mock.patch.object(at, "engine_reply", noisy): self.assertTrue(self.go()["contaminated"])
 
 
 if __name__ == "__main__":

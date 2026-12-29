@@ -52,11 +52,7 @@ jobs:
   # the forge's plain host port the dind trusts. Tags: the commit sha, and latest on main. The source label links
   # the package to this repo, which keeps it private.
   image:
-    runs-on: homelab-ci
-    container:
-      image: docker:29.10.1-cli
-    env:
-      DOCKER_HOST: tcp://172.17.0.1:2375
+    runs-on: build
     steps:
       - name: Fetch the source archive
         run: |

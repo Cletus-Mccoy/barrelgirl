@@ -185,6 +185,10 @@ waitrun.sh 25 agent_tasks.py <label> /root/bench-results/<label>-tasks-small/tas
 Every model runs all three profiles with 3 repetitions: that is part of the bench standard below, not a choice per model. Without an engine, `--fixture-only [--player
 good|lost]` replays canned players through the same scorer (CI runs it on every profile).
 
+After every session the finished ones are saved in `tasks-<label>.json.partial`, so a run that is cut (slot end, engine gone) keeps them.
+Run the rest later with the same command plus `--resume <that file>`: it does only the missing sessions, and refuses a file of another
+model, tool profile or standard version, or one with other traffic on the engine. The page reads complete result files only.
+
 ## Agent load: the agents4-64k row of the speed suite (card 41)
 
 The single-stream and 8-request rows stop at 16k and the ladders run one request at a time, so nothing measured what live agents do
