@@ -652,6 +652,67 @@ class LadderV2(unittest.TestCase):
 
 
 
+def suite_run(dirname, epoch, model, rows):
+    """A speed-suite run from {row name: (tok/s of each request, tok/s together[, failed requests])}."""
+    r = run(dirname, epoch)
+    r["vbench"] = [{"label": "speed", "model": model, "results": [
+        {"name": k, "mean_decode_tps": v[0], "agg_decode_tps": v[1], "failed": v[2] if len(v) > 2 else 0} for k, v in rows.items()]}]
+    return r
+
+
+class ConcurrencyTests(unittest.TestCase):
+    """Decode speed against requests at once (card 45): only what a saved run measured."""
+    FULL = {"single-1k-cold": (90, 90), "single-1k-warm-0": (100, 100), "single-1k-warm-1": (102, 102), "single-16k-warm-0": (80, 80),
+            "single-80k-warm-0": (60, 60), "conc8-1k-cold": (30, 200), "conc8-1k-warm-0": (40, 300), "conc8-1k-warm-1": (44, 340),
+            "conc8-16k-warm-0": (25, 190), "agents4-64k": (33, 120)}
+
+    def lines(self, *runs, mode="std"):
+        recs = bench_atlas.build(list(runs), history)["modes"][mode]["ents"]
+        self.assertEqual(len(recs), 1)
+        return (recs[0]["concurrency"] or {}).get("lines")
+
+    def test_suite_lines_have_only_the_measured_levels(self):
+        one, sixteen = self.lines(suite_run("20261201-010000-s", 1, "Org/Ink", self.FULL))
+        self.assertEqual(one["points"], [{"n": 1, "each": 101.0, "total": 101.0}, {"n": 8, "each": 42.0, "total": 320.0}])
+        self.assertEqual((sixteen["key"], [p["n"] for p in sixteen["points"]]), ("16k", [1, 8]))   # 80k has no concurrent row: no line
+
+    def test_failed_and_missing_rows_give_no_point(self):
+        failed = dict(self.FULL, **{"conc8-1k-warm-0": (70, 210, 5), "conc8-1k-warm-1": (None, None, 8)})
+        self.assertEqual([l["key"] for l in self.lines(suite_run("20261201-010000-s", 1, "Org/Ink", failed))], ["16k"])
+        self.assertIsNone(self.lines(suite_run("20261201-010000-s", 1, "Org/Ink", {"single-1k-warm-0": (100, 100)})))
+
+    def test_a_line_never_mixes_runs(self):
+        single = suite_run("20261203-010000-s", 3, "Org/Ink", {"single-1k-warm-0": (500, 500)})   # the best run, without concurrent rows
+        slow = suite_run("20261202-010000-s", 2, "Org/Ink", {"single-1k-warm-0": (50, 50), "conc8-1k-warm-0": (20, 150)})
+        got = self.lines(suite_run("20261201-010000-s", 1, "Org/Ink", self.FULL), slow, single)
+        self.assertEqual({l["dir"] for l in got}, {"20261201-010000-s"})
+        self.assertEqual(got[0]["points"][0]["each"], 101.0)
+
+    def test_guidellm_sweep_up_to_eight(self):
+        meta = {"model_names": {"chat": "Org/Ink (vllm)"}}
+        rows = [row("gateway", "chat", n, 50 * n, single=60 - n) for n in (16, 8, 4, 1)] + [dict(row("gateway", "chat", 2, "", single=""), ok=0)]
+        fewer = run("20261202-010000-b", 2, meta=meta, rows=[row("gateway", "chat", 1, 900, single=900), row("gateway", "chat", 8, 950)])
+        got, = self.lines(run("20261201-010000-a", 1, meta=meta, rows=rows), fewer)
+        self.assertEqual((got["key"], got["dir"], [p["n"] for p in got["points"]]), ("guidellm", "20261201-010000-a", [1, 4, 8]))
+        self.assertIsNone(self.lines(run("20261201-010000-a", 1, meta=meta, rows=[row("gateway", "chat", 1, 50)])))
+
+    def test_a_not_comparable_run_only_behind_the_toggle(self):
+        r = dict(suite_run("20261201-010000-s", 1, "Org/Ink", self.FULL), stack=stack_json("ink", "OTHER"))
+        keep = suite_run("20261202-010000-s", 2, "Org/Ink", {"single-1k-warm-0": (100, 100)})
+        self.assertIsNone(self.lines(r, keep))
+        self.assertEqual(len(self.lines(r, keep, mode="all")), 2)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_end_labels_keep_their_distance(self):
+        script = bench_atlas_page.JS_PURE + ";console.log(JSON.stringify([spread([100,102,101],15,0,300),spread([298,299],15,0,300),spread([50],15,0,300)]))"
+        got = json.loads(subprocess.check_output(["node", "-e", script], text=True))
+        self.assertEqual(got, [[100, 130, 115], [285, 300], [50]])
+
+    def test_the_page_says_so_without_data(self):
+        self.assertIn("has clean numbers for several requests at once.", bench_atlas_page.JS)
+        self.assertIn("concurrencyPart(r,el)", bench_atlas_page.JS)
+
+
 class ShortNameTests(unittest.TestCase):
     def test_short_names(self):
         import bench_atlas as atlas

@@ -90,6 +90,12 @@ version stamps which parts a run was measured with (`stamp.py` records it beside
 | `stack.json` | `stamp.py` (engine host) with `stack_gateway.py` (gateway host) | stack snapshot |
 | `STANDARD-STACK.json` in the results root (optional) | owner | which stack hash is the standard |
 
+**Decode speed against requests at once** (card 45, Speed tab of a model). The page draws only levels a saved run measured, up to 8, and a
+line never mixes runs: the speed suite measures 1 and 8 at once with 1k and 16k prompts, a GuideLLM sweep the levels it was started with
+(`stream_tok_s` and `total_out_tok_s` per `streams`). A suite row with a failed request is left out, since fewer requests ran at once than
+its name says. Levels 2 to 7 are not part of the bench standard; the agent load row runs four sessions at once, but as
+growing conversations of 44k to 77k tokens with a reused prefix, so it is another workload and not a point on these lines.
+
 ## ladder-<label>.json
 
 ```

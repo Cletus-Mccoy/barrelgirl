@@ -317,6 +317,14 @@ def vbench_decode(vb, size, conc=False):
     return sum(vals) / len(vals) if vals else None
 
 
+def vbench_level(vb, prefix):
+    """(decode tok/s of each request, tok/s of all together) of one row group such as conc8-1k: the warm rows, else the cold row.
+    None when it was not measured. A row with a failed request is left out: fewer requests ran at once than its name says."""
+    rows = [r for n, r in vb["rows"].items() if n.startswith(prefix + "-warm")] or [r for n, r in vb["rows"].items() if n == prefix + "-cold"]
+    rows = [r for r in rows if not r.get("failed") and r.get("mean_decode_tps") is not None and r.get("agg_decode_tps") is not None]
+    return tuple(sum(r[k] for r in rows) / len(rows) for k in ("mean_decode_tps", "agg_decode_tps")) if rows else None
+
+
 def vbench_ttft(vb, size):
     """Cold time to first token (seconds) of the single-stream row of one prompt size, or None."""
     r = vb["rows"].get("single-%s-cold" % size)

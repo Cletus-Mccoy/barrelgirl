@@ -126,6 +126,12 @@ function bestIndexes(vals,hi){
   var out=[];vals.forEach(function(v,i){if(v===b)out.push(i)});return out;
 }
 function niceMax(v){var m=Math.pow(10,Math.floor(Math.log10(Math.max(v,1))));var s=[1,1.5,2,2.5,3,4,5,6,8,10];for(var i=0;i<s.length;i++)if(v<=s[i]*m)return s[i]*m;return 10*m}
+function spread(ys,gap,lo,hi){   // label heights: at least gap apart, inside lo..hi, in the order of ys
+  var o=ys.map(function(y,i){return i}).sort(function(a,b){return ys[a]-ys[b]}),out=ys.slice(),i;
+  for(i=0;i<o.length;i++)out[o[i]]=Math.max(out[o[i]],i?out[o[i-1]]+gap:lo);
+  for(i=o.length-1;i>=0;i--)out[o[i]]=Math.min(out[o[i]],i<o.length-1?out[o[i+1]]-gap:hi);
+  return out;
+}
 """
 
 JS = r"""
@@ -535,6 +541,43 @@ function speedPane(r,el){
   var vals=sizes.map(function(s){return b.dec[s]}),max=niceMax(Math.max.apply(null,vals)*1.1);
   add(el,[lineChart(vals,sizes,col(r),max,'tok/s'),E('div',{class:'note',text:'Best run '+b.dir+' ('+b.src+'). First token: '+sizes.map(function(s){return b.ttft[s]!=null?s+' '+f1(b.ttft[s])+' s':null}).filter(Boolean).join(', ')+'.'}),
     E('div',{class:'toolbar',style:'margin-top:10px'},E('button',{class:'pill',onclick:function(){openEv(r,'speed')}},'Open the evidence'))]);
+  concurrencyPart(r,el);
+}
+var LINES={'1k':['var(--c0)','o'],'16k':['var(--c1)','s'],'80k':['var(--c3)','x'],'120k':['var(--c6)','x'],guidellm:['var(--c2)','t']};   // colour and mark belong to the prompts, never to their order
+function mark(shape,x,y,color){
+  var p={fill:color,stroke:'var(--panel)','stroke-width':2};
+  if(shape==='s')return S('rect',Object.assign(p,{x:x-5,y:y-5,width:10,height:10}));
+  if(shape==='t')return S('path',Object.assign(p,{d:'M'+x+' '+(y-7)+'l7 12h-14z'}));
+  if(shape==='x')return S('path',Object.assign(p,{d:'M'+x+' '+(y-7)+'l7 7l-7 7l-7-7z'}));
+  return S('circle',Object.assign(p,{cx:x,cy:y,r:5.5}));
+}
+function concChart(lines,field,title){
+  var W=760,H=322,L=52,B=48,T=24,Rr=150,N=8,all=[];lines.forEach(function(l){l.points.forEach(function(p){all.push(p[field])})});
+  var max=niceMax(Math.max.apply(null,all)*1.1),svg=S('svg',{viewBox:'0 0 '+W+' '+H,width:'100%',role:'img','aria-label':title+' against requests at once, 1 to 8',style:'display:block'});
+  function X(n){return L+(W-L-Rr)*(n-1)/(N-1)}function Y(v){return T+(H-T-B)*(1-v/max)}
+  for(var k=0;k<=4;k++){var v=max*k/4;svg.appendChild(S('line',{x1:L,x2:W-Rr,y1:Y(v),y2:Y(v),stroke:'var(--line)'}));svg.appendChild(S('text',{x:L-8,y:Y(v)+4,'text-anchor':'end',text:max<10?f1(v):f0(v)}))}
+  for(var n=1;n<=N;n++)svg.appendChild(S('text',{x:X(n),y:H-B+18,'text-anchor':'middle',text:n}));
+  svg.appendChild(S('text',{x:(L+W-Rr)/2,y:H-8,'text-anchor':'middle',text:'Requests at once'}));svg.appendChild(S('text',{x:4,y:12,text:'tok/s'}));
+  var ends=lines.map(function(l){var p=l.points[l.points.length-1];return {l:l,x:X(p.n),y:Y(p[field]),v:p[field]}});
+  var ly=spread(ends.map(function(e){return e.y}),15,T,H-B);
+  lines.forEach(function(l){var c=LINES[l.key];l.points.forEach(function(p,i){if(!i)return;var q=l.points[i-1];
+    svg.appendChild(S('line',{x1:X(q.n),y1:Y(q[field]),x2:X(p.n),y2:Y(p[field]),stroke:c[0],'stroke-width':2,'stroke-dasharray':p.n-q.n>1?'5 5':null}))})});
+  lines.forEach(function(l){var c=LINES[l.key];l.points.forEach(function(p){
+    svg.appendChild(S('g',{},S('title',{text:l.label+', '+p.n+' at once: '+f1(p.each)+' tok/s each, '+f1(p.total)+' tok/s together'}),S('circle',{cx:X(p.n),cy:Y(p[field]),r:13,fill:'transparent'}),mark(c[1],X(p.n),Y(p[field]),c[0])))})});
+  ends.forEach(function(e,i){svg.appendChild(S('text',{x:e.x+14,y:ly[i]+4,style:'fill:var(--ink);font-weight:600',text:f1(e.v)+' '+e.l.label}))});
+  return E('div',{},E('h2',{class:'cardtitle',text:title}),svg);
+}
+function concurrencyPart(r,el){
+  add(el,E('h2',{class:'cardtitle',style:'margin-top:30px',text:'Decode speed against requests at once'}));
+  var ls=r.concurrency&&r.concurrency.lines;
+  if(!ls){add(el,E('p',{class:'note',text:'No saved run of '+r.title+' has clean numbers for several requests at once.'}));return}
+  var levels=[1,2,3,4,5,6,7,8].filter(function(n){return ls.some(function(l){return l.points.some(function(p){return p.n===n})})});
+  add(el,[E('div',{class:'legend',style:'margin:0 0 12px'},ls.map(function(l){var c=LINES[l.key];return E('span',{},S('svg',{viewBox:'0 0 18 18',width:18,height:18,'aria-hidden':'true'},mark(c[1],9,9,c[0])),l.label)})),
+    E('div',{class:'row',style:'grid-template-columns:repeat(2,minmax(0,1fr));max-width:1500px;margin:0 auto'},concChart(ls,'each','Each request'),concChart(ls,'total','All requests together')),
+    E('div',{class:'note',text:'Dashed: the levels in between were not measured.'}),
+    E('table',{style:'max-width:1100px;margin:14px auto 0'},E('thead',{},E('tr',{},E('th',{text:'tok/s, each / together'}),levels.map(function(n){return E('th',{text:n+' at once'})}),E('th',{text:'Run'}))),
+      E('tbody',{},ls.map(function(l){return E('tr',{},E('td',{text:l.label}),levels.map(function(n){var p=l.points.filter(function(p){return p.n===n})[0];return E('td',{style:'font-family:var(--mono)',text:p?f1(p.each)+' / '+f1(p.total):'–'})}),
+        E('td',{},E('button',{type:'button',class:'cell',style:'min-width:0;padding:2px 8px;font-size:12px',onclick:function(){runEvidence(l.dir)},text:l.dir})))})))]);
 }
 function agentsPane(r,el){
   add(el,E('h2',{class:'cardtitle',text:'Pass rate per agent and episode (best run)'}));
@@ -596,6 +639,7 @@ function renderMethod(){
   add(v,E('div',{class:'method'},E('h1',{text:'How to read this'}),
     s('Model','One row per real model and recipe variant. A gateway alias such as chat is resolved per run, never taken at face value, so a model that later sits behind the same alias is not mixed in.'),
     s('Speed','Decode tokens per second of one request at 1k context, from the speed suite (GuideLLM single stream if there is no suite run). The best run is shown; when the latest run is different its number and the reason are shown under it.'),
+    s('Requests at once','The Speed tab of a model also shows decode speed against the number of requests running at once, per request and for all together. The speed suite measures 1 and 8 at once with 1k and 16k prompts; GuideLLM sweeps add their own levels with short prompts. Only measured levels have a dot. A row in which a request failed is left out.'),
     s('Evidence ring','The ring around each dot is as long as the evidence behind its score: the share of the full bench that feeds it. Weights favour harder evidence: an A2A cell 1, context ladder rungs 1 (8k, 20k), 2 (40k, 60k), 3 (80k, 100k) and 4 (130k), ladder v2 up to 12 by the depth its sessions reached (full at 40k), agent tasks 2 (medium) or 3 (hard) on each of the small, realistic and eager profiles. Every cell counts by its repetitions out of the standard repetitions (5; agent tasks 3). The full suite is the bench standard: every model is held to all of it. No-data and not runnable cells, runs that never reached the model, non-comparable stacks and agent tasks on an older tool catalogue add nothing. The colour is production reliability.'),
     s('Lanes','The Verdict has two lanes. Chat: the larger models, judged on agent readiness with the context ladder to 130k and every part of the standard as evidence. Utility: small models only, 16B total parameters or less (17 GB of weights or less when the parameter count is unknown), judged on utility readiness = the weighted utility score (graphify 3, compress 2, memorize 2, dream 3) times the weakest ladder rung up to 64k; rungs above 64k are ignored. Its evidence ring counts speed, the context ladders to 64k, the utility tests and the agent tasks; A2A agent cells and the agent load row are not required. Seconds per run are shown beside the score, never in it. The lanes are one block in standard.py.'),
     s('Agents','Per agent and episode the cell value is pass rate times one minus the loop rate. The agent score is the mean over the cells a model has, best result per cell. A partial run is flagged and a model with fewer cells than the others says so. A missing cell is missing, never zero. A cell where the agent never reached the model is shown as not runnable and is not scored. A model that misses cells has a provisional readiness (dashed outline) and ranks below the models that ran them all.'),

@@ -107,6 +107,52 @@ def speed_record(e, std, include_nc):
             "latest_hash_differs": bool(latest["hash"] and best["hash"] and latest["hash"] != best["hash"])}
 
 
+MAX_AT_ONCE = 8
+SUITE_AT_ONCE = {"single": 1, "conc8": 8}   # the levels the speed suite measures with one request type (vbench2.py)
+
+
+def suite_lines(v):
+    """The speed suite's lines of one run: per prompt size, decode speed by requests at once. Only sizes measured at two levels."""
+    out = []
+    for size in SIZES:
+        got = [(n, ui.vbench_level(v, f"{row}-{size}")) for row, n in SUITE_AT_ONCE.items()]
+        points = [{"n": n, "each": num(g[0]), "total": num(g[1])} for n, g in got if g]
+        if len(points) > 1:
+            out.append({"key": size, "label": size + " prompts", "points": points})
+    return out
+
+
+def sweep_line(p):
+    """The GuideLLM sweep of one run and target as a line, or None with fewer than two levels up to MAX_AT_ONCE."""
+    levels = {}
+    for r in p["rows"]:
+        n, each, total, ok = (v if isinstance(v, (int, float)) else None for v in map(r.get, ("streams", "stream_tok_s", "total_out_tok_s", "ok")))
+        if n and n <= MAX_AT_ONCE and each and total and ok:
+            levels[int(n)] = {"n": int(n), "each": num(each), "total": num(total)}
+    return {"key": "guidellm", "label": "GuideLLM sweep", "points": [levels[n] for n in sorted(levels)]} if len(levels) > 1 else None
+
+
+def concurrency_record(e, std, include_nc):
+    """Decode speed against requests at once, up to 8 (card 45), or None: measured points only, nothing filled in between.
+
+    A line never mixes runs. The suite lines come from one run, the fastest one that measured several levels; the GuideLLM sweep, whose
+    prompts are its own, from the run with the most levels, the fastest on a tie."""
+    sub = lad.sub_model(e["model"], e["variant"], e["tags"])
+    keep = lambda run: include_nc or ok_stack(lad.stack_hash(run), std)
+    suite = [(v, suite_lines(v)) for v in sub.vbench if keep(v["run"])]
+    suite = [(headline(vb_summary(v))[0] or 0, v["epoch"], v, ls) for v, ls in suite if ls]
+    sweeps = [(p, sweep_line(p)) for p in sub.points if keep(p["run"])]
+    sweeps = [(len(l["points"]), l["points"][0]["each"], p["epoch"], p, l) for p, l in sweeps if l]
+    lines = []
+    if suite:
+        _, _, v, ls = max(suite, key=lambda x: x[:2])
+        lines += [dict(l, dir=v["dir"]) for l in ls]
+    if sweeps:
+        _, _, _, p, l = max(sweeps, key=lambda x: x[:3])
+        lines.append(dict(l, dir=p["dir"]))
+    return {"lines": lines} if lines else None
+
+
 # ---- agents and context ----------------------------------------------------------------------------
 
 def outcome_text(outcomes):
@@ -765,6 +811,7 @@ def entity_record(e, idx, std, include_nc, cells, rel):
     pr = prod_record(rel, e["key"])
     st = stack_record(e, std)
     alr = agent_load_record(e, std, include_nc)
+    conc = concurrency_record(e, std, include_nc)
     m = e["model"]
     params = model_params(e["title"])
     ln = lane_record(e["title"], WEIGHTS.get(m.key), params)
@@ -820,7 +867,7 @@ def entity_record(e, idx, std, include_nc, cells, rel):
                  "latest": round(ag["latest"] * lg["min"] / 100, 1) if ag.get("latest") is not None else None}
     return {"id": e["key"], "model": m.key, "ready": ready, "uready": utility_ready(uy, lg, l2), "lane": lane, "lane_why": ln["why"],
             "kind": st.get("kind", "vllm"), "title": e["title"], "org": m.org, "variant": e["variant"], "color": idx % 8, "params": params, "weights": WEIGHTS.get(m.key),
-            "speed": sp, "agents": ag, "ladder": lg, "ladder2": l2, "tasks": tk, "utility": uy, "agent_load": alr, "prod": pr, "stack": st, "gaps": gaps, "evidence": ev,
+            "speed": sp, "agents": ag, "ladder": lg, "ladder2": l2, "tasks": tk, "utility": uy, "agent_load": alr, "concurrency": conc, "prod": pr, "stack": st, "gaps": gaps, "evidence": ev,
             "empty": not (sp or ag or lg or l2 or tk or uy)}
 
 
