@@ -713,6 +713,31 @@ class ConcurrencyTests(unittest.TestCase):
         self.assertIn("concurrencyPart(r,el)", bench_atlas_page.JS)
 
 
+class PhoneLayoutTests(unittest.TestCase):
+    """card 28: what a small screen needs, as far as it shows without a browser."""
+
+    def test_page_fits_the_device_and_script_and_css_share_the_breakpoint(self):
+        page = history.render(RUNS)
+        self.assertIn('<meta name="viewport" content="width=device-width,initial-scale=1">', page)
+        width = re.search(r"function phone\(\)\{return window\.matchMedia\('(\(max-width:\d+px\))'\)", bench_atlas_page.JS).group(1)
+        self.assertIn(f"@media {width}{{\nbody{{", bench_atlas_page.CSS)
+        self.assertEqual(bench_atlas_page.CSS.count("{"), bench_atlas_page.CSS.count("}"))
+
+    def test_every_table_scrolls_in_its_own_box(self):
+        self.assertRegex(bench_atlas_page.CSS, r"@media \(max-width:1200px\)\{\.tbl\{overflow-x:auto")
+        tables = re.findall(r"(.{5})E\('table'", bench_atlas_page.JS)
+        self.assertGreaterEqual(len(tables), 5)
+        self.assertEqual(set(tables), {"wide("})
+
+    def test_no_inline_style_beats_the_phone_columns(self):
+        self.assertNotIn("grid-template-columns", bench_atlas_page.JS)
+        self.assertNotRegex(bench_atlas_page.JS, r"style:'width:\d{3,}px")
+
+    def test_switcheroo_page_stacks_its_cards(self):
+        import switcheroo_page
+        self.assertRegex(switcheroo_page.PAGE, r"@media \(max-width:900px\)\{\.row\{grid-template-columns:minmax\(0,1fr\)\}")
+
+
 class ShortNameTests(unittest.TestCase):
     def test_short_names(self):
         import bench_atlas as atlas

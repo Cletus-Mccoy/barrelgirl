@@ -1,6 +1,7 @@
 """barrelgirl page shell: CSS, the pure helper functions (also run by the tests under node) and the client script.
 
-The page is one self-contained file, no external assets, light and dark. It is built for 1080p and up (no small-screen work, owner decision).
+The page is one self-contained file, no external assets, light and dark. It is drawn for 1080p and up;
+at 900px and narrower (phones, tablets: card 28) the PHONE block of the CSS and phone() in the script take over, wider screens never see them.
 Everything the script draws comes from the JSON that bench_atlas.build produces; text from result files is only ever set with textContent."""
 import html
 
@@ -95,7 +96,10 @@ svg.verdict{display:block;max-height:calc(100vh - 310px);min-height:340px;margin
 svg.verdict g.pt,svg.verdict g.lb{transition:opacity .12s}
 svg.verdict.on g.pt:not(.hl),svg.verdict.on g.lb:not(.hl){opacity:.18}
 svg.verdict g.lb.hl rect{stroke-width:2.5}
-.heat{display:grid;grid-template-columns:110px repeat(3,minmax(0,1fr));gap:8px;align-items:stretch}
+.kinds{display:inline-flex;gap:6px}
+.row.two{grid-template-columns:repeat(2,minmax(0,1fr));max-width:1500px;margin:0 auto}
+.corner{width:260px}.five.prod{grid-template-columns:repeat(4,minmax(0,1fr))}
+.heat{display:grid;grid-template-columns:130px repeat(var(--eps),minmax(0,1fr));gap:8px;align-items:stretch}
 .heat .h{font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:var(--mute);text-align:center;align-self:end;font-weight:600}
 .heat .r{align-self:center;font-weight:600}
 .hc{border-radius:9px;padding:12px 6px;text-align:center;border:2px solid var(--line);cursor:pointer;background:var(--panel2);color:var(--ink);font:inherit}
@@ -107,6 +111,51 @@ tr.grp td{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var
 .method{max-width:84ch;margin:0 auto}.method h3{margin:20px 0 4px}.method p{margin:0 0 8px;color:var(--mute)}
 input[type=search]{padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--ink);width:320px;font:inherit}
 @media (prefers-reduced-motion:reduce){.drawer{transition:none}}
+/* PHONE (card 28): the menu goes on top, wide tables scroll inside their own box, the drawer fills the screen. The width is the one phone() uses. */
+@media (max-width:1200px){.tbl{overflow-x:auto;overscroll-behavior-x:contain}}
+@media (max-width:900px){
+body{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+.app{display:block;min-height:0}
+.rail{position:static;height:auto;flex-flow:row wrap;justify-content:center;gap:6px;padding:12px;border-right:0;border-bottom:1px solid var(--line);overflow:visible}
+.rail .brand{flex:1 0 100%;justify-content:center;padding:0 0 4px}
+.rail h6,.rail .foot{display:none}
+.rail a{min-height:44px;padding:7px 12px;white-space:nowrap}
+#modelnav{order:1;flex:1 0 100%;min-width:0;display:flex;align-items:center;gap:6px;overflow-x:auto;overscroll-behavior-x:contain;border-top:1px solid var(--line);padding-top:6px}
+#modelnav a{border:1px solid var(--line);flex:none}.navgrp{margin:0 4px;white-space:nowrap;flex:none}
+main{padding:18px 12px 40px}
+h1{font-size:21px;overflow-wrap:anywhere}
+.card{padding:14px 12px}
+.row,.row.top,.row.two{grid-template-columns:minmax(0,1fr)}
+.tbl td.name{position:sticky;left:0;z-index:1;background:var(--panel);white-space:normal;overflow-wrap:anywhere;min-width:112px;max-width:150px}
+.tbl .corner,.tbl .first{width:auto;position:sticky;left:0;z-index:1;background:var(--panel)}
+.tbl .stick{position:sticky;left:12px;right:12px;display:inline-block}
+.pill,.tab,.cell,.links button,.key a{min-height:44px}
+.pill{padding:6px 14px}.tab{padding:7px 14px}
+.tabs{width:auto;max-width:max-content;flex-wrap:wrap}
+.lane{position:relative}.lane::after{content:"";position:absolute;inset:-13px -8px}
+.tbl td.name a{padding:12px 0}.tbl td.run{min-width:170px}
+.key{display:flex;flex-wrap:wrap;justify-content:center;gap:0 14px;margin-top:6px}
+.key a{display:inline-flex;align-items:center;gap:6px;color:inherit;text-decoration:none;font-size:13px}
+.key b{border:1.5px solid;border-radius:4px;min-width:22px;padding:0 4px;text-align:center;font-size:11.5px}
+.kinds{flex-wrap:wrap;justify-content:center}
+.five,.five.prod{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
+.five .card{padding:12px 6px}
+.heat{grid-template-columns:86px repeat(var(--eps),minmax(92px,1fr));min-width:max-content}
+.heat .hc{max-width:180px}
+.heat .r{position:sticky;left:0;z-index:1;background:var(--panel);align-self:stretch;display:flex;align-items:center}
+.gapitem{border-radius:12px}
+.legend2 .lggrp{flex-wrap:wrap;justify-content:center;white-space:normal}
+svg.verdict{max-height:none;min-height:0}
+.says{max-height:none;min-height:0;overflow:visible;padding-right:0}
+input[type=search]{width:100%;max-width:420px;min-height:44px;font-size:16px}
+.drawer{width:min(460px,100vw);height:100dvh;padding:18px 16px 30px;overscroll-behavior:contain;visibility:hidden;transition:transform .22s ease,visibility .22s}
+.drawer.open{visibility:visible}
+.drawer h3{padding-right:52px;overflow-wrap:anywhere}
+.drawer .x{width:44px;height:44px;top:10px;right:10px}
+.kv{grid-template-columns:112px minmax(0,1fr)}
+.links .sub{overflow-wrap:anywhere}
+}
+@media (max-width:407px){.five:not(.prod) .card:last-child{grid-column:1/-1}}
 """
 
 # Pure helpers, kept free of the DOM so the tests run them under node (scripts/checks/test_bench_ui.py).
@@ -146,6 +195,9 @@ function E(tag,p){var e=document.createElement(tag);p=p||{};for(var k in p){var 
   for(var i=2;i<arguments.length;i++)add(e,arguments[i]);return e}
 function S(tag,p){var e=document.createElementNS(NS,tag);p=p||{};for(var k in p){if(p[k]==null)continue;if(k==='text')e.textContent=p[k];else e.setAttribute(k,p[k])}
   for(var i=2;i<arguments.length;i++)add(e,arguments[i]);return e}
+function wide(el){return E('div',{class:'tbl'},el)}   // on a phone a wide table scrolls in this box, never the page
+function phone(){return window.matchMedia('(max-width:900px)').matches}
+function plotW(){return Math.max(280,document.documentElement.clientWidth-50)}   // the inside of a card on a phone: charts are drawn at this width, so their text keeps its size
 function f1(v){return v==null?'–':String(Math.round(v*10)/10)}
 function f0(v){return v==null?'–':String(Math.round(v))}
 var KON=(function(){try{return JSON.parse(localStorage.getItem('bg-kinds'))||{}}catch(e){return {}}})();   // engine groups switched off by the viewer
@@ -154,7 +206,7 @@ function M(){var m=D.modes[NC?'all':'std'];return Object.assign({},m,{ents:m.ent
 function kindPills(){
   var present=allKinds().filter(function(k){return D.modes[NC?'all':'std'].ents.some(function(r){return (r.kind||'vllm')===k[0]})});
   if(present.length<2)return null;
-  return E('span',{style:'display:inline-flex;gap:6px'},present.map(function(k){return E('button',{class:'pill','aria-pressed':kindOn(k[0])?'true':'false',title:'Show or hide the '+k[1]+' models in every chart, table and list',
+  return E('span',{class:'kinds'},present.map(function(k){return E('button',{class:'pill','aria-pressed':kindOn(k[0])?'true':'false',title:'Show or hide the '+k[1]+' models in every chart, table and list',
     onclick:function(){KON[k[0]]=!kindOn(k[0]);try{localStorage.setItem('bg-kinds',JSON.stringify(KON))}catch(e){}SEL=null;renderAll()}},k[1])}))}
 // lanes (card 42): the Verdict judges chat models (larger, strong agentic) and utility models (small, lower max context) apart.
 // #verdict opens the chat lane, #utility the utility lane, so a link can open either.
@@ -326,7 +378,7 @@ function scatter(ents,lane){
   function rd_(r){return U?r.uready:r.ready}
   function raw(r){return U?r.utility.all:r.agents.best}
   function yv(r){return rd_(r)?rd_(r).score:raw(r)}
-  var pts=ents.filter(function(r){return r.speed&&(U?r.utility:r.agents)}),W=1000,H=580,L=56,B=46,T=30,Rr=20;
+  var pts=ents.filter(function(r){return r.speed&&(U?r.utility:r.agents)}),sm=phone(),W=sm?plotW():1000,H=sm?500:580,L=56,B=46,T=30,Rr=20;
   var svg=S('svg',{viewBox:'0 0 '+W+' '+H,width:'100%',role:'img',class:'verdict','aria-label':U?'Decode speed against utility readiness, dot size by model weights in GB':'Decode speed against agent readiness, dot size by model weights in GB'});
   if(!pts.length){svg.appendChild(S('text',{x:W/2,y:H/2,'text-anchor':'middle',text:U?'No utility-lane model has both a speed and a utility result yet':'No model has both a speed and an agent result yet'}));return svg}
   var xmax=niceMax(Math.max.apply(null,pts.map(function(r){return r.speed.x}))*1.12),ys=pts.map(function(r){return yv(r)}),ymin=Math.max(0,10*Math.floor((Math.min.apply(null,ys)-10)/10)),ymax=100;
@@ -336,12 +388,14 @@ function scatter(ents,lane){
   for(var v=ymin;v<=ymax;v+=10){svg.appendChild(S('line',{x1:L,x2:W-Rr,y1:Y(v),y2:Y(v),stroke:'var(--line)'}));svg.appendChild(S('text',{x:L-8,y:Y(v)+4,'text-anchor':'end',text:v+'%'}))}
   for(var i=0;i<=5;i++){var xv=xmax*i/5;svg.appendChild(S('line',{y1:T,y2:H-B,x1:X(xv),x2:X(xv),stroke:'var(--line)','stroke-dasharray':'2 4'}));svg.appendChild(S('text',{x:X(xv),y:H-B+18,'text-anchor':'middle',text:f0(xv)}))}
   svg.appendChild(S('text',{x:(L+W-Rr)/2,y:H-6,'text-anchor':'middle',text:'Decode tok/s, one request, higher is faster'}));
-  svg.appendChild(S('text',{transform:'translate(14 '+((T+H-B)/2)+') rotate(-90)','text-anchor':'middle',text:U?'Utility readiness: weighted utility score x weakest context rung to 64k':'Agent readiness: agent score x weakest context rung'}));
+  svg.appendChild(S('text',{transform:'translate(14 '+((T+H-B)/2)+') rotate(-90)','text-anchor':'middle',text:sm?(U?'Utility readiness':'Agent readiness'):U?'Utility readiness: weighted utility score x weakest context rung to 64k':'Agent readiness: agent score x weakest context rung'}));
   var discs=pts.map(function(r){return {x:X(r.speed.x),y:Y(yv(r)),r:dotR(r)+5}});   // dot plus its production ring
   // draw the big dots first so small ones stay on top
   var order=pts.map(function(r,i){return i}).sort(function(a,b){return dotR(pts[b])-dotR(pts[a])});
   var layer=S('g'),labels=S('g');svg.appendChild(layer);svg.appendChild(labels);
   // a dot and its label belong together: hovering either lights both and fades the rest
+  // a phone has no room for names in the plot: the dots carry a number, best readiness first, and the names stand under the chart
+  var num=null;if(W<600){num={};pts.map(function(r,i){return i}).sort(function(a,b){return yv(pts[b])-yv(pts[a])}).forEach(function(i,k){num[i]=String(k+1)})}
   var dotG=[],labG=[];
   function link(el,i){el.addEventListener('mouseenter',function(){svg.classList.add('on');[dotG[i],labG[i]].forEach(function(e){e&&e.classList.add('hl')})});
     el.addEventListener('mouseleave',function(){svg.classList.remove('on');[dotG[i],labG[i]].forEach(function(e){e&&e.classList.remove('hl')})})}
@@ -361,7 +415,7 @@ function scatter(ents,lane){
   // labels: crowded points first, each takes the free spot that overlaps the least with dots, labels and the plot edge
   var placed=[],crowd=function(i){return discs.filter(function(d){return Math.hypot(d.x-discs[i].x,d.y-discs[i].y)<120}).length};
   pts.map(function(r,i){return i}).sort(function(a,b){return crowd(b)-crowd(a)}).forEach(function(i){
-    var r=pts[i],c=discs[i],lab=nm(r),lw=lab.length*6.3+12,lh=17,best=null;
+    var r=pts[i],c=discs[i],lab=num?num[i]:nm(r),lw=lab.length*6.3+12,lh=17,best=null;
     // candidates: beside the dot (right, left) sliding up or down a little, then above or below sliding sideways;
     // cost grows with every pixel away from the dot, so a label only moves off when it must
     var cands=[];
@@ -391,6 +445,8 @@ function scatter(ents,lane){
     lg.appendChild(S('text',{x:(bx[0]+bx[2])/2,y:bx[1]+lh-5,'text-anchor':'middle',style:'fill:var(--ink);font-weight:600',text:lab}));
     lg.addEventListener('click',function(){location.hash='m-'+r.id});link(lg,i);labels.appendChild(lg);labG[i]=lg;
   });
+  if(num)return E('div',{},svg,E('div',{class:'key'},Object.keys(num).sort(function(a,b){return num[a]-num[b]}).map(function(i){
+    return E('a',{href:'#m-'+pts[i].id},E('b',{style:'border-color:'+col(pts[i]),text:num[i]}),nm(pts[i]))})));
   return svg;
 }
 function glyph(draw,w){var svg=S('svg',{viewBox:'0 0 '+(w||26)+' 26',width:w||26,height:26,'aria-hidden':'true'});draw(svg);return svg}
@@ -409,7 +465,7 @@ function chartLegend(lane){
     grp(sep('GB'),it(size(5),'5','Dot size: model weights, 5 GB'),it(size(20),'20','20 GB'),it(size(80),'80','80 GB')));
 }
 function lineChart(vals,labels,color,max,unit){
-  var W=760,H=322,L=52,B=38,T=40,Rr=28,n=vals.length;
+  var W=phone()?Math.min(760,plotW()):760,H=W<500?260:322,L=52,B=38,T=40,Rr=28,n=vals.length;
   var svg=S('svg',{viewBox:'0 0 '+W+' '+H,width:'100%',style:'display:block;max-width:900px;margin:0 auto'});
   function X(i){return n>1?L+(W-L-Rr)*i/(n-1):(L+W-Rr)/2}function Y(v){return T+(H-T-B)*(1-v/max)}
   for(var k=0;k<=4;k++){var v=max*k/4;svg.appendChild(S('line',{x1:L,x2:W-Rr,y1:Y(v),y2:Y(v),stroke:'var(--line)'}));svg.appendChild(S('text',{x:L-8,y:Y(v)+4,'text-anchor':'end',text:f0(v)}))}
@@ -444,8 +500,8 @@ function chatTable(v,ents){
   // a score over part of the agent cells never ranks above a complete one (card 20)
   var short=function(r){return r.agents&&r.agents.n<r.agents.N?1:0};
   var rows=ents.slice().sort(function(a,b){return kindOrder(a)-kindOrder(b)||short(a)-short(b)||score(b)-score(a)});
-  var tb=E('tbody'),gk=null,grp=grouped(rows);rows.forEach(function(r){if(grp&&(r.kind||'vllm')!==gk){gk=r.kind||'vllm';tb.appendChild(E('tr',{class:'grp'},E('td',{colspan:'6',text:kindLabel(r)})))}tb.appendChild(E('tr',{},nameTd(r),E('td',{},speedCell(r)),E('td',{},agentsCell(r)),E('td',{},ladderCell(r)),E('td',{},prodCell(r)),E('td',{},stackCell(r))))});
-  add(v,E('div',{class:'card',style:'margin-top:18px'},E('h2',{class:'cardtitle',text:'The five numbers per model'}),E('table',{},E('thead',{},E('tr',{},E('th',{style:'text-align:left',text:'Model'}),E('th',{title:'Decode tok/s of one request',text:'Speed'}),E('th',{title:'Mean over agents and episodes of pass rate, loops counted against',text:'Agents'}),E('th',{title:'Right tool call with valid arguments over growing context',text:'Context ladder'}),E('th',{title:'Failed share of production requests, runaway generations',text:'Production'}),E('th',{text:'Stack'}))),tb)));
+  var tb=E('tbody'),gk=null,grp=grouped(rows);rows.forEach(function(r){if(grp&&(r.kind||'vllm')!==gk){gk=r.kind||'vllm';tb.appendChild(E('tr',{class:'grp'},E('td',{colspan:'6'},E('span',{class:'stick',text:kindLabel(r)}))))}tb.appendChild(E('tr',{},nameTd(r),E('td',{},speedCell(r)),E('td',{},agentsCell(r)),E('td',{},ladderCell(r)),E('td',{},prodCell(r)),E('td',{},stackCell(r))))});
+  add(v,E('div',{class:'card',style:'margin-top:18px'},E('h2',{class:'cardtitle',text:'The five numbers per model'}),wide(E('table',{},E('thead',{},E('tr',{},E('th',{class:'first',style:'text-align:left',text:'Model'}),E('th',{title:'Decode tok/s of one request',text:'Speed'}),E('th',{title:'Mean over agents and episodes of pass rate, loops counted against',text:'Agents'}),E('th',{title:'Right tool call with valid arguments over growing context',text:'Context ladder'}),E('th',{title:'Failed share of production requests, runaway generations',text:'Production'}),E('th',{text:'Stack'}))),tb))));
 }
 function nameTd(r){return E('td',{class:'name'},E('i',{class:'dot',style:'background:'+col(r)+';margin-right:8px'}),E('a',{href:'#m-'+r.id,style:'color:inherit;text-decoration:none',title:r.title+' · lane: '+(r.lane_why||'chat'),text:nm(r)}))}
 var UTASKS=['graphify','compress','memorize','dream'];
@@ -466,7 +522,7 @@ function utilityTable(v,ents){
   var rows=ents.slice().sort(function(a,b){return kindOrder(a)-kindOrder(b)||score(b)-score(a)}),cols=6+UTASKS.length;
   var tb=E('tbody'),gk=null,grp=grouped(rows);
   rows.forEach(function(r){
-    if(grp&&(r.kind||'vllm')!==gk){gk=r.kind||'vllm';tb.appendChild(E('tr',{class:'grp'},E('td',{colspan:String(cols),text:kindLabel(r)})))}
+    if(grp&&(r.kind||'vllm')!==gk){gk=r.kind||'vllm';tb.appendChild(E('tr',{class:'grp'},E('td',{colspan:String(cols)},E('span',{class:'stick',text:kindLabel(r)}))))}
     var u=r.utility,t=ttftOf(r),tr=E('tr',{},nameTd(r),E('td',{},speedCell(r)),E('td',{},utilityCell(r)));
     UTASKS.forEach(function(k){var x=u&&u.by_task[k];tr.appendChild(x==null?E('td',{class:'gapbg',style:'color:var(--mute)',text:'not run'}):E('td',{title:k+': '+(u.reps[k]||0)+' repetitions, pass rate '+f0(u.pass[k])+'%'+(u.wall[k]!=null?', '+f0(u.wall[k])+' s per run':'')},E('div',{style:'font:500 15px var(--mono)',text:f0(x)+'%'}),E('div',{class:'note',style:'margin:0',text:(u.reps[k]||0)+' reps'})))});
     tr.appendChild(E('td',{title:'Seconds for one run of every utility task that ran (sum of the mean wall time per task); not part of the score',style:'font:500 15px var(--mono)',text:u&&u.secs!=null?f0(u.secs)+' s':'–'}));
@@ -474,10 +530,10 @@ function utilityTable(v,ents){
     tr.appendChild(E('td',{},depthCell(r)));
     tb.appendChild(tr);
   });
-  var th=E('tr',{},E('th',{style:'text-align:left',text:'Model'}),E('th',{title:'Decode tok/s of one request',text:'Speed'}),E('th',{title:'Weighted utility score; readiness = score x weakest context rung up to 64k',text:'Utility'}));
+  var th=E('tr',{},E('th',{class:'first',style:'text-align:left',text:'Model'}),E('th',{title:'Decode tok/s of one request',text:'Speed'}),E('th',{title:'Weighted utility score; readiness = score x weakest context rung up to 64k',text:'Utility'}));
   UTASKS.forEach(function(k){th.appendChild(E('th',{title:'Task score of '+k,text:k}))});
   th.appendChild(E('th',{title:'Seconds per run of every task, kept out of the score',text:'Seconds per run'}));th.appendChild(E('th',{text:'First token'}));th.appendChild(E('th',{text:'Context depth'}));
-  add(v,E('div',{class:'card',style:'margin-top:18px'},E('h2',{class:'cardtitle',text:'Utility numbers per model'}),rows.length?E('table',{},E('thead',{},th),tb):E('p',{class:'note',text:'No utility-lane models in this selection.'})));
+  add(v,E('div',{class:'card',style:'margin-top:18px'},E('h2',{class:'cardtitle',text:'Utility numbers per model'}),rows.length?wide(E('table',{},E('thead',{},th),tb)):E('p',{class:'note',text:'No utility-lane models in this selection.'})));
 }
 function openUtility(r){
   var u=r.utility,g=r.uready,rows=[['Lane',r.lane_why||'utility'],['#','Utility score'],['Score',f1(u.all)+'% weighted over '+u.n+' of '+u.N+' tasks'+(u.complete?'':' (not complete)')]];
@@ -510,7 +566,7 @@ function renderCompare(){
     var vals=ms.map(function(m){var x=row.v[m.id];return x==null?null:x});
     if(vals.every(function(x){return x==null}))return;
     if(DIFF&&!differs(vals))return;
-    if(row.g!==last){tb.appendChild(E('tr',{},E('td',{colspan:ms.length+1,style:'text-align:left;font-size:11px;letter-spacing:.8px;text-transform:uppercase;color:var(--mute);font-weight:700;background:var(--panel2)',text:row.g})));last=row.g}
+    if(row.g!==last){tb.appendChild(E('tr',{},E('td',{colspan:ms.length+1,style:'text-align:left;font-size:11px;letter-spacing:.8px;text-transform:uppercase;color:var(--mute);font-weight:700;background:var(--panel2)'},E('span',{class:'stick',text:row.g}))));last=row.g}
     var best=bestIndexes(vals,row.hi),mx=Math.max.apply(null,vals.filter(function(x){return x!=null}).concat([1]));
     var tr=E('tr',{},E('td',{class:'name',style:'font-weight:500',text:row.l}));
     vals.forEach(function(x,i){
@@ -520,15 +576,15 @@ function renderCompare(){
     });
     tb.appendChild(tr);
   });
-  var th=E('tr',{},E('th',{style:'width:260px'}));ms.forEach(function(m){th.appendChild(E('th',{},E('i',{class:'dot',style:'background:'+col(m)+';margin-right:6px'}),nm(m)))});
-  add(v,E('div',{class:'card'},tb.children.length?E('table',{},E('thead',{},th),tb):E('p',{class:'note',text:DIFF?'These models do not differ on any measure both have. Switch Differences only off to see every row.':'No numbers for these models yet.'})));
+  var th=E('tr',{},E('th',{class:'corner'}));ms.forEach(function(m){th.appendChild(E('th',{},E('i',{class:'dot',style:'background:'+col(m)+';margin-right:6px'}),nm(m)))});
+  add(v,E('div',{class:'card'},tb.children.length?wide(E('table',{},E('thead',{},th),tb)):E('p',{class:'note',text:DIFF?'These models do not differ on any measure both have. Switch Differences only off to see every row.':'No numbers for these models yet.'})));
 }
 
 /* ---------- Model ---------- */
 function tile(k,r,cellFn,sub){return E('div',{class:'card'},E('div',{class:'k tile',style:'font-size:11px;letter-spacing:.7px;text-transform:uppercase;color:var(--mute);font-weight:600',text:k}),cellFn(r))}
 function renderModel(id){
   var v=$('#v-model');v.textContent='';var r=byId(id);if(!r){location.hash='verdict';return}
-  add(v,[E('h1',{},E('i',{class:'dot',style:'background:'+col(r)+';margin-right:10px'}),r.title,' ',E('a',{class:'chip',href:laneOf(r)==='utility'?'#utility':'#verdict',title:'Lane: '+(r.lane_why||''),style:'vertical-align:middle;text-decoration:none',text:laneOf(r)==='utility'?'utility lane':'chat lane'})),E('p',{class:'lead',style:'white-space:pre-line',text:r.read.text}),ncBar()]);
+  add(v,[E('h1',{},E('i',{class:'dot',style:'background:'+col(r)+';margin-right:10px'}),r.title,' ',E('a',{class:'chip lane',href:laneOf(r)==='utility'?'#utility':'#verdict',title:'Lane: '+(r.lane_why||''),style:'vertical-align:middle;text-decoration:none',text:laneOf(r)==='utility'?'utility lane':'chat lane'})),E('p',{class:'lead',style:'white-space:pre-line',text:r.read.text}),ncBar()]);
   add(v,E('div',{class:'five'},tile('Speed',r,speedCell),tile('Agents',r,agentsCell),tile('Context',r,ladderCell),tile('Production',r,prodCell),tile('Stack',r,stackCell)));
   var tabs=E('div',{class:'tabs',role:'tablist'});['speed','agents','context','production'].forEach(function(p){tabs.appendChild(E('button',{class:'tab',role:'tab','aria-selected':p===PANE?'true':'false',text:p[0].toUpperCase()+p.slice(1),onclick:function(){PANE=p;renderModel(id)}}))});
   var pane=E('div',{class:'card'});add(v,[tabs,pane]);
@@ -552,7 +608,7 @@ function mark(shape,x,y,color){
   return S('circle',Object.assign(p,{cx:x,cy:y,r:5.5}));
 }
 function concChart(lines,field,title){
-  var W=760,H=322,L=52,B=48,T=24,Rr=150,N=8,all=[];lines.forEach(function(l){l.points.forEach(function(p){all.push(p[field])})});
+  var W=phone()?Math.min(760,plotW()):760,sm=W<500,H=sm?260:322,L=52,B=48,T=24,Rr=sm?52:150,N=8,all=[];lines.forEach(function(l){l.points.forEach(function(p){all.push(p[field])})});
   var max=niceMax(Math.max.apply(null,all)*1.1),svg=S('svg',{viewBox:'0 0 '+W+' '+H,width:'100%',role:'img','aria-label':title+' against requests at once, 1 to 8',style:'display:block'});
   function X(n){return L+(W-L-Rr)*(n-1)/(N-1)}function Y(v){return T+(H-T-B)*(1-v/max)}
   for(var k=0;k<=4;k++){var v=max*k/4;svg.appendChild(S('line',{x1:L,x2:W-Rr,y1:Y(v),y2:Y(v),stroke:'var(--line)'}));svg.appendChild(S('text',{x:L-8,y:Y(v)+4,'text-anchor':'end',text:max<10?f1(v):f0(v)}))}
@@ -564,7 +620,7 @@ function concChart(lines,field,title){
     svg.appendChild(S('line',{x1:X(q.n),y1:Y(q[field]),x2:X(p.n),y2:Y(p[field]),stroke:c[0],'stroke-width':2,'stroke-dasharray':p.n-q.n>1?'5 5':null}))})});
   lines.forEach(function(l){var c=LINES[l.key];l.points.forEach(function(p){
     svg.appendChild(S('g',{},S('title',{text:l.label+', '+p.n+' at once: '+f1(p.each)+' tok/s each, '+f1(p.total)+' tok/s together'}),S('circle',{cx:X(p.n),cy:Y(p[field]),r:13,fill:'transparent'}),mark(c[1],X(p.n),Y(p[field]),c[0])))})});
-  ends.forEach(function(e,i){svg.appendChild(S('text',{x:e.x+14,y:ly[i]+4,style:'fill:var(--ink);font-weight:600',text:f1(e.v)+' '+e.l.label}))});
+  ends.forEach(function(e,i){svg.appendChild(S('text',{x:e.x+14,y:ly[i]+4,style:'fill:var(--ink);font-weight:600',text:f1(e.v)+(sm?'':' '+e.l.label)}))});
   return E('div',{},E('h2',{class:'cardtitle',text:title}),svg);
 }
 function concurrencyPart(r,el){
@@ -573,17 +629,17 @@ function concurrencyPart(r,el){
   if(!ls){add(el,E('p',{class:'note',text:'No saved run of '+r.title+' has clean numbers for several requests at once.'}));return}
   var levels=[1,2,3,4,5,6,7,8].filter(function(n){return ls.some(function(l){return l.points.some(function(p){return p.n===n})})});
   add(el,[E('div',{class:'legend',style:'margin:0 0 12px'},ls.map(function(l){var c=LINES[l.key];return E('span',{},S('svg',{viewBox:'0 0 18 18',width:18,height:18,'aria-hidden':'true'},mark(c[1],9,9,c[0])),l.label)})),
-    E('div',{class:'row',style:'grid-template-columns:repeat(2,minmax(0,1fr));max-width:1500px;margin:0 auto'},concChart(ls,'each','Each request'),concChart(ls,'total','All requests together')),
+    E('div',{class:'row two'},concChart(ls,'each','Each request'),concChart(ls,'total','All requests together')),
     E('div',{class:'note',text:'Dashed: the levels in between were not measured.'}),
-    E('table',{style:'max-width:1100px;margin:14px auto 0'},E('thead',{},E('tr',{},E('th',{text:'tok/s, each / together'}),levels.map(function(n){return E('th',{text:n+' at once'})}),E('th',{text:'Run'}))),
+    wide(E('table',{style:'max-width:1100px;margin:14px auto 0'},E('thead',{},E('tr',{},E('th',{text:'tok/s, each / together'}),levels.map(function(n){return E('th',{text:n+' at once'})}),E('th',{text:'Run'}))),
       E('tbody',{},ls.map(function(l){return E('tr',{},E('td',{text:l.label}),levels.map(function(n){var p=l.points.filter(function(p){return p.n===n})[0];return E('td',{style:'font-family:var(--mono)',text:p?f1(p.each)+' / '+f1(p.total):'–'})}),
-        E('td',{},E('button',{type:'button',class:'cell',style:'min-width:0;padding:2px 8px;font-size:12px',onclick:function(){runEvidence(l.dir)},text:l.dir})))})))]);
+        E('td',{},E('button',{type:'button',class:'cell',style:'min-width:0;padding:2px 8px;font-size:12px',onclick:function(){runEvidence(l.dir)},text:l.dir})))}))))]);
 }
 function agentsPane(r,el){
   add(el,E('h2',{class:'cardtitle',text:'Pass rate per agent and episode (best run)'}));
   if(!r.agents){add(el,E('p',{class:'note',text:'No agent runs for '+r.title+' yet.'}));return}
   var agents=[],eps=[];r.agents.grid.forEach(function(g){if(agents.indexOf(g.agent)<0)agents.push(g.agent);if(eps.indexOf(g.ep)<0)eps.push(g.ep)});
-  var heat=E('div',{class:'heat',style:'grid-template-columns:130px repeat('+eps.length+',minmax(0,1fr))'},E('div'));eps.forEach(function(e){heat.appendChild(E('div',{class:'h',text:e}))});
+  var heat=E('div',{class:'heat',style:'--eps:'+eps.length},E('div'));eps.forEach(function(e){heat.appendChild(E('div',{class:'h',text:e}))});
   agents.forEach(function(a){heat.appendChild(E('div',{class:'r',title:a in r.agents.by_agent?'Mean '+f0(r.agents.by_agent[a])+'% over its cells':'No scored cells',text:a}));
     eps.forEach(function(e){var g=r.agents.grid.filter(function(x){return x.agent===a&&x.ep===e})[0];
       if(!g){heat.appendChild(E('div',{class:'hc none'},E('b',{text:'–'}),E('span',{text:'not run'})));return}
@@ -597,7 +653,7 @@ function agentsPane(r,el){
       heat.appendChild(E('button',{class:'hc',style:'border-color:'+c,title:g.mode+(g.partial?' · partial run':'')+(g.latest?' · latest '+g.latest.passed+'/'+g.latest.n:''),onclick:function(){
         evidence(r.title+': '+a+' '+e,[['Passed',g.passed+' of '+g.n+(g.partial?' (partial run, cut early)':'')],['Outcomes',g.mode],['Loop rate',g.loop+'%'],['Run',g.dir],['When',g.when]].concat(g.latest?[['Latest run',g.latest.passed+' of '+g.latest.n+' on '+g.latest.when]]:[]).concat(g.empty?[['No reply text',g.empty+' runs completed without answer text']]:[]).concat(stackRows(r)),g.links.concat([runLink(g.dir)]))}},E('b',{text:g.passed+'/'+g.n}),E('span',{text:(g.mode||'–')+(g.empty?' · no reply text (agent completed empty) ×'+g.empty:'')+(g.no_trace?' · no trace':'')})));
     });});
-  add(el,[heat,E('div',{class:'note',text:'Click a cell for its transcripts. Border: green 80 percent and up, amber 50 to 79, red below. Agent score = mean of pass rate with loops counted against, over these cells.'})]);
+  add(el,[wide(heat),E('div',{class:'note',text:'Click a cell for its transcripts. Border: green 80 percent and up, amber 50 to 79, red below. Agent score = mean of pass rate with loops counted against, over these cells.'})]);
 }
 function ladderPane(r,el){
   add(el,E('h2',{class:'cardtitle',text:'Right tool call with valid arguments by context size'}));
@@ -619,7 +675,7 @@ function prodPane(r,el){
   add(el,E('h2',{class:'cardtitle',text:'What production saw'}));
   var p=r.prod;if(!p){add(el,E('p',{class:'note',text:D.reliability?r.title+' has no production traffic in the usage export.':'The usage export (card 1115) has not produced reliability.json yet.'}));return}
   var t=function(k,v){return E('div',{class:'card',style:'text-align:center'},E('div',{style:'font-size:11px;text-transform:uppercase;color:var(--mute)',text:k}),E('div',{style:'font:500 28px var(--mono)',text:v}))};
-  add(el,[E('div',{class:'five',style:'grid-template-columns:repeat(4,minmax(0,1fr))'},t('Requests',String(p.requests)),t('Failed (5xx)',f1(p.failed_pct)+'%'),t('Runaway',f1(p.runaway_pct)+'%'),t('p95 latency',p.p95_s==null?'–':f0(p.p95_s)+' s')),
+  add(el,[E('div',{class:'five prod'},t('Requests',String(p.requests)),t('Failed (5xx)',f1(p.failed_pct)+'%'),t('Runaway',f1(p.runaway_pct)+'%'),t('p95 latency',p.p95_s==null?'–':f0(p.p95_s)+' s')),
     E('div',{class:'note',text:(p.recent_days?'Last '+p.recent_days+' days this model served, since ':'Since ')+(p.since||'?')+(p.all_time?'; all time since '+(p.all_time.since||'?')+': '+f1(p.all_time.failed_pct)+'% failed of '+String(p.all_time.requests)+', outage days included':'')+'. Runaway = a successful call that generated 32,000 tokens or more. '+(p.buckets||[]).map(function(b){return b.label+': '+b.runaway+' of '+b.ok}).join(' · ')+'. Tool-call failures and loops are not recorded by the gateway.'})]);
 }
 
@@ -629,8 +685,8 @@ function renderLog(){
   var q=E('input',{type:'search',placeholder:'Filter runs',id:'q','aria-label':'Filter runs'}),out=E('div',{class:'card'});
   add(v,[E('h1',{text:'Run log'}),E('p',{class:'lead',text:'Every run behind the numbers. Search by model, suite, label or date.'}),E('div',{class:'toolbar'},q),out]);
   function draw(){var s=q.value.toLowerCase(),tb=E('tbody');D.runs.filter(function(r){return !s||(r.dir+' '+r.label+' '+r.suites.join(' ')+' '+r.models.join(' ')+' '+r.stack).toLowerCase().indexOf(s)>=0}).forEach(function(r){
-    tb.appendChild(E('tr',{},E('td',{style:'font-family:var(--mono)',text:r.when}),E('td',{class:'name'},E('button',{type:'button',class:'cell',style:'min-width:0;padding:2px 8px',onclick:function(){runEvidence(r.dir)},text:r.label||r.dir})),E('td',{text:r.models.join(', ')||'–'}),E('td',{text:r.suites.join(', ')}),E('td',{},E('span',{class:'chip '+(r.stack==='comparable'?'good':r.stack==='not comparable'?'warn':''),text:r.stack}))))});
-    out.textContent='';out.appendChild(E('table',{},E('thead',{},E('tr',{},E('th',{text:'When'}),E('th',{text:'Run'}),E('th',{text:'Models'}),E('th',{text:'Suites'}),E('th',{text:'Stack'}))),tb))}
+    tb.appendChild(E('tr',{},E('td',{style:'font-family:var(--mono)',text:r.when}),E('td',{class:'name run'},E('button',{type:'button',class:'cell',style:'min-width:0;padding:2px 8px',onclick:function(){runEvidence(r.dir)},text:r.label||r.dir})),E('td',{text:r.models.join(', ')||'–'}),E('td',{text:r.suites.join(', ')}),E('td',{},E('span',{class:'chip '+(r.stack==='comparable'?'good':r.stack==='not comparable'?'warn':''),text:r.stack}))))});
+    out.textContent='';out.appendChild(wide(E('table',{},E('thead',{},E('tr',{},E('th',{text:'When'}),E('th',{text:'Run'}),E('th',{text:'Models'}),E('th',{text:'Suites'}),E('th',{text:'Stack'}))),tb)))}
   q.addEventListener('input',draw);draw();
 }
 function renderMethod(){
@@ -663,12 +719,19 @@ function nav(){
   if(['verdict','compare','model','log','method'].indexOf(key)<0){key='verdict';h='verdict'}
   [].forEach.call(document.querySelectorAll('.view'),function(x){x.classList.remove('on')});$('#v-'+key).classList.add('on');
   [].forEach.call(document.querySelectorAll('.rail a'),function(a){a.removeAttribute('aria-current')});
-  var act=document.querySelector('.rail a[href="#'+h+'"]');if(act)act.setAttribute('aria-current','page');
+  var act=document.querySelector('.rail a[href="#'+h+'"]');if(act){act.setAttribute('aria-current','page');var mn=$('#modelnav');if(mn.contains(act)&&mn.scrollWidth>mn.clientWidth)mn.scrollLeft+=act.getBoundingClientRect().left-mn.getBoundingClientRect().left-(mn.clientWidth-act.offsetWidth)/2}
   if(key==='model')renderModel(h.slice(2));
   closeDrawer();window.scrollTo(0,0);
 }
 function renderAll(){LANE=(location.hash==='#utility')?'utility':'chat';renderRail();renderVerdict();renderCompare();renderLog();renderMethod();nav()}
 window.addEventListener('hashchange',nav);
+// phone charts are drawn for the width of the screen: turn the phone and they are drawn again
+var drawnW=window.innerWidth,wasPhone=phone(),redraw=null;
+window.addEventListener('resize',function(){clearTimeout(redraw);redraw=setTimeout(function(){
+  var p=phone();if(window.innerWidth===drawnW||!(p||wasPhone))return;
+  drawnW=window.innerWidth;wasPhone=p;renderVerdict();
+  var h=location.hash.slice(1);if(h.indexOf('m-')===0)renderModel(h.slice(2));
+},150)});
 renderAll();
 })();
 """

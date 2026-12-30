@@ -47,6 +47,8 @@ button.go{background:var(--grad);border-color:transparent;color:var(--gradink);f
 pre{text-align:left;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;max-height:320px;overflow:auto;font-size:12px;white-space:pre-wrap;margin:10px 0 0}
 .checks{display:flex;gap:18px;justify-content:center;margin-top:10px}.checks label{display:inline;margin:0;color:var(--ink)}
 input::placeholder{color:var(--mute);opacity:.85}.errs{color:var(--bad);font-size:13px;margin-top:8px}.small{font-size:12px}a{color:inherit}
+@media (max-width:900px){.row{grid-template-columns:minmax(0,1fr)}.card{padding:14px 12px;overflow-x:auto}.word{font-size:26px;letter-spacing:.14em}.kv{overflow-wrap:anywhere}.checks{flex-wrap:wrap}
+button,select,input[type=number],input[type=text],input[type=password]{min-height:44px;font-size:16px}.checks label{padding:10px 0}}
 </style></head><body>
 <header>
 <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><defs><linearGradient id="sg" x1="8" y1="0" x2="56" y2="0" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#8ec5ff"/><stop offset="1" stop-color="#f3b58a"/></linearGradient></defs><g stroke="url(#sg)" stroke-width="3"><path d="M12 36 A14 14 0 0 1 26 20 H48"/><path d="M41 13 L48 20 L41 27"/><path d="M52 28 A14 14 0 0 1 38 44 H16"/><path d="M23 37 L16 44 L23 51"/></g></svg>
