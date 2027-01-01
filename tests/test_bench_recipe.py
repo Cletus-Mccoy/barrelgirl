@@ -118,6 +118,21 @@ class RecipeTests(unittest.TestCase):
             self.assertEqual(rc, 128 + signal.SIGTERM)
             self.assertEqual(marker.read_text(), "x")   # the atexit hook did not run it a second time
 
+    def test_restore_runs_when_the_signal_lands_in_a_print(self):
+        import signal, subprocess, time
+        with tempfile.TemporaryDirectory() as d:
+            marker = Path(d, "restored")
+            code = ("import sys; sys.path.insert(0, %r); import bench_recipe as br\n"
+                    "br.install_restore_handlers(lambda: (print('restoring', flush=True), open(%r, 'a').write('x')))\n"
+                    "print('ready', flush=True); print('y' * 10**6, flush=True); import time; time.sleep(30)\n") % (str(ROLE / "barrelgirl"), str(marker))
+            p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            self.assertEqual(os.read(p.stdout.fileno(), 6), b"ready\n")
+            time.sleep(0.5)   # the long print now waits on the full pipe
+            p.send_signal(signal.SIGTERM); time.sleep(0.2)
+            p.communicate(timeout=10)
+            self.assertEqual(p.returncode, 128 + signal.SIGTERM)
+            self.assertEqual(marker.read_text(), "x")
+
     def test_restore_handlers_wait_for_started(self):
         calls = []
         once = br.install_restore_handlers(lambda: calls.append(1), started=lambda: False, _signal=type("S", (), {})())

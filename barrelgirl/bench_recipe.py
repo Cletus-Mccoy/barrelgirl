@@ -281,18 +281,21 @@ def install_restore_handlers(restore, started=lambda: True, _signal=None):
     import atexit
     import signal as _sig
     sig = _signal or _sig
-    state = {"done": False}
+    state = {"done": False, "reason": ""}
 
     def once(reason=""):
         if state["done"] or not started():
             return
         state["done"] = True
+        reason = reason or state["reason"]
         if reason:
             print("restoring production on %s" % reason, flush=True)
         restore()
 
     def on_signal(signum, _frame):
-        once("signal %d" % signum)
+        # Only end the process here, the atexit hook restores. A signal can land in the middle of a print, and a print
+        # from the handler then raises (reentrant call): the restore was lost that way.
+        state["reason"] = state["reason"] or "signal %d" % signum
         raise SystemExit(128 + signum)
 
     atexit.register(once)
