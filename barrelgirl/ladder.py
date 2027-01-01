@@ -277,6 +277,7 @@ def main(argv=None):
               tgt, rung["actual_prompt_tokens"], 100 * rung["tool_correct"], 100 * rung["bad_args"], 100 * rung["no_call"], 100 * rung["loop"],
               rung["reasoning_tokens_mean"], rung["ttft_mean"], rung["wall_mean"], time.time() - t), flush=True)
         json.dump(dict(label=a.label, model=a.real_model or a.model, suite="ladder", ts=time.time(), partial=True, rungs=rungs), open(a.out + ".partial", "w"))
+    if a.engine_kind == "ollama": br.ollama_remember(a.base, a.model)   # the next run of a chain may find this model loaded (card 14)
     served = sent if a.engine_kind in ("api", "ollama") else metric_sum("vllm:request_success_total") - s0
     contaminated = served > sent * 1.1 + 3
     json.dump(dict(label=a.label, model=a.real_model or a.model, request_alias=a.model, suite="ladder", ts=time.time(), served_context=a.max_ctx, thinking_requested="default", temperature=0.6, top_p=0.95, top_k=20,

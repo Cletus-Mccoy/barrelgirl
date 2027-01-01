@@ -63,6 +63,150 @@ def engine_url(kind="vllm"):
     return (os.environ.get("BENCH_VLLM_URL") or "http://127.0.0.1:8000").rstrip("/")
 
 
+# What an Ollama server says about its loaded models (card 14). /api/ps gives one time per model, expires_at: the end of its last
+# request plus its keep_alive. It does not say whether a request is running, and does not give the keep_alive itself.
+OLLAMA_RECENT_S = 300                 # "recently used" for a pinned model: Ollama's own default keep_alive
+OLLAMA_FOREVER_S = (2 ** 63 - 1) / 1e9   # keep_alive -1 is the longest Go duration, so a pinned expires_at minus this is the last use
+
+
+def ollama_name(name):
+    """One spelling per model: without the gateway's ollama/ prefix and the default tag."""
+    return str(name or "").removeprefix("ollama/").removesuffix(":latest")
+
+
+def ollama_ps(base):
+    """[{name, expires_at, pinned, left_s, idle_s}] of the models loaded in the Ollama at BASE; raises when it does not answer.
+    left_s: seconds until Ollama unloads it, idle_s: seconds since its last finished request, known only for a pinned model.
+    Both use the server's own clock (the Date header, whole seconds)."""
+    import datetime as dt, email.utils, re, urllib.request
+    with urllib.request.urlopen(base + "/api/ps", timeout=15) as f:
+        date, models = f.headers.get("Date"), json.loads(f.read()).get("models") or []
+    now = email.utils.parsedate_to_datetime(date).timestamp() if date else time.time()
+    out = []
+    for m in models:
+        raw = str(m.get("expires_at") or "")
+        try:   # Go prints up to nine decimals, Python reads six
+            at = dt.datetime.fromisoformat(re.sub(r"(\.\d{1,6})\d*", lambda x: x.group(1).ljust(7, "0"), raw).replace("Z", "+00:00"))
+            left = (at - dt.datetime.fromtimestamp(now, dt.timezone.utc)).total_seconds()
+        except (ValueError, TypeError):
+            at, left = None, None
+        pinned = bool(at and at.year >= 2100)
+        idle = OLLAMA_FOREVER_S - left if pinned else None
+        out.append({"name": m.get("name") or m.get("model") or "", "expires_at": raw, "pinned": pinned, "left_s": left,
+                    "idle_s": max(0.0, idle) if idle is not None and idle > -60 else None})
+    return out
+
+
+def ollama_embedding_only(base, name):
+    """True when /api/show says model NAME embeds and does not complete. No capabilities or no answer: False, so it counts as busy."""
+    import urllib.request
+    try:
+        req = urllib.request.Request(base + "/api/show", json.dumps({"model": name}).encode(), {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=15) as f:
+            caps = json.loads(f.read()).get("capabilities") or []
+        return "embedding" in caps and "completion" not in caps
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def ollama_own_file():
+    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "barrelgirl", "ollama-own.json")
+
+
+def ollama_own(base):
+    """{model: expires_at} as the bench on this machine left the models of the Ollama at BASE."""
+    try:
+        with open(ollama_own_file()) as f:
+            return dict(json.load(f).get(base) or {})
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def ollama_remember(base, *models):
+    """Note the expires_at of MODELS after the bench's own last request to them. While it stays the same nobody else finished a
+    request on that model, so the next run of a chain does not count it as busy. Never raises; the note is only a convenience."""
+    try:
+        time.sleep(1)   # Ollama sets the new expiry just after it has sent the answer
+        names = {ollama_name(m) for m in models}
+        own = {ollama_name(m["name"]): m["expires_at"] for m in ollama_ps(base) if ollama_name(m["name"]) in names}
+        path = ollama_own_file()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = {}
+        data[base] = dict(ollama_own(base), **own)
+        with open(path + ".tmp", "w") as f:
+            json.dump(data, f)
+        os.replace(path + ".tmp", path)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def ollama_others(base, loaded, model, ignore=""):
+    """(busy, left out) for a run of MODEL, one text per OTHER loaded model. Busy: it was used recently. A model that is not pinned is
+    only loaded because it was used within its keep_alive; a pinned one counts for OLLAMA_RECENT_S after its last request.
+    Left out of that decision: the models in IGNORE (comma list), an embedding-only model, and one only the bench itself used last."""
+    skip = {ollama_name(n.strip()) for n in ignore.split(",") if n.strip()}
+    own, busy, left = ollama_own(base), [], []
+    for m in loaded:
+        name = ollama_name(m["name"])
+        if name == ollama_name(model):
+            continue
+        why = ("ignored" if name in skip else "embedding only" if ollama_embedding_only(base, m["name"]) else
+               "last used by the bench" if m["expires_at"] and own.get(name) == m["expires_at"] else "")
+        if why:
+            left.append("%s (%s)" % (m["name"], why))
+        elif m["idle_s"] is None or m["idle_s"] < OLLAMA_RECENT_S:
+            busy.append("%s (%s)" % (m["name"], "last used %ds ago" % m["idle_s"] if m["idle_s"] is not None else
+                                     "last use unknown" if m["pinned"] or m["left_s"] is None else "used within its keep_alive"))
+    return busy, left
+
+
+def ollama_refusal(base, model, ignore=""):
+    """(why, left out): WHY not to start a run of MODEL on the Ollama at BASE, "" when it may start; and the loaded models that were
+    left out of that decision, for the result."""
+    try:
+        busy, left = ollama_others(base, ollama_ps(base), model, ignore)
+    except Exception as exc:  # noqa: BLE001 - an unknown state is not an idle one
+        return "cannot read /api/ps (%s)" % type(exc).__name__, []
+    return "other models loaded and recently used: " + ", ".join(busy) if busy else "", left
+
+
+def ollama_keep_alive(loaded, model, since=None):
+    """The keep_alive in effect for MODEL as far as /api/ps shows it, or None when the model is not loaded.
+    value -1: pinned. SINCE (seconds since this run's last answer): value is the time left plus SINCE, to the nearest 5 seconds.
+    Without SINCE the time left only says the keep_alive is at least that long: value None and at_least_s."""
+    m = next((m for m in loaded if ollama_name(m["name"]) == ollama_name(model)), None)
+    if not m or (m["left_s"] is None or m["left_s"] <= 0):
+        return None
+    rec = {"value": -1 if m["pinned"] else None, "source": "api_ps", "expires_at": m["expires_at"]}
+    if not m["pinned"] and since is not None:
+        rec["value"] = int(5 * round((m["left_s"] + since) / 5))
+    elif not m["pinned"]:
+        rec["at_least_s"] = int(m["left_s"])
+    return rec
+
+
+def ollama_after(base, model, ignore="", left=(), last=None):
+    """What a run of MODEL records about the Ollama when it ends: {"engine_busy_after": how many other models were used recently,
+    "ignored_loaded": the models left out of the busy check, at the start (LEFT) or now, "keep_alive": record}. LAST: when the run's
+    last answer came in. Never raises: a finished run must not be lost over this."""
+    out = {"engine_busy_after": None, "ignored_loaded": list(left)}
+    try:
+        ollama_remember(base, model)   # waits a second for the new expiry
+        loaded = ollama_ps(base)
+        keep = ollama_keep_alive(loaded, model, None if last is None else time.time() - last)
+        if keep:
+            out["keep_alive"] = keep
+        busy, now = ollama_others(base, loaded, model, ignore)
+        out.update(engine_busy_after=len(busy), ignored_loaded=sorted(set(left) | set(now)))
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def recipes_dir():
     return os.environ.get("BENCH_RECIPES_DIR") or "/usr/local/share/llm-bench-recipes"
 

@@ -135,10 +135,17 @@ def cmd_import(db, paths, state):
     return 1 if failed else 0
 
 
+def run_keep_alive(run, name, engine):
+    """The keep_alive record of Ollama model NAME in one run, or None (card 14): what a suite saw right after its last answer, else
+    what the stamp recorded. Only a record with a value counts; older runs have none."""
+    seen = [f.get("keep_alive") for f in run.get("vbench", []) + run.get("ladder", []) if br.ollama_name(f.get("model")) == br.ollama_name(name)]
+    return next((k for k in seen + [engine.get("keep_alive")] if isinstance(k, dict) and k.get("value") is not None), None)
+
+
 def ollama_recipes(runs):
     """({model: recipe}, [models without recorded parameters]) from saved Ollama runs (card 14). stamp.py wrote the server version
     and the model's own parameters into stack.json; the newest such run of a model describes it. Nothing is guessed: a model that
-    no stamped run covers gets no recipe, and a missing num_ctx stays missing (the server's default)."""
+    no stamped run covers gets no recipe, a missing num_ctx stays missing (the server's default), and so does a missing keep_alive."""
     import swap_policy
     out, seen = {}, set()
     for run in sorted(runs, key=lambda r: r["epoch"]):
@@ -165,6 +172,10 @@ def ollama_recipes(runs):
                      "model": {"name": name, "source": "ollama"}, "engine": {"kind": "ollama", "launch": "ollama-model"},
                      "serve": {"served_names": [name], "args": [], "parameters": params}, "thinking": {},
                      "provenance": {"state": "reconstructed"}, "extra": {"from_run": run["dir"], "ollama_version": rec.get("version")}}
+        keep = run_keep_alive(run, name, engine)
+        if keep:   # not a model parameter (a trial may not set it), so beside them
+            out[name]["serve"]["keep_alive"] = keep["value"]
+            out[name]["extra"]["keep_alive"] = keep
     return out, sorted(seen - set(out))
 
 
@@ -180,7 +191,8 @@ def cmd_from_ollama(db, results, dry_run):
             continue
         if not dry_run:
             store(db, r, state="draft", note="from the saved run %s" % r["extra"]["from_run"], source={"run": r["extra"]["from_run"]})
-        print("%s %s: %s" % ("would draft" if dry_run else "draft", r["id"], json.dumps(r["serve"]["parameters"], sort_keys=True)))
+        print("%s %s: %s" % ("would draft" if dry_run else "draft", r["id"], json.dumps(r["serve"]["parameters"], sort_keys=True))
+              + (", keep_alive %s" % r["serve"]["keep_alive"] if "keep_alive" in r["serve"] else ""))
     for name in bare:
         if not any(m == name for _, m in have):
             print("skip  %s: no run recorded its parameters" % name)

@@ -613,6 +613,8 @@ def main(argv=None):
             runs.append(r)
             print("%-9s rep %d  %s  score %.2f  wall %6.1fs  out %6d tok" % (task, k, "pass" if r["passed"] else "FAIL", r["score"], r["wall"],
                                                                          r["completion_tokens"]), flush=True)
+    if a.engine_kind == "ollama" and not a.fixture_only:
+        br.ollama_remember(a.base, a.model)   # the next run of a chain may find this model loaded (card 14)
     summ = summarize(runs)
     out = {"label": a.label, "model": a.real_model or a.model or "fixture", "request_alias": a.model, "suite": "utility", "version": VERSION,
            "ts": time.time(), "engine_kind": None if a.fixture_only else a.engine_kind, "fixture_only": bool(a.fixture_only),

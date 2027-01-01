@@ -571,6 +571,7 @@ def main(argv=None):
         sessions, served = [tally.done[j] for j in jobs], tally.total()
         out = result(sessions, profile, tally.sent, served, contaminated(tally.sent, served))
         if done: out["resumed_sessions"] = len(done)
+        if a.engine_kind == "ollama": br.ollama_remember(a.base, a.model)   # the next run of a chain may find this model loaded (card 14)
     for s in sessions:
         print("%-9s rep %d  %s  ended %-9s tool turns %2d  loops %d  bad args %d  writes %d  wall %5.0fs" % (
               s["task"], s["rep"], "pass" if s["success"] else "FAIL", s["ended"], s["tool_turns"], s["loop_turns"], s["bad_args"], len(s["writes"]), s["wall"]), flush=True)

@@ -12,7 +12,7 @@ engine and shows it on one static page:
 - **agent tasks on standard tool profiles**: multi-step, tool discovery, error recovery, knowing when to stop, a long session, verifying a write and an ambiguous request, scored on the end state of a replay world, with a pinned tool set (`small`, `realistic`, `eager`) recorded by hash in every result so numbers repeat across sites (`agent_tasks.py`, `tool_profiles.py`);
 - **utility tests**: the jobs a small utility model does for other software, each with its consumer's real prompt (graphify extraction, Agent Zero history compaction and memory notes, a Honcho dream pass) on a public synthetic fixture, scored mechanically (`utility.py`, `utility_prompts.py`);
 - **production reliability**: failed and runaway percent per model from a LiteLLM usage database, with engine-down slots and benchmark windows left out (`usage_export.py`);
-- **engines**: a local vLLM engine, a local Ollama server or a hosted model behind the gateway (`--engine-kind vllm|ollama|api` on `vbench2.py`, `ladder2.py`, `utility.py`, `stamp.py`; `ladder.py` takes `vllm|api`). Ollama and hosted runs have no `/metrics`, so the busy check is skipped;
+- **engines**: a local vLLM engine, a local Ollama server or a hosted model behind the gateway (`--engine-kind vllm|ollama|api` on `vbench2.py`, `ladder2.py`, `utility.py`, `stamp.py`; `ladder.py` takes `vllm|api`). Ollama and hosted runs have no `/metrics`: on Ollama `vbench2.py` and `ladder2.py` refuse to start when another loaded model was used recently (embedding-only models do not count), a hosted run has no busy check;
 - **stack snapshots**: every run carries the effective gateway sampling, the engine's chat template defaults and the agent images (`stack_gateway.py`, `stamp.py`), so results from different stacks are never compared silently.
 
 **The bench standard** (`standard.py`, docs/BENCH-PROTOCOL.md): every model runs the same full suite, nothing is optional; the page shows how much of it backs each score.
@@ -71,6 +71,7 @@ A plain Ollama install needs nothing: `--engine-kind ollama` (or `BENCH_ENGINE_K
 | `BENCH_ENGINE_KIND` | `vllm`, `ollama` or `api` when no `--engine-kind` is given | `vllm` |
 | `BENCH_VLLM_URL` | the vLLM engine when no `--base` is given | `http://127.0.0.1:8000` |
 | `BENCH_OLLAMA_URL` | the Ollama server for the suites, `stamp.py` (HTTP API, `docker exec` as fallback) and `weights.py` | `http://127.0.0.1:11434` |
+| `BENCH_OLLAMA_IGNORE` | other Ollama models that may be in use next to a run, comma list (`--ignore-loaded`) | none |
 | `BENCH_VLLM_SERVICE_DIR` | the engine's compose directory (serve.sh, secrets/) | first `/opt/docker/*/services/vllm` |
 | `BENCH_VLLM_KEY_FILE` | the engine api key file | `<service dir>/secrets/api_key` |
 | `BENCH_RECIPES_DIR` | serving recipes of the site | `/usr/local/share/llm-bench-recipes` |

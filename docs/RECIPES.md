@@ -44,8 +44,9 @@ The trial shares GPU memory with whatever else is loaded. On a host that caps lo
 
 `recipes.py from-ollama RESULTS` drafts a recipe for every Ollama model whose saved runs have a `stack.json`: the host, the model name and
 the parameters the server reported (card 14). `--dry-run` only lists them. A draft is not offered for a trial until `recipes.py adopt ID`.
-A model that already has a recipe on that host is left alone. A missing `num_ctx` means the run recorded none, so the server's default applies. `keep_alive` was never recorded and is
-not in a recipe.
+A model that already has a recipe on that host is left alone. A missing `num_ctx` means the run recorded none, so the server's default applies. `keep_alive` goes into the
+recipe as `serve.keep_alive` when that same run recorded one, with the record it came from in `extra.keep_alive`; runs from before it was
+recorded give none. `-1` is pinned, a number is seconds. It describes how the model was kept loaded; a trial does not apply it and keeps its own `180m`.
 
 ## Variants (card 1114)
 

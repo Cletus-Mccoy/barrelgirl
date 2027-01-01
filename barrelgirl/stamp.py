@@ -7,7 +7,7 @@ length). For vLLM the arguments come from the manifest, which recipe_swap record
 only a manifest without that record falls back to the live container (--container, else the first one named like vllm). stack_hash covers what changes behaviour (gateway sampling, guard, engine default kwargs); standard_hash is the hash
 of the standard stack, so a run whose two hashes differ is not comparable (for example the low reasoning effort variant).
 Paths: --gw-json and --results, else BENCH_STACK_GW_JSON and BENCH_RESULTS_DIR, else ~/stack-gw.json and ~/bench-results. Never writes keys."""
-import argparse, hashlib, json, os, shutil, subprocess, sys
+import argparse, hashlib, json, os, re, shutil, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bench_recipe as br  # noqa: E402
@@ -93,6 +93,25 @@ def engine_args(kind="vllm", container="", model="", manifest=None):
     return name, json.loads(subprocess.check_output(["docker", "inspect", name, "--format", "{{json .Args}}"], text=True) or "[]")
 
 
+def keep_alive(container="", model="", manifest=None):
+    """The keep_alive of an Ollama MODEL (card 14), recorded beside the arguments and not in the stack hash: what the bench asked for
+    when recipe_swap loaded the trial (manifest live.keep_alive), else what the server shows now. -1 is pinned; a model with an
+    ordinary keep_alive only shows its remaining time here, so value stays None. None when the model is not loaded."""
+    asked = ((manifest or {}).get("live") or {}).get("keep_alive")
+    if asked:
+        return asked
+    try:
+        if not container:
+            return br.ollama_keep_alive(br.ollama_ps(br.engine_url("ollama")), model)
+        for line in subprocess.check_output(["docker", "exec", container, "ollama", "ps"], text=True).splitlines()[1:]:
+            if line.split() and br.ollama_name(line.split()[0]) == br.ollama_name(model):
+                until = re.split(r"\s{2,}", line.strip())[-1]
+                return {"value": -1 if until == "Forever" else None, "source": "ollama ps", "until": until}
+    except Exception:  # noqa: BLE001 - the stamp is worth more than this field
+        pass
+    return None
+
+
 def default_kwargs(args):
     kw = {}
     for i, x in enumerate(args):
@@ -153,6 +172,9 @@ def main():
     man = json.load(open(os.path.join(a.dest, "manifest.json"))) if os.path.exists(os.path.join(a.dest, "manifest.json")) else {}
     name, args = engine_args(a.engine_kind, a.container, a.model, man)
     out = build(json.load(open(a.gw_json)), name, args, man, a.engine_kind)
+    keep = keep_alive(a.container, a.model, man) if a.engine_kind == "ollama" else None
+    if keep:
+        out["engine"]["keep_alive"] = keep
     out["bench"] = bench_versions()
     hwb = stack_hardware(man, a.engine_kind)
     if hwb:

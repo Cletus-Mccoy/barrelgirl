@@ -41,7 +41,8 @@ def parse(argv=None):
     ap.add_argument("--fixture-only", action="store_true", help="no engine: replay a canned player (CI, scorer tests)")
     ap.add_argument("--player", default="good", choices=["good", "lost"], help="canned player for --fixture-only")
     ap.add_argument("--key-file", default="")
-    ap.add_argument("--engine-kind", default=br.engine_kind(), choices=["vllm", "ollama", "api"], help="ollama: no /metrics, so the busy check is skipped and no key is sent (card 14)")
+    ap.add_argument("--engine-kind", default=br.engine_kind(), choices=["vllm", "ollama", "api"], help="ollama: no /metrics, so the busy check only sees which other models were used recently (/api/ps), and no key is sent (card 14)")
+    ap.add_argument("--ignore-loaded", default=os.environ.get("BENCH_OLLAMA_IGNORE", ""), help="ollama: comma list of other models that may be in use next to this run (default BENCH_OLLAMA_IGNORE); embedding-only models never count")
     a = ap.parse_args(argv)
     a.base = (a.base or br.engine_url(a.engine_kind)).rstrip("/")
     if not a.fixture_only and not a.base: ap.error("--base is required for --engine-kind api (or set BENCH_GATEWAY_URL)")
@@ -63,7 +64,7 @@ def metric_sum(prefix):
 
 
 def busy():
-    if a.engine_kind in ("ollama", "api"): return 0.0   # Ollama and a hosted API report no queue
+    if a.engine_kind in ("ollama", "api"): return 0.0   # no queue to read: Ollama has its own check (br.ollama_refusal), a hosted API has none
     return metric_sum("vllm:num_requests_running") + metric_sum("vllm:num_requests_waiting")
 
 
@@ -409,12 +410,19 @@ def main(argv=None):
         out = result(sessions)
     else:
         if busy() != 0: sys.exit("engine busy before the run; refusing to run ladder v2")
+        ollama = a.engine_kind == "ollama"
+        why, left = br.ollama_refusal(a.base, a.model, a.ignore_loaded) if ollama else ("", [])
+        if why: sys.exit("engine busy before the run; refusing to run ladder v2: " + why)
         nometrics = a.engine_kind in ("ollama", "api")   # no /metrics: served equals sent, contamination cannot be detected (as vbench2)
         s0 = 0 if nometrics else metric_sum("vllm:request_success_total")
         with cf.ThreadPoolExecutor(max(1, a.parallel)) as ex: sessions = list(ex.map(lambda k: session(k, engine_reply), range(a.reps)))
+        last = time.time()
         sent = sum(s["turns"] for s in sessions)
         served = sent if nometrics else metric_sum("vllm:request_success_total") - s0
         out = result(sessions, sent, served, served > sent * 1.1 + 3)
+        if ollama:   # a failed last turn says nothing about when Ollama last finished a request: keep_alive is then a lower bound
+            failed = any(s["turn_log"] and "error" in s["turn_log"][-1] for s in sessions)
+            out.update(br.ollama_after(a.base, a.model, a.ignore_loaded, left, None if failed else last))
         hwb = hw and hw.for_base(a.base, a.engine_kind)   # the machine measured (card 49), only for an engine on this machine
         if hwb:
             out["hardware"] = hwb

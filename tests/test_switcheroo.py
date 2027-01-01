@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for the switcheroo (card 15): the site policy, the root executor and the unprivileged HTTP API."""
-import copy, json, os, sys, tempfile, threading, unittest, urllib.error, urllib.request
+import copy, datetime as dt, json, os, sys, tempfile, threading, unittest, urllib.error, urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -324,6 +324,81 @@ class OllamaTrialTests(unittest.TestCase):
                              capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("create bench-trial from qwen3:14b", out.stdout)
+
+
+class TrialSpeedRows(unittest.TestCase):
+    """card 14: a trial in a small fake Ollama: the keep_alive it asked for is recorded, and its speed rows only go when production is in use."""
+
+    def trial(self, t, ps, caps):
+        """Run recipe_swap.py with PS as the loaded models; (stdout, manifest, vbench2 result or None, requests seen)."""
+        import subprocess, threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        asked = []
+        used_now = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=br.OLLAMA_FOREVER_S)).strftime("%Y-%m-%dT%H:%M:%SZ")   # pinned
+
+        class Ollama(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def answer(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "{}")
+                asked.append((self.path, body))
+                if self.path == "/api/generate" and body.get("keep_alive") in (-1, "5m"):   # the reload after the trial is a use of the model
+                    ps[:] = [dict(m, expires_at=used_now) if m["name"] == body["model"] else m for m in ps]
+                usage = {"prompt_tokens": 100, "completion_tokens": 1}
+                out = {"/api/tags": {"models": [{"name": "qwen3:14b"}]}, "/api/version": {"version": "0.40.21"}, "/api/ps": {"models": ps},
+                       "/api/show": {"capabilities": caps.get(body.get("model"), ["completion"])},
+                       "/v1/chat/completions": {"choices": [{"message": {"content": "x"}}], "usage": usage}}.get(self.path, {})
+                self.send_response(200); self.end_headers()
+                if body.get("stream"):
+                    for e in [{"choices": [{"delta": {"content": "a"}}]}] * 2 + [{"choices": [], "usage": dict(usage, completion_tokens=30)}]:
+                        self.wfile.write(b"data: " + json.dumps(e).encode() + b"\n\n")
+                else:
+                    self.wfile.write(json.dumps(out).encode())
+            do_GET = do_POST = do_DELETE = answer
+        srv = ThreadingHTTPServer(("127.0.0.1", getattr(self, "port", 0)), Ollama)
+        self.port = srv.server_port   # a second trial meets the same Ollama
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            f = os.path.join(t, "r.json")
+            with open(f, "w") as h:
+                json.dump(ollama_recipe(), h)
+            out = subprocess.run([sys.executable, str(ROLE / "barrelgirl/recipe_swap.py"), ollama_recipe()["id"], "--label", "t", "--recipe-file", f, "--rows", "1k",
+                                  "--results", t, "--ollama-url", "http://127.0.0.1:%d" % srv.server_port], capture_output=True, text=True, timeout=60,
+                                 env=dict(os.environ, XDG_CACHE_HOME=t))
+        finally:
+            srv.shutdown(); srv.server_close()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        with open(os.path.join(t, "t", "manifest.json")) as h:
+            man = json.load(h)
+        vb = os.path.join(t, "t", "vbench2-t.json")
+        res = json.load(open(vb)) if os.path.exists(vb) else None
+        return out.stdout, man, res, asked
+
+    def test_speed_rows_stay_next_to_an_embedding_model(self):
+        with tempfile.TemporaryDirectory() as t:
+            out, man, res, asked = self.trial(t, [{"name": "embedder:latest", "expires_at": "2027-01-01T00:00:00Z"}], {"embedder:latest": ["embedding"]})
+        self.assertNotIn("no speed rows", out)
+        self.assertEqual([r["name"] for r in res["results"]], ["single-1k-cold", "single-1k-warm-0", "single-1k-warm-1"])
+        self.assertEqual((res["requests_failed"], res["ignored_loaded"], man["bench"]["suite"]), (0, ["embedder:latest (embedding only)"], "vbench2"))
+        self.assertEqual(man["live"]["keep_alive"], {"value": "180m", "source": "request"})
+        self.assertIn("180m", [b.get("keep_alive") for p, b in asked if p == "/api/generate"])   # the record is what was really asked
+
+    def test_production_in_use_costs_the_speed_rows_and_the_log_says_so(self):
+        with tempfile.TemporaryDirectory() as t:
+            out, _, res, _ = self.trial(t, [{"name": "prod:latest", "expires_at": "2027-01-01T00:00:00Z"}], {})
+        self.assertIsNone(res)
+        self.assertIn("no speed rows: engine busy before the run; refusing to benchmark: other models loaded and recently used: prod:latest", out)
+
+    def test_the_reload_after_a_trial_is_not_production_traffic(self):
+        with tempfile.TemporaryDirectory() as t:
+            old = "2319-04-13T10:00:00Z"   # a pinned model, last used long ago
+            ps = [{"name": "prod:latest", "expires_at": old}]
+            self.trial(t, ps, {})
+            self.assertNotEqual(ps[0]["expires_at"], old)   # the trial's own reload moved it
+            out, _, res, _ = self.trial(t, ps, {})
+        self.assertNotIn("no speed rows", out)
+        self.assertEqual(res["ignored_loaded"], ["prod:latest (last used by the bench)"])
 
 
 class EndedTrial(unittest.TestCase):

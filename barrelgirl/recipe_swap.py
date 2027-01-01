@@ -118,6 +118,9 @@ def hold():
         os.remove("/tmp/next-release")
 
 
+TRIAL_KEEP_ALIVE = "180m"   # a trial stays loaded through its hold; the requests after the load set none, so this one stays in effect
+
+
 def ollama_trial():
     """A model trial inside the running production Ollama (card 30). Returns the exit code."""
     url, trial, model = a.ollama_url.rstrip("/"), a.trial_name, recipe["model"]["name"]
@@ -155,18 +158,21 @@ def ollama_trial():
                 print("restore %s: %s" % (path, type(exc).__name__), flush=True)
         for name, keep in loaded:
             print("reloading %s (keep_alive %s): %s" % (name, keep, br.ollama_reload(call, name, keep)), flush=True)
+        if loaded:   # these reloads are ours: the next trial must not take them for production traffic (card 14)
+            br.ollama_remember(url, *(name for name, _ in loaded))
 
     br.install_restore_handlers(restore, started=lambda: state["started"])
     print("=== %s %s (%s)" % (a.label, recipe["id"], time.strftime("%T")), flush=True)
     state["started"] = True
     call("/api/create", create)
     t0 = time.time()
-    call("/api/generate", {"model": trial, "prompt": "ok", "stream": False, "options": {"num_predict": 1}, "keep_alive": "180m"},
+    call("/api/generate", {"model": trial, "prompt": "ok", "stream": False, "options": {"num_predict": 1}, "keep_alive": TRIAL_KEEP_ALIVE},
          timeout=a.startup_timeout)
     print("loaded after %ds" % (time.time() - t0), flush=True)
     details = call("/api/show", {"model": trial}).get("details", {})
     live = {"engine": "ollama", "engine_idle": True, "ollama_version": call("/api/version", method="GET").get("version"),
             "served_names": [model], "trial_name": trial, "parameters": params,
+            "keep_alive": {"value": TRIAL_KEEP_ALIVE, "source": "request"},
             "details": {k: details.get(k) for k in ("family", "parameter_size", "quantization_level", "format")},
             "served_names_removed": REMOVED}
     if hw:
@@ -182,6 +188,8 @@ def ollama_trial():
         r = subprocess.run(cmd, capture_output=True, text=True)
         open(os.path.join(out, "vbench2-%s.log" % a.label), "w").write(r.stdout + r.stderr)
         print(r.stdout[-1500:], flush=True)
+        if r.returncode:   # for example refused because another model was in use: say so, the trial itself goes on
+            print("no speed rows: " + r.stderr.strip()[-500:], flush=True)
         if os.path.exists(vb):
             d = json.load(open(vb))
             bench = {"suite": "vbench2", "rows": a.rows, "requests_sent": d.get("requests_sent"),

@@ -383,12 +383,27 @@ Models served by Ollama (the utility and embedding tiers on the GPU host) take t
 `--engine-kind ollama` on `vbench2.py`, `ladder2.py` and `stamp.py`, against the server's OpenAI-compatible endpoint
 (`--base http://127.0.0.1:<port>`, the model requested by its Ollama name, no API key). What differs, and is recorded as such:
 
-* Ollama has no `/metrics` and no `/tokenize`: the busy check and the contamination check are unavailable (the caller keeps other
-  clients off the model), prompt sizes are measured with a one-token completion, and `min_tokens` is not honoured, so decode rows
+* Ollama has no `/metrics` and no `/tokenize`: there is no contamination check (the caller keeps other clients off the
+  model), prompt sizes are measured with a one-token completion, and `min_tokens` is not honoured, so decode rows
   may stop before 250 tokens. `engine_kind` in the vbench2 file says which path produced the numbers.
 * `stamp.py --engine-kind ollama --container ollama --model <name>` writes the server version and the model's `ollama show`
   parameters (num_ctx, sampling defaults) as pseudo arguments into `stack.json`; `engine.kind` is `ollama` and the stack hash
   includes the kind, so an Ollama run is never comparable with the vllm standard stack. The page groups by engine from that field.
+* Busy check: before a run `vbench2.py` and `ladder2.py` read `/api/ps` and refuse ("engine busy before the run") when another loaded
+  model was used recently. A model with an ordinary `keep_alive` counts as long as it is loaded; a pinned one (`keep_alive` -1) counts
+  for 5 minutes after its last request, which is its `expires_at` minus the longest Go duration. An Ollama whose `/api/ps` does not answer is refused too.
+  What the check cannot see: whether a request is running now, a long request on a pinned model that started more than 5 minutes after
+  that model's last one, and other clients of the benched model itself. So a start is no proof that the engine is idle.
+  Three kinds of loaded model do not count, and the result lists them with the reason in `ignored_loaded`: an embedding-only model (`/api/show` lists the
+  capability `embedding` and not `completion`; without an answer it counts), so its requests during the run do cost the numbers a little; a model the bench itself
+  used last, and names given with `--ignore-loaded NAME,...` (or `BENCH_OLLAMA_IGNORE`). For the second kind every suite, and the reload after a trial, notes the model's `expires_at`
+  in `~/.cache/barrelgirl/ollama-own.json`; as long as it is unchanged no other request has finished on that model. The bench does not unload its models itself.
+  A suite that was killed leaves no note, and neither does one on another machine: wait then, or unload the model. `engine_busy_after` is the number of other
+  models used recently when the run ended (null: not readable; 0 in runs from before this check means nothing was checked).
+* `keep_alive`: the suites set none, so the server's or the last explicit one stays in effect. `/api/ps` shows only `expires_at`. `vbench2.py` and
+  `ladder2.py` read it right after their last answer and write `keep_alive` with `value` -1 (pinned) or the seconds left, to the nearest 5. A request
+  of another client on the same model makes that number wrong. `stamp.py` writes `engine.keep_alive` in `stack.json`, outside the stack hash: the `180m` that
+  `recipe_swap.py` asks for when it loads a trial (`source: request`), else -1 or, for an unpinned model, `value` null with the time left as `at_least_s`.
 * Agent cells run only where an agent can be routed to the model; the utility tier is not an agent model.
 
 ## Scheduled bench nights (card 35)

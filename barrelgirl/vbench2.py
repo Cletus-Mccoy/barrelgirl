@@ -29,10 +29,11 @@ ap.add_argument("--max-ctx", type=int, default=130000, help="skip rows whose pro
 ap.add_argument("--rows", default="1k,16k,80k,120k,c8-1k,c8-16k,agents4-64k", help="comma list of rows to run")
 ap.add_argument("--key-file", default="", help="engine api key file (default: BENCH_VLLM_KEY_FILE or the engine's secrets file)")
 ap.add_argument("--engine-kind", default=br.engine_kind(), choices=["vllm", "ollama", "api"],
-                help="ollama: OpenAI-compatible endpoint without /metrics or /tokenize (card 14); busy and contamination checks are unavailable, "
+                help="ollama: OpenAI-compatible endpoint without /metrics or /tokenize (card 14); the busy check only sees which other models were used recently (/api/ps), no contamination check, "
                      "prompt sizes are measured with a one-token completion, min_tokens is not honoured; "
                      "api: a hosted model through the gateway (card 16), --base is the gateway and --key-file its key, the same limits as ollama, "
                      "and the gateway response cache is bypassed on every request")
+ap.add_argument("--ignore-loaded", default=os.environ.get("BENCH_OLLAMA_IGNORE", ""), help="ollama: comma list of other models that may be in use next to this run (default BENCH_OLLAMA_IGNORE); embedding-only models never count")
 a = ap.parse_args()
 a.base = (a.base or br.engine_url(a.engine_kind)).rstrip("/")
 if not a.base: ap.error("--base is required for --engine-kind api (or set BENCH_GATEWAY_URL)")
@@ -121,7 +122,7 @@ SENT = [0]
 
 def busy():
     n = 0
-    if NOMETRICS: return n   # Ollama and a hosted API report no queue; the caller keeps other clients off the model
+    if NOMETRICS: return n   # no queue to read: Ollama has its own check (br.ollama_refusal), a hosted API has none
     for l in urllib.request.urlopen(urllib.request.Request(a.base + "/metrics", headers=H)).read().decode().splitlines():
         if l.startswith("vllm:num_requests_running") or l.startswith("vllm:num_requests_waiting"): n += float(l.rsplit(" ", 1)[1])
     return n
@@ -161,6 +162,8 @@ def run(name, prompts):
 
 
 if busy() != 0: sys.exit("engine busy before the run; refusing to benchmark")
+WHY, LEFT = br.ollama_refusal(a.base, a.model, a.ignore_loaded) if OLLAMA else ("", [])
+if WHY: sys.exit("engine busy before the run; refusing to benchmark: " + WHY)
 SERVED0 = served()
 SIZES = {"1k": 1000, "16k": 16000, "80k": 80000, "120k": 120000}
 for row in a.rows.split(","):
@@ -188,12 +191,16 @@ for row in a.rows.split(","):
         p = build(n, NONCE + n)
         run("single-%s-cold" % row, [p])
         for k in range(1 if n >= 80000 else 2): run("single-%s-warm-%d" % (row, k), [p])
+T_LAST = time.time()
 FAILED = sum(r.get("failed", 0) for r in res)
 if res and all(r.get("mean_decode_tps") is None for r in res): sys.exit("every request failed, no result written")
-end_busy = busy(); SERVED = served() - SERVED0
+# a failed last row says nothing about when Ollama last finished a request, so its keep_alive is then only a lower bound
+AFTER = br.ollama_after(a.base, a.model, a.ignore_loaded, LEFT, None if res and (res[-1].get("failed") or res[-1].get("errors")) else T_LAST) if OLLAMA else {"engine_busy_after": busy()}
+SERVED = served() - SERVED0
 contaminated = SERVED > SENT[0] * 1.1 + 3   # the engine served clearly more requests than this run sent: someone else used it
-json.dump(dict(label=a.label, model=a.model, thinking_requested=a.thinking, nonce=NONCE, ts=time.time(), engine_busy_after=end_busy, suite="vbench2", engine_kind=a.engine_kind,
+json.dump(dict(label=a.label, model=a.model, thinking_requested=a.thinking, nonce=NONCE, ts=time.time(), suite="vbench2", engine_kind=a.engine_kind,
                requests_sent=SENT[0], requests_failed=FAILED, requests_served_by_engine=SERVED, contaminated=contaminated, results=res,
+               **AFTER,
                # the machine measured (card 49): only when the engine is on this machine, else the run folder's manifest says it
                **({"hardware": HW} if (HW := hw and hw.for_base(a.base, a.engine_kind)) else {})), open(a.out, "w"), indent=1)
 print("DONE sent=%d served=%d failed=%d %s" % (SENT[0], SERVED, FAILED, "CONTAMINATED: another client used the engine, do not publish these numbers" if contaminated else "clean"), flush=True)

@@ -47,5 +47,42 @@ class EngineArgs(unittest.TestCase):
         self.assertIn("no engine container", str(cm.exception))
 
 
+class KeepAlive(unittest.TestCase):
+    """card 14: the keep_alive of an Ollama model, beside the arguments and outside the stack hash."""
+    PS = "NAME        ID    SIZE    PROCESSOR    CONTEXT    UNTIL\nbig:8b      a1    9 GB    100% GPU     40960      Forever\nsmall:latest    b2    1 GB    100% GPU     512        4 minutes from now\n"
+
+    def test_the_benchs_own_request_wins(self):
+        asked = {"value": "180m", "source": "request"}
+        with mock.patch.object(stamp.br, "ollama_ps", side_effect=AssertionError("server asked")):
+            self.assertEqual(stamp.keep_alive("", "m", {"live": {"keep_alive": asked}}), asked)
+
+    def test_from_the_server_or_the_container(self):
+        with mock.patch.object(stamp.br, "ollama_ps", return_value=[{"name": "m:latest", "expires_at": "x", "pinned": True, "left_s": 9e9, "idle_s": 1.0}]):
+            self.assertEqual(stamp.keep_alive("", "m", {})["value"], -1)
+            self.assertIsNone(stamp.keep_alive("", "gone", {}))
+        with mock.patch.object(stamp.subprocess, "check_output", return_value=self.PS):
+            self.assertEqual(stamp.keep_alive("ollama", "big:8b"), {"value": -1, "source": "ollama ps", "until": "Forever"})
+            self.assertEqual(stamp.keep_alive("ollama", "small"), {"value": None, "source": "ollama ps", "until": "4 minutes from now"})
+        with mock.patch.object(stamp.br, "ollama_ps", side_effect=OSError("down")):
+            self.assertIsNone(stamp.keep_alive("", "m", {}))
+
+    def test_stamp_writes_it_and_the_hash_stays(self):
+        import json, tempfile
+        gw = {"gateway": dict(stamp.STANDARD_SAMPLING), "guard": stamp.STANDARD_GUARD, "agents": {}}
+        with tempfile.TemporaryDirectory() as t:
+            json.dump(gw, open(os.path.join(t, "gw.json"), "w"))
+            got = []
+            for keep in (None, {"value": -1, "source": "api_ps"}):
+                with mock.patch.object(stamp, "engine_args", return_value=("o", ["ollama", "--model=m"])), \
+                        mock.patch.object(stamp, "keep_alive", return_value=keep), mock.patch.object(stamp, "hw", None), \
+                        mock.patch.object(sys, "argv", ["stamp.py", "src", os.path.join(t, "out"), "--gw-json", os.path.join(t, "gw.json"),
+                                                        "--results", t, "--engine-kind", "ollama", "--model", "m"]):
+                    stamp.main()
+                got.append(json.load(open(os.path.join(t, "out", "stack.json"))))
+        self.assertEqual(got[0]["stack_hash"], got[1]["stack_hash"])
+        self.assertNotIn("keep_alive", got[0]["engine"])
+        self.assertEqual(got[1]["engine"]["keep_alive"]["value"], -1)
+
+
 if __name__ == "__main__":
     unittest.main()

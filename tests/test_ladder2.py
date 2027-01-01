@@ -102,17 +102,27 @@ class NoMetricsEngine(unittest.TestCase):
     def test_ollama_run_never_reads_metrics(self):
         def no_metrics(prefix):
             raise AssertionError("metrics read for an engine without /metrics: " + prefix)
-        orig = (ladder2.metric_sum, ladder2.engine_reply)
+        orig = (ladder2.metric_sum, ladder2.engine_reply, ladder2.br.ollama_ps, ladder2.br.ollama_embedding_only, ladder2.br.ollama_own_file)
         ladder2.metric_sum, ladder2.engine_reply = no_metrics, ladder2.Player("good", None).reply
+        me = {"name": "qwen3:8b", "expires_at": "x", "pinned": True, "left_s": 9e9, "idle_s": 0.0}
+        other = dict(me, name="embedder:latest", idle_s=12.0)
+        ladder2.br.ollama_ps, ladder2.br.ollama_embedding_only = lambda base: [me, other], lambda base, name: False
         try:
             with tempfile.TemporaryDirectory() as t:
                 out = Path(t) / "ladder-x.json"
-                ladder2.main(["x", str(out), "--engine-kind", "ollama", "--model", "qwen3:8b", "--reps", "1"])
+                ladder2.br.ollama_own_file = lambda: str(Path(t) / "own.json")
+                args = ["x", str(out), "--engine-kind", "ollama", "--model", "qwen3:8b", "--reps", "1"]
+                with self.assertRaises(SystemExit) as no:   # another model was used 12 seconds ago (card 14)
+                    ladder2.main(args)
+                self.assertEqual(no.exception.code, "engine busy before the run; refusing to run ladder v2: "
+                                 "other models loaded and recently used: embedder:latest (last used 12s ago)")
+                ladder2.main(args + ["--ignore-loaded", "embedder"])
                 res = json.loads(out.read_text())
         finally:
-            ladder2.metric_sum, ladder2.engine_reply = orig
+            ladder2.metric_sum, ladder2.engine_reply, ladder2.br.ollama_ps, ladder2.br.ollama_embedding_only, ladder2.br.ollama_own_file = orig
         self.assertEqual(res["requests_served_by_engine"], res["requests_sent"])
         self.assertGreater(res["requests_sent"], 0)
+        self.assertEqual((res["keep_alive"]["value"], res["engine_busy_after"], res["ignored_loaded"]), (-1, 0, ["embedder:latest (ignored)"]))
         self.assertFalse(res["contaminated"])
 
 

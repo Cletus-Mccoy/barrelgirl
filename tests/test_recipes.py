@@ -145,6 +145,27 @@ class OllamaDrafts(unittest.TestCase):
         self.assertEqual((r["host"], r["model"]["name"], r["serve"]["parameters"]), ("gpu-host", "small:8b", {"num_ctx": 65536, "temperature": 0.6}))
         self.assertEqual(recipes.get(self.db, "tiny-3b-gguf-q8_0-ollama")["recipe"]["serve"]["parameters"], {})   # no num_ctx recorded, none invented
 
+    def test_keep_alive_comes_from_the_described_run_only(self):
+        def put(d, f, **more):
+            p = self.root / d / f; data = json.loads(p.read_text())
+            (data["engine"] if f == "stack.json" else data).update(more)
+            p.write_text(json.dumps(data))
+        put("20261201-010000-a", "vbench2-x.json", keep_alive={"value": 300, "source": "api_ps"})   # an older run of small:8b
+        put("20261202-020000-b", "stack.json", keep_alive={"value": None, "source": "api_ps", "at_least_s": 170})
+        self.run_it()
+        for rid in ("small-8b-ollama-64k", "tiny-3b-gguf-q8_0-ollama"):
+            r = recipes.get(self.db, rid)["recipe"]
+            self.assertNotIn("keep_alive", r["serve"]); self.assertNotIn("keep_alive", r["extra"])   # not recorded, none invented
+        self.db.execute("DELETE FROM recipes"); self.db.execute("DELETE FROM recipe_versions"); self.db.commit()
+        put("20261202-010000-a", "stack.json", keep_alive={"value": None, "source": "api_ps", "at_least_s": 170})
+        put("20261202-010000-a", "vbench2-x.json", keep_alive={"value": 600, "source": "api_ps"})
+        put("20261202-020000-b", "stack.json", keep_alive={"value": -1, "source": "ollama ps"})
+        self.run_it()
+        r = recipes.get(self.db, "small-8b-ollama-64k")["recipe"]
+        self.assertEqual((r["serve"]["keep_alive"], r["extra"]["keep_alive"]["source"]), (600, "api_ps"))
+        self.assertNotIn("keep_alive", r["serve"]["parameters"])   # no model parameter: a trial would be refused
+        self.assertEqual(recipes.get(self.db, "tiny-3b-gguf-q8_0-ollama")["recipe"]["serve"]["keep_alive"], -1)
+
     def test_a_model_without_recorded_parameters_is_named_not_guessed(self):
         self.assertIn("skip  bare:4b", self.run_it())
 
